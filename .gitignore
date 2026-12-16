@@ -1,0 +1,14 @@
+# 規則前面加 /，只忽略最外層；app/examples/workspace/ 的起始資料要進版控
+/workspace/
+/runtime/
+/updates/
+/dist/
+/app.old/
+/app/wheels/
+/*.zip
+SHA256SUMS*.txt
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
