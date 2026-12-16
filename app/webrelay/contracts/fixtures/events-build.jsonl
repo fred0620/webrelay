@@ -1,0 +1,21 @@
+{"event": "state", "data": {"id": "x1", "kind": "build", "mode": "step", "status": "waiting", "view": "sidebar"}}
+{"event": "steps", "data": []}
+{"event": "message", "data": {"id": "m1", "role": "relay", "kind": "say", "text": "我們來建立一個新流程。我會一步一步問，你也可以隨時自己操作。", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m2", "role": "relay", "kind": "choices", "text": "要操作哪個系統？", "options": [{"id": "sap", "label": "SAP", "tone": "default"}, {"id": "web", "label": "網頁", "tone": "primary"}], "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m2", "role": "relay", "kind": "choices", "text": "要操作哪個系統？", "options": [{"id": "sap", "label": "SAP", "tone": "default"}, {"id": "web", "label": "網頁", "tone": "primary"}], "answered": true, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m3", "role": "user", "kind": "say", "text": "網頁", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m4", "role": "relay", "kind": "text", "text": "網址是什麼？我會開一個瀏覽器視窗，等它載入完成。", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m4", "role": "relay", "kind": "text", "text": "網址是什麼？我會開一個瀏覽器視窗，等它載入完成。", "answered": true, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m5", "role": "user", "kind": "say", "text": "http://127.0.0.1:8765/demo/query", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "steps", "data": [{"id": "s1", "title": "開啟查詢頁", "system": "web", "action": "open", "mode": "auto", "status": "done", "depth": 0, "badges": ["safe"]}]}
+{"event": "message", "data": {"id": "m6", "role": "relay", "kind": "choices", "text": "下一步要手動還是自動？", "options": [{"id": "auto", "label": "自動：我來做", "tone": "primary"}, {"id": "manual", "label": "手動：你自己做", "tone": "default"}, {"id": "finish", "label": "流程完成", "tone": "default"}], "step": "s2", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m7", "role": "relay", "kind": "point", "text": "請在畫面上點你要輸入的欄位。", "step": "s2", "payload": {"waiting": true}, "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "marks", "data": [{"id": "k1", "kind": "box", "box": [120, 160, 220, 30], "text": "客戶", "tone": "accent"}]}
+{"event": "message", "data": {"id": "m8", "role": "relay", "kind": "choices", "text": "是「客戶」這個欄位嗎？", "options": [{"id": "yes", "label": "對", "tone": "primary"}, {"id": "again", "label": "不是，重新指", "tone": "default"}], "step": "s2", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m9", "role": "relay", "kind": "form", "text": "值從哪裡來？", "fields": [{"name": "kind", "label": "來源", "type": "choice", "value": "執行前填寫", "options": ["固定值", "執行前填寫", "Excel 欄位"], "required": true}, {"name": "name", "label": "變數名稱", "type": "text", "value": "客戶", "required": true}], "step": "s2", "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "toast", "data": {"text": "已記錄「客戶」到元素字典", "tone": "success"}}
+{"event": "message", "data": {"id": "m10", "role": "relay", "kind": "confirm", "text": "這一步會清空「追蹤表.xlsx / Sheet1」的 A2:C40 內容（格式保留），確定嗎？", "options": [{"id": "yes", "label": "清空並寫入", "tone": "danger"}, {"id": "no", "label": "取消", "tone": "default"}], "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "message", "data": {"id": "m11", "role": "relay", "kind": "error", "text": "找不到「匯出」按鈕。畫面可能改版了。", "options": [{"id": "rerun", "label": "重開並重跑到第 5 步", "tone": "primary"}, {"id": "point", "label": "指給我看", "tone": "default"}, {"id": "stop", "label": "停止", "tone": "default"}], "step": "s5", "payload": {"reason": "not_found", "screenshot": "/api/runs/r1/s5.png"}, "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "view", "data": {"view": "sidebar"}}
+{"event": "message", "data": {"id": "m12", "role": "relay", "kind": "done", "text": "完成，產出 2 個檔案。", "payload": {"outputs": ["訂單_C001_20261216.xlsx", "export.csv"]}, "answered": false, "at": "2026-12-16T17:30:00"}}
+{"event": "end", "data": {}}
