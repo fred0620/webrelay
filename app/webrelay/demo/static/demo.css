@@ -1,0 +1,40 @@
+/* 示範網站的樣式：樸素的內部系統。v2 是改版後的配色與版面。 */
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif; color: #222; background: #f3f3f3; }
+.bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; background: #34495e; color: #fff; }
+.bar .sys { font-weight: 600; }
+.bar .env { font-size: 12px; opacity: .8; }
+main { max-width: 900px; margin: 16px auto; padding: 16px 20px; background: #fff; border: 1px solid #ccc; }
+h1 { font-size: 18px; margin: 0 0 12px; }
+.query .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.query label { width: 72px; text-align: right; }
+.query input, .query select { width: 220px; padding: 4px 6px; border: 1px solid #999; font: inherit; }
+.error { color: #b00020; font-size: 12px; }
+.actions { margin: 12px 0 0 80px; }
+button { padding: 4px 14px; border: 1px solid #888; background: #eee; font: inherit; cursor: pointer; }
+button.primary { background: #2c6fbb; border-color: #2c6fbb; color: #fff; }
+button:disabled { opacity: .6; cursor: default; }
+.hint, .conditions { color: #666; font-size: 12px; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 8px; }
+.toolbar form { margin: 0; }
+.summary { margin: 8px 0; }
+.grid { width: 100%; border-collapse: collapse; }
+.grid th, .grid td { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+.grid th { background: #e8e8e8; }
+.grid .num { text-align: right; }
+.grid tbody tr:nth-child(even) { background: #fafafa; }
+.empty { color: #666; padding: 12px 0; }
+.foot { text-align: center; color: #888; font-size: 12px; margin: 16px 0; }
+
+/* v2：改版後 */
+.v2 { background: #eef4f2; }
+.v2 .bar { background: #1f6f5c; }
+.v2 main { max-width: 980px; border-radius: 6px; border-color: #b9d3cb; }
+.v2 h1 { color: #1f6f5c; }
+.v2 .query { display: grid; grid-template-columns: repeat(2, 260px); gap: 4px 24px; }
+.v2 .query .row { flex-direction: column; align-items: flex-start; gap: 2px; margin: 4px 0; }
+.v2 .query label { width: auto; text-align: left; font-size: 12px; color: #355; }
+.v2 .actions { grid-column: 1 / -1; margin: 8px 0 0; }
+.v2 button.primary { background: #1f6f5c; border-color: #1f6f5c; }
+.v2 .grid th { background: #d7e9e3; }
+.v2 .toolbar.bottom { justify-content: flex-end; margin: 12px 0 0; }
