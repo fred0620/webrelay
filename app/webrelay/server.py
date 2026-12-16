@@ -23,6 +23,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 from . import __version__, logs, paths
 from .logs import clean as log_text
@@ -46,6 +47,15 @@ HOME_ID = hashlib.sha256(str(paths.HOME).encode("utf-8")).hexdigest()[:16]  # �
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
+
+
+def _register_demo() -> None:
+    """示範網站（/demo）：沒有 SAP 或真的網頁系統時也能練習建立與執行。受同樣的 Host 檢查與 CSP 保護。"""
+    from .demo import bp as demo_bp
+    app.register_blueprint(demo_bp)
+
+
+_register_demo()
 
 _clients: dict[str, float] = {}
 _live: dict[str, int] = {}        # 保持連線中的頁面 → 連線數
@@ -553,7 +563,12 @@ def _pick_port(start: int) -> tuple[int, bool]:
     raise OSError(f"連接埠 {start} 到 {start + PORT_RANGE - 1} 都被其他程式佔用")
 
 
-def serve(port: int = 8765, open_browser: bool = True) -> None:
+def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> None:
+    """啟動本機服務。
+
+    desktop=True 且能開桌面視窗時：服務在背景執行緒，主執行緒交給外殼（pywebview 一定要在主執行緒），
+    側邊欄關掉就結束整個工具。不能開桌面視窗時退回原本的做法：開瀏覽器，頁面全部關閉後自動結束。
+    """
     paths.prepare()
     logs.setup(paths.LOGS)
     for attempt in range(3):
@@ -566,8 +581,25 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
             return
         if attempt == 0:
             shutil.rmtree(paths.UPLOADS, ignore_errors=True)  # 清掉上次異常結束留下的暫存
-        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉瀏覽器頁面，或關閉這個視窗。\n", flush=True)
-        log.info("啟動 version=%s port=%d", __version__, chosen)
+        shell = _make_shell(desktop and open_browser)
+        _wire(shell)
+        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉工具視窗，或關閉這個視窗。\n", flush=True)
+        log.info("啟動 version=%s port=%d desktop=%s", __version__, chosen, bool(shell and shell.available))
+        if shell is not None and shell.available:
+            try:
+                server = make_server("127.0.0.1", chosen, app, threaded=True)
+            except OSError:  # 兩次啟動幾乎同時發生，等一下再判斷
+                time.sleep(1)
+                continue
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                shell.start(url)
+            finally:
+                if services.hub is not None:
+                    services.hub.stop()  # 關掉流程與它開的瀏覽器，再結束
+                    time.sleep(0.5)
+                _shutdown("工具視窗已關閉")
+            return
         if open_browser:
             threading.Timer(0.8, webbrowser.open, args=(url,)).start()
             threading.Thread(target=_watch_clients, daemon=True).start()
@@ -577,3 +609,18 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         except (OSError, SystemExit):  # 兩次啟動幾乎同時發生，等一下再判斷
             time.sleep(1)
     raise SystemExit("無法啟動工具，請關閉其他視窗後再試一次。")
+
+
+def _make_shell(prefer: bool):
+    """能開桌面視窗就回 DesktopShell，否則回 BrowserShell（只提供狀態，不負責開瀏覽器）。"""
+    try:
+        from .shell import make_shell
+        return make_shell(prefer=prefer)
+    except Exception:  # noqa: BLE001 外殼壞掉時一樣可以用瀏覽器
+        log.exception("外殼無法建立，改用瀏覽器")
+        return None
+
+
+def _wire(shell) -> None:
+    from .wiring import wire
+    wire(shell)
