@@ -392,6 +392,8 @@ def session_control():
         hub.stop()
     elif action == "view":
         hub.set_view(str(body.get("view", "")))
+    elif action == "width":
+        hub.set_width(body.get("width"))
     else:
         raise ValueError("不認得的控制")
     return jsonify({"ok": True})

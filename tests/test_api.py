@@ -74,6 +74,9 @@ class FakeShell:
     def on_escape_twice(self, callback):
         self.escape = callback
 
+    def set_sidebar_width(self, width):
+        self.width = width
+
 
 def _derive():
     return types.SimpleNamespace(
@@ -208,3 +211,9 @@ def test_not_configured_is_friendly():
     server.configure(None, None, None, None)
     response = server.app.test_client().get("/api/flows")
     assert response.status_code == 404 and "啟動" in response.get_json()["error"]
+
+
+def test_sidebar_width_control(wired):
+    assert wired.client.post("/api/session/control", json={"action": "width", "width": 720}).status_code == 200
+    assert wired.shell.width == 720
+    assert wired.client.post("/api/session/control", json={"action": "width", "width": "x"}).status_code == 400

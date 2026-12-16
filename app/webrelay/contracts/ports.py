@@ -138,6 +138,9 @@ class Shell(Protocol):
 
     def view(self) -> Literal["sidebar", "overlay"]: ...
 
+    def set_sidebar_width(self, width: float) -> None:
+        """側邊欄「展開／收合」：寬度限制在 400–720 實體像素，右緣不動。沒有桌面視窗時略過。"""
+
     def info(self) -> dict:
         """{"available", "platform", "view", "clickthrough": bool, "scale": float,
             "screen": [x, y, w, h], "work_area": [x, y, w, h], "sidebar": [x, y, w, h]}

@@ -79,11 +79,11 @@
 | POST | `/api/session` | `{kind: "build", flow?}` 或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
-| POST | `/api/session/control` | `{action: "stop"}` 或 `{action: "view", view}` | `{ok}` |
+| POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |
 | GET | `/api/session/events` | `?client=` | SSE |
 | GET | `/api/runs/<run id>/<檔名>.png` | — | 截圖（只限目前或最近一次 session 的資料夾、檔名只允許 `[\w-]+\.png`） |
 | POST | `/api/output/open` | — | 用檔案總管開 `workspace/output`（只開這個固定資料夾） |
-| GET | `/api/shell` | — | `Shell.info()`；沒有外殼時 `{available: false, view, scale: 1, ...}` |
+| GET | `/api/shell` | — | `Shell.info()`，另有 `escape: "global"\|"window"`（window 時前端自己聽連按兩下 Esc）；沒有外殼時 `{available: false, view, scale: 1, screen: [0,0,0,0], ...}` |
 | — | `/demo/...` | — | 示範網站（第 3 部分提供 Flask Blueprint，第 7 部分註冊） |
 
 ## 7. 頁面

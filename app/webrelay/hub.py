@@ -95,6 +95,14 @@ class Hub:
         self._apply_view(view)
         self._broadcast("view", {"view": view})
 
+    def set_width(self, width) -> None:
+        """側邊欄「展開／收合」。外殼不支援或沒有外殼時略過。"""
+        if not isinstance(width, int) or not 300 <= width <= 1200:
+            raise ValueError("寬度不正確")
+        setter = getattr(self.shell, "set_sidebar_width", None)
+        if callable(setter):
+            setter(width)
+
     def _apply_view(self, view: str) -> None:
         self._view = view
         if self.shell is not None:

@@ -43,6 +43,9 @@ class BrowserShell:
     def view(self) -> View:
         return self._view
 
+    def set_sidebar_width(self, width: float) -> None:
+        """瀏覽器模式沒有側邊欄視窗，頁面自己變寬，這裡不用做事。"""
+
     def info(self) -> dict:
         return {
             "available": False,
