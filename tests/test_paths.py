@@ -9,6 +9,8 @@ def _point_to(monkeypatch, home):
     monkeypatch.setattr(paths, "WORKSPACE", workspace)
     monkeypatch.setattr(paths, "OUTPUT", workspace / "output")
     monkeypatch.setattr(paths, "LOGS", workspace / "logs")
+    monkeypatch.setattr(paths, "FLOWS", workspace / "flows")
+    monkeypatch.setattr(paths, "RUNS", workspace / "runs")
 
 
 def test_first_run_seeds_examples_once(tmp_path, monkeypatch):
