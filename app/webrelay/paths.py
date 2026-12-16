@@ -24,6 +24,9 @@ WORKSPACE = HOME / "workspace"
 OUTPUT = WORKSPACE / "output"        # 匯出給使用者的檔案
 LOGS = WORKSPACE / "logs"            # 操作與錯誤紀錄，不含資料內容
 UPLOADS = WORKSPACE / "uploads"      # 暫存，結束時清除
+FLOWS = WORKSPACE / "flows"          # 流程模型（每個流程一個 JSON），唯一的真相
+DICTIONARY = WORKSPACE / "dictionary.json"  # 元素字典：介面改版才會動
+RUNS = WORKSPACE / "runs"            # 每次執行的紀錄與截圖
 
 EXAMPLES = APP / "examples"
 MANUAL = APP / "user-guide.html"
@@ -39,5 +42,5 @@ def prepare() -> None:
         seed = EXAMPLES / "workspace"
         if seed.is_dir():
             shutil.copytree(seed, WORKSPACE, dirs_exist_ok=True)
-    for folder in (OUTPUT, LOGS):
+    for folder in (OUTPUT, LOGS, FLOWS, RUNS):
         folder.mkdir(parents=True, exist_ok=True)

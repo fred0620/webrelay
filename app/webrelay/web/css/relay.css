@@ -1,0 +1,47 @@
+/* 引導層。兩種模式顯示同一條對話：
+   - mode-sidebar：右側固定寬度的側邊欄，目標系統在左邊。
+   - mode-overlay：目標畫面佔滿，上方置中一個浮動對話面板，標記直接畫在畫面上。
+   桌面外殼接上真系統時，#screen 透明、點擊穿透，只留標記。 */
+body.relay { display: grid; height: 100vh; overflow: hidden; }
+body.relay.mode-sidebar { grid-template-columns: 1fr var(--sidebar-width); }
+body.relay.mode-overlay { grid-template-columns: 1fr; }
+body.relay.no-backdrop #screen { background: transparent; }
+
+#screen { min-width: 0; min-height: 0; }
+
+#panel { display: flex; flex-direction: column; min-height: 0; background: var(--canvas); border-left: 1px solid var(--line); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-3) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--line); }
+.panel-head .title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.panel-head .title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); }
+.panel-head .actions { display: flex; gap: var(--space-1); }
+
+.tabs { display: flex; gap: var(--space-1); padding: 0 var(--space-3); background: var(--surface); border-bottom: 1px solid var(--line); }
+.tab { padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-3); font: inherit;
+  font-size: var(--text-sm); cursor: pointer; }
+.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tab-body { flex: 1; min-height: 0; overflow: auto; }
+#chart { padding: var(--space-4); background: var(--surface); }
+
+.steps { margin: 0; padding: var(--space-3) var(--space-4); list-style: none; display: grid; gap: var(--space-1); }
+.steps li { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: var(--space-2); padding: 8px 10px;
+  border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.steps li .dot { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--line-2); display: grid; place-items: center;
+  font-size: 11px; color: var(--ink-3); }
+.steps li.running { background: var(--accent-soft); }
+.steps li.running .dot { border-color: var(--accent); color: var(--accent); }
+.steps li.done .dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.steps li.failed { background: var(--danger-soft); }
+.steps li.failed .dot { border-color: var(--danger); color: var(--danger); }
+
+/* 覆蓋模式：像在原本的螢幕上對話 */
+body.mode-overlay #screen { grid-area: 1 / 1; }
+body.mode-overlay #panel { grid-area: 1 / 1; align-self: start; justify-self: center; z-index: 10; width: min(560px, calc(100vw - 32px));
+  max-height: 46vh; margin-top: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, .96); box-shadow: var(--shadow-float); overflow: hidden; }
+body.mode-overlay .panel-head { border-bottom: 0; background: transparent; cursor: default; }
+body.mode-overlay .tabs { display: none; }
+body.mode-overlay #steps, body.mode-overlay #chart { display: none !important; }
+body.mode-overlay #chat { display: flex !important; padding-top: 0; }
+/* 收合時只看最近的對話與目前的問題 */
+body.mode-overlay:not(.expanded) .msg:not(.recent) { display: none; }

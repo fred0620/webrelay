@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebRelay 引導</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/css/tokens.css">
+<link rel="stylesheet" href="/web/css/app.css">
+<link rel="stylesheet" href="/web/css/relay.css">
+</head>
+<body class="relay mode-sidebar">
+<div id="screen" aria-label="目標系統畫面"></div>
+<aside id="panel" aria-label="WebRelay 引導">
+  <header class="panel-head">
+    <div class="title">
+      <strong id="flowName">WebRelay</strong>
+      <span id="progress" class="tag"></span>
+      <span id="status" class="tag"></span>
+    </div>
+    <div class="actions">
+      <button id="toggleMode" class="btn ghost" type="button" title="切換側邊欄／覆蓋模式">覆蓋模式</button>
+      <button id="expand" class="btn ghost" type="button" hidden>展開對話</button>
+      <button id="stop" class="btn ghost danger" type="button" title="停止（連按兩下 Esc）">停止</button>
+    </div>
+  </header>
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" data-tab="chat" aria-selected="true">對話</button>
+    <button class="tab" role="tab" data-tab="steps" aria-selected="false">步驟</button>
+    <button class="tab" role="tab" data-tab="chart" aria-selected="false">流程圖</button>
+  </nav>
+  <div id="chat" class="chat tab-body" data-body="chat" aria-live="polite"></div>
+  <ol id="steps" class="steps tab-body" data-body="steps" hidden></ol>
+  <div id="chart" class="tab-body" data-body="chart" hidden></div>
+</aside>
+<script type="module" src="/web/js/relay.js"></script>
+</body>
+</html>

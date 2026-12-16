@@ -1,0 +1,51 @@
+/* WebRelay 設計 token。只用系統字型與純 CSS，不載入外部資源。
+   風格：安靜的灰階、單一強調色；真的文字只放在重點上；不用 AI 紫色、亮片。
+   要改整體外觀，只改這個檔案。 */
+:root {
+  /* 中性色 */
+  --ink: #1b1d1f;
+  --ink-2: #4a4f55;
+  --ink-3: #7d838a;
+  --line: #e3e5e8;
+  --line-2: #cfd3d8;
+  --surface: #ffffff;
+  --canvas: #f5f6f7;
+  --sunken: #eceef0;
+
+  /* 強調與語意 */
+  --accent: #1f6f5c;       /* 系統主色：目前的步驟、主要按鈕 */
+  --accent-soft: #e3f1ec;
+  --human: #b45309;        /* 要人操作、要人確認 */
+  --human-soft: #fdf1e2;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --ok: #217a3c;
+  --ok-soft: #e6f4ea;
+
+  /* 系統標籤 */
+  --sys-sap: #2d5b8a;
+  --sys-web: #6b4f2a;
+
+  /* 字型與尺寸 */
+  --font: "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif;
+  --mono: Consolas, "SF Mono", Menlo, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --radius-sm: 4px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --shadow-float: 0 8px 28px rgba(16, 24, 32, .16), 0 1px 3px rgba(16, 24, 32, .08);
+
+  --sidebar-width: 380px;
+}

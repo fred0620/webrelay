@@ -1,0 +1,112 @@
+/* 共用元件：按鈕、表單、卡片、標籤、對話、流程圖、示範畫面。Studio 與 Relay 都用。 */
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: var(--text-md)/1.6 var(--font); }
+h1, h2, h3 { margin: 0; font-weight: 600; }
+a { color: var(--accent); }
+[hidden] { display: none !important; }
+
+/* 按鈕 */
+.btn { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px 14px; border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font: inherit; font-size: var(--text-sm);
+  cursor: pointer; text-decoration: none; white-space: nowrap; }
+.btn:hover { border-color: var(--ink-3); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.human { background: var(--human); border-color: var(--human); color: #fff; }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.ghost:hover { background: var(--sunken); }
+.btn.danger { color: var(--danger); }
+.btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 表單 */
+label.field { display: grid; gap: var(--space-1); font-size: var(--text-sm); color: var(--ink-2); }
+input, select, textarea { width: 100%; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--ink); font: inherit; }
+input[aria-invalid="true"] { border-color: var(--danger); }
+.help { font-size: var(--text-xs); color: var(--ink-3); }
+
+/* 標籤 */
+.tag { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; font-size: var(--text-xs);
+  line-height: 20px; background: var(--sunken); color: var(--ink-2); white-space: nowrap; }
+.tag.sap { background: #e6eef7; color: var(--sys-sap); }
+.tag.web { background: #f3ede4; color: var(--sys-web); }
+.tag.auto { background: var(--accent-soft); color: var(--accent); }
+.tag.human { background: var(--human-soft); color: var(--human); }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.bad { background: var(--danger-soft); color: var(--danger); }
+.tag.var { background: #eef0ff; color: #3a4290; font-family: var(--mono); }
+
+/* 卡片與表格 */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+table.list { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+table.list th { text-align: left; font-weight: 500; color: var(--ink-3); padding: 10px 16px; border-bottom: 1px solid var(--line); }
+table.list td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.list tr:last-child td { border-bottom: 0; }
+table.list tr.link { cursor: pointer; }
+table.list tr.link:hover td { background: var(--canvas); }
+
+/* 對話 */
+.chat { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); overflow-y: auto; }
+.msg { max-width: 92%; font-size: var(--text-sm); }
+.msg .bubble { padding: 9px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); }
+.msg.user { align-self: flex-end; }
+.msg.user .bubble { background: var(--ink); border-color: var(--ink); color: #fff; }
+.msg.step .bubble { background: transparent; border: 0; padding: 2px 0; color: var(--ink-2); }
+.msg.step .bubble::before { content: "✓"; color: var(--accent); margin-right: 6px; }
+.msg.human .bubble, .msg.point .bubble { border-color: var(--human); background: var(--human-soft); }
+.msg.error .bubble { border-color: var(--danger); background: var(--danger-soft); }
+.msg.done .bubble { border-color: var(--ok); background: var(--ok-soft); }
+.msg .choices { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.msg .answer { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.msg .detail { margin-top: var(--space-2); display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: var(--text-xs); color: var(--ink-2); }
+.msg .check { margin-top: var(--space-2); display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.msg .check .value { font-family: var(--mono); font-size: var(--text-md); color: var(--ink); }
+.msg .waiting-hint { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--human); }
+
+/* 流程圖（SVG 由 flowchart.js 畫） */
+.flowchart { overflow: auto; }
+.flowchart svg { display: block; }
+.flowchart .node rect { fill: var(--surface); stroke: var(--line-2); }
+.flowchart .node.human rect { stroke: var(--human); }
+.flowchart .node.check rect { stroke: var(--accent); stroke-dasharray: 4 3; }
+.flowchart .node.current rect { stroke: var(--accent); stroke-width: 2; }
+.flowchart .node.done rect { fill: var(--ok-soft); }
+.flowchart .node.failed rect { fill: var(--danger-soft); stroke: var(--danger); }
+.flowchart text { font: var(--text-sm) var(--font); fill: var(--ink); }
+.flowchart text.meta { font-size: 11px; fill: var(--ink-3); }
+.flowchart text.var { font-family: var(--mono); font-size: 11px; fill: #3a4290; }
+.flowchart .edge { stroke: var(--line-2); stroke-width: 1.5; fill: none; }
+.flowchart .loop { fill: none; stroke: var(--ink-3); stroke-dasharray: 2 4; }
+.flowchart text.loop-label { font-size: 11px; fill: var(--ink-2); }
+.flowchart .safe { fill: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: var(--space-2); font-size: var(--text-xs); color: var(--ink-3); }
+
+/* 示範畫面（模擬 SAP／網頁），screen.js 畫 */
+.screen { position: relative; background: #e9ecef; overflow: hidden; user-select: none; }
+.screen .window { position: absolute; inset: 0; background: #fbfbfc; }
+.screen .el { position: absolute; display: flex; align-items: center; font-size: 12px; color: var(--ink-2); }
+.screen .el.field { background: #fff; border: 1px solid #b9c0c8; padding: 0 6px; font-family: var(--mono); color: var(--ink); }
+.screen .el.button { justify-content: center; background: #f1f3f5; border: 1px solid #b9c0c8; border-radius: 3px; }
+.screen .el.table { align-items: stretch; flex-direction: column; background: #fff; border: 1px solid #c8ced5; overflow: hidden; }
+.screen .el .caption { position: absolute; right: calc(100% + 10px); white-space: nowrap; color: var(--ink-2); }
+.screen .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-bottom: 1px solid #edf0f2; padding: 4px 8px; font-family: var(--mono); }
+.screen .row.head { background: #f1f3f5; color: var(--ink-3); font-family: var(--font); }
+.screen .bar-ph { height: 8px; margin: 9px 8px; border-radius: 4px; background: #e6e9ec; }
+.screen .demo-label { position: absolute; left: 12px; bottom: 10px; font-size: var(--text-xs); color: var(--ink-3); }
+.screen.pointing { cursor: crosshair; }
+.screen.pointing .el:hover { outline: 2px dashed var(--human); outline-offset: 2px; }
+.screen .mark { position: absolute; border: 2px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 4px rgba(31, 111, 92, .15);
+  pointer-events: none; transition: all .25s ease; }
+.screen .mark.warn { border-color: var(--human); box-shadow: 0 0 0 4px rgba(180, 83, 9, .15); }
+.screen .mark.ok { border-color: var(--ok); }
+.screen .mark .note { position: absolute; left: -2px; top: calc(100% + 6px); padding: 2px 8px; border-radius: var(--radius-sm);
+  background: var(--accent); color: #fff; font-size: var(--text-xs); white-space: nowrap; }
+.screen .mark.warn .note { background: var(--human); }
+.screen .mark.ok .note { background: var(--ok); }
+
+/* 提示 */
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 380px; padding: 10px 14px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-float); font-size: var(--text-sm); }
+.toast.bad { border-color: var(--danger); color: var(--danger); }
+.empty { padding: var(--space-6); text-align: center; color: var(--ink-3); }

@@ -1,0 +1,19 @@
+{
+  "id": "supplier-quotes",
+  "name": "供應商報價單下載",
+  "system": "網頁",
+  "start": {"url": "https://portal.example.com/quotes"},
+  "updated_by": "Yen",
+  "last_run": {"status": "failed", "at": "2026-12-14T16:40:00"},
+  "variables": [
+    {"name": "月份", "label": "報價月份", "default": "2026-12", "pattern": "^\\d{4}-\\d{2}$"}
+  ],
+  "steps": [
+    {"id": "s1", "action": "open", "label": "開啟報價入口", "value": "https://portal.example.com/quotes", "mode": "auto", "safe_point": true},
+    {"id": "s2", "action": "manual", "label": "登入（由你自己操作）", "mode": "manual"},
+    {"id": "s3", "action": "input", "label": "選報價月份", "element": "報價月份", "value": "{月份}", "mode": "auto"},
+    {"id": "s4", "action": "click", "label": "按查詢", "element": "查詢", "mode": "auto"},
+    {"id": "s5", "action": "check", "label": "檢查清單", "element": "報價清單", "rule": {"筆數": "> 0"}, "mode": "auto"},
+    {"id": "s6", "action": "click", "label": "下載 CSV", "element": "下載", "mode": "confirm"}
+  ]
+}

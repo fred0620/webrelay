@@ -3,6 +3,7 @@
     python -m webrelay                開啟網頁工具
     python -m webrelay doctor         檢查環境
     python -m webrelay --version      顯示版本
+    python -m webrelay --shell        用桌面視窗開啟（實驗中，需要 pywebview；沒有就改用瀏覽器）
 
 要加批次指令（給排程或熟悉指令的人用），在 main() 加 subparser，
 並記得指令列模式不能停下來等使用者輸入。
@@ -37,11 +38,21 @@ def main() -> int:
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--shell", action="store_true", help="用桌面視窗開啟（實驗中）")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("doctor", help="檢查環境")
     args = parser.parse_args()
     if args.command == "doctor":
         return _command_doctor(args)
+    if args.shell:
+        from . import shell
+
+        if shell.available():
+            from .server import start_background
+
+            shell.run(start_background(args.port))
+            return 0
+        print("  沒有安裝 pywebview，改用瀏覽器開啟。", flush=True)
     from .server import serve
 
     serve(args.port, not args.no_browser)

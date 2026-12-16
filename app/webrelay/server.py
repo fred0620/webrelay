@@ -24,7 +24,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import __version__, logs, paths
+from . import __version__, engine, logs, model, paths
 from .logs import clean as log_text
 from .logs import log
 
@@ -140,6 +140,12 @@ def index():
     return send_from_directory(WEB, "index.html")
 
 
+@app.get("/relay")
+def relay():
+    """引導層：側邊欄（mode=sidebar）或覆蓋對話（mode=overlay），建立與執行時貼在目標系統旁邊或上面。"""
+    return send_from_directory(WEB, "relay.html")
+
+
 @app.get("/web/<path:name>")
 def web_file(name):
     return send_from_directory(WEB, name)
@@ -226,13 +232,89 @@ def bye():
 
 # ---------- 功能：在這裡加上這個工具自己的 API ----------
 
-@app.post("/api/example")
-def example():
-    """範例：回傳收到的文字。實作時換成真正的功能，日誌只記數量和代號，不記內容。"""
+# 流程模型、元素字典
+@app.get("/api/flows")
+def flows_list():
+    return jsonify({"flows": model.list_flows()})
+
+
+@app.get("/api/flows/<flow_id>")
+def flow_detail(flow_id):
+    flow = _flow(flow_id)
+    return jsonify({"flow": flow, "variables": model.variables(flow)})
+
+
+@app.get("/api/dictionary")
+def dictionary():
+    return jsonify({"elements": model.load_dictionary(), "usage": model.usage()})
+
+
+# 對話式工作階段：建立範本（build）與執行（run）
+@app.post("/api/sessions")
+def session_start():
     body = _json_body()
-    text = str(body.get("text", ""))[:1000]
-    log.info("範例請求 length=%d", len(text))
-    return jsonify({"echo": text})
+    kind = body.get("kind")
+    if kind == "run":
+        flow = _flow(str(body.get("flow_id", "")))
+        inputs = body.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            raise ValueError("輸入值格式不正確")
+        _check_inputs(flow, inputs)
+        session = engine.RunSession(flow, inputs, str(body.get("mode", "auto")))
+    elif kind == "build":
+        session = engine.BuildSession(str(body.get("system", "SAP")))
+    else:
+        raise ValueError("不支援這種工作階段")
+    log.info("開始工作階段 kind=%s session=%s", kind, session.id)
+    return jsonify(session.start().state())
+
+
+@app.get("/api/sessions/<session_id>")
+def session_state(session_id):
+    since = request.args.get("since", "0")
+    return jsonify(_session(session_id).state(int(since) if since.isdigit() else 0))
+
+
+@app.post("/api/sessions/<session_id>/reply")
+def session_reply(session_id):
+    body = _json_body()
+    box = body.get("box")
+    if box is not None and not (isinstance(box, list) and len(box) == 4
+                                and all(isinstance(n, (int, float)) for n in box)):
+        raise ValueError("位置格式不正確")
+    _session(session_id).reply({"value": str(body.get("value", ""))[:500],
+                                "label": str(body.get("label", ""))[:200], "box": box})
+    return jsonify({"ok": True})
+
+
+@app.post("/api/sessions/<session_id>/stop")
+def session_stop(session_id):
+    _session(session_id).stop()
+    return jsonify({"ok": True})
+
+
+def _flow(flow_id: str) -> dict:
+    try:
+        return model.get_flow(flow_id)
+    except model.FlowError as exc:
+        raise Missing(str(exc)) from exc
+
+
+def _session(session_id: str):
+    try:
+        return engine.get_session(session_id)
+    except LookupError as exc:
+        raise Missing(str(exc)) from exc
+
+
+def _check_inputs(flow: dict, inputs: dict) -> None:
+    for variable in model.variables(flow):
+        value = str(inputs.get(variable["name"], ""))
+        if not value:
+            raise ValueError(f"請填「{variable.get('label', variable['name'])}」")
+        pattern = variable.get("pattern")
+        if pattern and not re.fullmatch(pattern, value):
+            raise ValueError(f"「{variable.get('label', variable['name'])}」格式不正確")
 
 
 # ---------- 啟動與自動結束 ----------
@@ -334,3 +416,15 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         except (OSError, SystemExit):  # 兩次啟動幾乎同時發生，等一下再判斷
             time.sleep(1)
     raise SystemExit("無法啟動工具，請關閉其他視窗後再試一次。")
+
+
+def start_background(port: int = 8765) -> str:
+    """給桌面外殼用：在背景執行緒啟動本機服務，回傳網址。視窗關閉時整個程式結束。"""
+    paths.prepare()
+    logs.setup(paths.LOGS)
+    chosen, running = _pick_port(port)
+    url = f"http://127.0.0.1:{chosen}"
+    if not running:
+        log.info("啟動（桌面外殼） version=%s port=%d", __version__, chosen)
+        threading.Thread(target=lambda: app.run(host="127.0.0.1", port=chosen, threaded=True), daemon=True).start()
+    return url

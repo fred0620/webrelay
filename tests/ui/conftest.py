@@ -46,8 +46,10 @@ def app_url(tmp_path, monkeypatch):
     """啟動真正的本機服務，使用者資料都放在暫存資料夾，不碰開發者自己的 workspace。"""
     from werkzeug.serving import make_server
 
-    for name in ("WORKSPACE", "OUTPUT", "LOGS", "UPLOADS"):
+    for name in ("WORKSPACE", "OUTPUT", "LOGS", "UPLOADS", "RUNS"):
         monkeypatch.setattr(server.paths, name, tmp_path / name.lower())
+    monkeypatch.setattr(server.paths, "FLOWS", tmp_path / "workspace" / "flows")
+    monkeypatch.setattr(server.paths, "DICTIONARY", tmp_path / "workspace" / "dictionary.json")
     server.paths.prepare()
     httpd = make_server("127.0.0.1", 0, server.app, threaded=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)

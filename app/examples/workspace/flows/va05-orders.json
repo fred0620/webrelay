@@ -1,0 +1,23 @@
+{
+  "id": "va05-orders",
+  "name": "客戶訂單清單下載",
+  "system": "SAP",
+  "start": {"tcode": "VA05"},
+  "updated_by": "Yen",
+  "last_run": {"status": "ok", "at": "2026-12-15T09:12:00"},
+  "variables": [
+    {"name": "客戶", "label": "客戶編號", "source": "excel", "column": "客戶編號", "pattern": "^\\d{4,10}$"},
+    {"name": "起日", "label": "訂單日期（起）", "default": "2026-12-01", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    {"name": "迄日", "label": "訂單日期（迄）", "default": "2026-12-15", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"}
+  ],
+  "steps": [
+    {"id": "s1", "action": "open", "label": "進入 VA05", "value": "VA05", "mode": "auto", "safe_point": true},
+    {"id": "s2", "action": "input", "label": "填客戶編號", "element": "客戶編號", "value": "{客戶}", "mode": "auto", "loop": "Excel 每一列"},
+    {"id": "s3", "action": "input", "label": "填訂單日期（起）", "element": "訂單日期起", "value": "{起日}", "mode": "auto", "loop": "Excel 每一列"},
+    {"id": "s4", "action": "input", "label": "填訂單日期（迄）", "element": "訂單日期迄", "value": "{迄日}", "mode": "auto", "loop": "Excel 每一列"},
+    {"id": "s5", "action": "click", "label": "按執行", "element": "執行", "mode": "auto", "loop": "Excel 每一列"},
+    {"id": "s6", "action": "check", "label": "檢查結果筆數", "element": "結果表格", "rule": {"筆數": "> 0"}, "mode": "auto", "loop": "Excel 每一列"},
+    {"id": "s7", "action": "click", "label": "匯出 Excel", "element": "匯出", "mode": "confirm", "loop": "Excel 每一列"},
+    {"id": "s8", "action": "final", "label": "在存檔視窗按「儲存」", "element": "儲存", "mode": "manual", "loop": "Excel 每一列"}
+  ]
+}

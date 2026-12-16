@@ -4,22 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WebRelay</title>
-<link rel="stylesheet" href="/web/style.css">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/css/tokens.css">
+<link rel="stylesheet" href="/web/css/app.css">
+<link rel="stylesheet" href="/web/css/studio.css">
 </head>
-<body>
-<header class="bar">
-  <h1>WebRelay <span id="version" class="version"></span></h1>
-  <a class="manual-link" href="/manual" target="_blank" rel="noopener">使用手冊</a>
-</header>
-<main class="content">
-  <p class="hint">這是範例畫面。把這裡換成工具的功能；資料只在這台電腦處理。</p>
-  <form id="exampleForm" class="row">
-    <input id="exampleInput" type="text" placeholder="輸入文字試試看" maxlength="1000">
-    <button type="submit">送出</button>
-  </form>
-  <p id="result" class="result" role="status"></p>
-</main>
-<div id="toast" class="toast" role="alert" hidden></div>
-<script src="/web/app.js"></script>
+<body class="studio">
+<aside class="nav">
+  <div class="brand">WebRelay <span id="version" class="version"></span></div>
+  <nav>
+    <a href="#/flows" data-nav="flows">流程</a>
+    <a href="#/dictionary" data-nav="dictionary">元素字典</a>
+  </nav>
+  <a class="manual" href="/manual" target="_blank" rel="noopener">使用手冊</a>
+</aside>
+<main id="view" class="view" tabindex="-1"></main>
+<script type="module" src="/web/js/studio.js"></script>
 </body>
 </html>

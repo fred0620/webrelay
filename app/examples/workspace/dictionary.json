@@ -1,0 +1,14 @@
+{
+  "交易代碼": {"system": "SAP", "id": "wnd[0]/tbar[0]/okcd", "label": "交易代碼", "type": "GuiOkCodeField"},
+  "客戶編號": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/usr/ctxtVBCOM-KUNDE", "label": "客戶", "type": "GuiCTextField"},
+  "訂單日期起": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/usr/ctxtVBCOM-AUDAT", "label": "訂單日期", "type": "GuiCTextField"},
+  "訂單日期迄": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/usr/ctxtVBCOM-AUDAT_BIS", "label": "至", "type": "GuiCTextField"},
+  "執行": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/tbar[1]/btn[8]", "label": "執行", "type": "GuiButton"},
+  "結果表格": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/usr/cntlGRID1/shellcont/shell", "label": "訂單清單", "type": "GuiGridView"},
+  "匯出": {"system": "SAP", "tcode": "VA05", "id": "wnd[0]/tbar[1]/btn[45]", "label": "匯出", "type": "GuiButton", "demo_fail": true},
+  "儲存": {"system": "SAP", "id": "wnd[1]/tbar[0]/btn[0]", "label": "儲存", "type": "GuiButton"},
+  "報價月份": {"system": "網頁", "url": "https://portal.example.com/quotes", "id": "#month", "label": "報價月份", "type": "select"},
+  "查詢": {"system": "網頁", "url": "https://portal.example.com/quotes", "id": "button.search", "label": "查詢", "type": "button"},
+  "報價清單": {"system": "網頁", "url": "https://portal.example.com/quotes", "id": "table#quotes", "label": "報價清單", "type": "table"},
+  "下載": {"system": "網頁", "url": "https://portal.example.com/quotes", "id": "a.download", "label": "下載 CSV", "type": "link"}
+}
