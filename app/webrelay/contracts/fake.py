@@ -58,6 +58,10 @@ class FakeDriver:
     calls: list[tuple] = field(default_factory=list)
     fail_on: dict[str, Exception] = field(default_factory=dict)  # 動作名稱或 ref → 要丟的例外
     window: Box = (0, 0, 1200, 900)
+    history: list[str] = field(default_factory=list)   # back() 回到的畫面
+    watching: bool | None = None
+    visible_rows: int = 3          # table_slot：可見的列數
+    table_offset: int = 0          # scroll_table 捲過的列數
 
     # 測試輔助
     def rename(self, old: str, new: str) -> None:
@@ -185,6 +189,45 @@ class FakeDriver:
     def watch_user(self, timeout: float = 300) -> UserAction | None:
         self._log("watch_user")
         return self.user_queue.pop(0) if self.user_queue else None
+
+    def start_watch(self, intercept: bool = False) -> None:
+        self.calls.append(("start_watch", intercept))
+        self.watching = intercept
+
+    def stop_watch(self) -> None:
+        self.calls.append(("stop_watch",))
+        self.watching = None
+
+    def similar(self, ref: str) -> list[ScannedElement]:
+        """同一個畫面上，kind 相同、ref 有相同字首（例如 pdf-1、pdf-2）的元素。"""
+        self._log("similar", ref)
+        el = self._find_ref(ref)
+        stem = ref.rstrip("0123456789")
+        return [copy.deepcopy(e) for e in self.screens.get(self.screen, [])
+                if e.kind == el.kind and e.ref.rstrip("0123456789") == stem]
+
+    def back(self) -> None:
+        self._log("back")
+        if self.history:
+            self.screen = self.history.pop()
+
+    def page_signature(self) -> dict:
+        return {"url": f"http://127.0.0.1/demo/{self.screen}", "title": self.screen}
+
+    def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
+        self._log("table_slot", cues.id, row)
+        if row >= self.visible_rows:
+            return None
+        base = self._find_ref(cues.id) if cues.id else None
+        if base is None:
+            return None
+        slot = copy.deepcopy(base)
+        slot.ref = f"{base.ref}#{row + self.table_offset}"
+        return slot
+
+    def scroll_table(self, cues: Cues, rows: int) -> None:
+        self._log("scroll_table", cues.id, rows)
+        self.table_offset += rows
 
     def screen_box(self, ref: str) -> Box | None:
         try:

@@ -162,3 +162,110 @@ WebRelay 是一條貼在 SAP 或網頁旁邊的引導：一步一步問你，把
 | W1 | Windows：側邊欄置頂貼右、覆蓋標記層點擊穿透、連按兩下 Esc 停止、DPI 125%/150% 框的位置正確 | 負責人手動，照 `docs/windows-test-checklist.md` |
 | W2 | Windows：寫入開著的 Excel（append、clear 保留格式、確認） | 負責人手動 |
 | S1 | 真 SAP：照 `docs/sap-test-checklist.md` | 負責人手動，有問題回報修正 |
+
+## 12. v0.3 變更（依 ADR-0002）
+
+本節優先於前面各節；有衝突時以這裡為準。設計理由見 [ADR-0002](adr/0002-loops-editing-playground.md)。
+
+### 12.1 指元素（取代第 4 節的 point 行為）
+
+- 建立精靈的 point：呼叫 `driver.start_watch(intercept=True)`，結束時 `stop_watch()`。
+  - 網頁：點擊被攔下（`UserAction.intercepted=True`），頁面不換。畫框 →「是這個嗎？」→ 確認後**試做**（工具自己點一次）→「看起來對嗎？」。
+  - SAP：用點之前的掃描認出元素。在對話裡顯示 `UserAction.before` 截圖並畫框（error 訊息同樣的截圖機制，`payload.screenshot` 加上 `payload.box`）→「是這個嗎？」→ 確認後**不試做**，標記為已完成。
+- 手動錄製（record）用 `start_watch(intercept=False)`，事件不漏（不再每次 `clear`）。
+- 「從清單選」保留。
+
+### 12.2 迴圈（取代第 4 節的「這段要重複」）
+
+「下一步要怎麼做？」的選項改成：
+
+- 自動：我來做
+- 手動：你自己做
+- **對清單重複**
+- **對畫面上的一排東西重複**
+- 加檢查點
+- 標記安全點
+- 流程完成
+
+在迴圈裡時，多一個「這一輪結束」。迴圈不能巢狀。
+
+**對清單重複**（`loop="rows"`）：
+
+- 問資料來源：執行前貼上（預設），或 workspace 裡的 Excel 檔與工作表。
+- 之後的輸入步驟，值可以選「清單的某一欄」。
+- 輸入目標是表格格子時，問「每一列填到表格的下一列嗎？」（是 → `Step.table`，預設 `overflow="scroll"`）。
+
+**對畫面上的一排東西重複**（`loop="elements"`）：
+
+1. 「請點其中一個」（point，攔截）。
+2. 工具用 `driver.similar(ref)` 找同一排，在畫面上標號框起來，同時在對話顯示清單（共 N 個），問「找得對嗎？」：
+   - 對
+   - 不對，重新指
+   - 改用「從清單選」
+3. 「執行時要怎麼選？」：每次列出來讓我打勾（預設）／全部自動做。
+4. 記下 Anchor（`page_signature()`＋item 所在的元素）。迴圈裡的步驟可以選「目前這一個項目」（`element="@item"`），值可以選「項目的文字」（`Value.kind="item"`）。
+5. 按「這一輪結束」時，工具實際試一次回起點頁（`back()` → 比對 Anchor），失敗就說明並請人選回去的方式。
+
+**執行時**：
+
+- 資料迴圈：對 rows 每一列跑迴圈內步驟。
+- 元素迴圈：
+  1. 到起點頁時 `similar()` 掃一次。
+  2. pick=ask 時發 multi（預設全勾，`payload.defaults`）請人選。
+  3. 每做完一個項目回起點頁：`auto` 依序是上一頁、比對 Anchor、不符就 reset 後從起點依序重跑到迴圈前。
+  4. 重新 `similar()`，用辨認文字找下一個「已勾選且未完成」的項目。
+  5. 找不到已勾選的項目時發 say 並略過。
+- 進度顯示「第 r／R 個項目」。
+- 表格逐列：第 k 列用 `table_slot(cues, start_row + k - offset)`；回 None 時依 overflow 處理：
+  - scroll：`scroll_table`，然後 offset 加上可見列數
+  - button：按按鈕
+  - none：停下來問
+  
+  `every>0` 時每 every 列按一次按鈕。
+
+**重跑**：出錯或「重跑這一列」時：
+
+1. reset 回起點。
+2. 依序自動重跑迴圈前的步驟。
+3. 重跑**目前這一列或這一個項目**在目標之前的步驟，然後切逐步模式。
+
+已完成的列或項目不再做；`saved` 變數保留迴圈前的值，清掉目前這一輪的；目標之後的步驟狀態全部回到 pending。
+
+### 12.3 進階設定與可編輯流程圖
+
+- **Step.args 的進階設定**：timeout、retries、min_confidence、cues、wait_ready。引擎要照做：
+  - retries：同一步自動重試幾次才進修復
+  - timeout：傳給 locate 與 wait
+- **流程圖編輯器**（前端）：從首頁「修改」進入時，顯示可編輯的流程圖與節點面板。
+  - 可以做：拖曳排序（同一層內，或拖進、拖出迴圈）、刪除步驟、刪除迴圈（保留子步驟）、改標題、手動／自動／確認、安全點、會改資料、值的來源與變數、迴圈設定、表格逐列、進階設定。
+  - 「儲存」送 `PUT /api/flows/<id>`（完整流程 JSON），後端驗證後存檔，回 `{flow, form, chart}`；驗證失敗回 400 與 `{"error", "problems": [{"step": id 或 null, "message"}]}`，前端在對應節點標紅。
+  - 存檔前「復原」回到載入時的版本。
+  - 節點的「重新指定」：`POST /api/session {kind:"build", flow, step}`，開建立對話直接進入那一步的「是這個嗎」流程。
+- **變數**：流程層級的「變數」面板，可以改名稱、標籤、預設值、格式、下拉選項。改名時同步更新所有引用。
+- 建立對話進行中時，流程圖唯讀。
+
+### 12.4 測試場（取代第 8 節的示範網站）
+
+- 靜態網站 `app/webrelay/playground/`，由本機服務掛在 `/demo/`，GitHub Pages 發布同一個資料夾。所有情境見 ADR-0002 第 5 節，每個都支援 `?v=2` 改版。首頁 `/demo/` 列出全部情境與用途。
+- 不載入外部資源、沒有 inline script（同一套 CSP）。假檔案預先產生並 commit，產生腳本放 `scripts/make_playground_files.py`。
+- 內建示範流程改用測試場的情境 1；另外附「示範：下載一排 PDF」（元素迴圈）與「示範：從清單 key in 表單」（資料迴圈＋表格逐列）。
+- 端對端測試（`tests/test_e2e_*.py`、`tests/ui/test_e2e_ui.py`）改在測試場上跑，至少涵蓋：情境 1、2（元素迴圈＋回清單＋改版修復）、9（資料迴圈＋表格逐列＋按新增一列）、10（複製貼上：read＋saved 值）。
+
+### 12.5 Gemini 審查（PR #11）的修正
+
+全部 16 項都要修，並附測試。P0-4 依 12.2 的重跑規則處理，P1-7 依 12.1 處理。其餘照留言的建議做，重點如下：
+
+- `build_release.py --wheels`：sdist-only 的純 Python 套件（`proxy-tools`）先驗證 `uv.lock` 的 SHA256，再在打包機 build 成 wheel。
+- 修改既有流程時，草稿另存新 id（`<原 id>-draft`，重複就加 -2）；沒有任何改動時不存草稿。
+- 開始執行（含試跑）時發 `view: overlay`，由 Hub 切換外殼。不要造成來回打轉，contracts.md 第 4 節的規則不變。
+- `form_spec`：流程有 variables、沒有 excel 來源時，也回 `paste`（columns＝變數名稱）。
+- 錄製不漏事件、不灌日誌（用 start_watch／stop_watch）。
+- 瀏覽器模式的自動結束要先 `hub.shutdown()`；`_busy()` 要算進進行中的 session。
+- `Hub.subscribe` 的競態與 1000 上限：初始重播改在 stream 裡直接送；`_live` 計數要能回滾。
+- 交易代碼允許 `-`；三處檔名清理共用一個函式；下載沒副檔名時補 `suggested_filename` 的副檔名。
+- 檔案欄位檢查支援 xlsx、csv.reader、cp950；換列時清 `last_file`。
+- 輸入驗證前後端一致：`None` 不轉成 "None"；number／date 的 pattern 也要檢查；前端用整串比對；`re.error` 防呆。
+- done 卡片顯示每列結果。
+- loop 列不顯示「重跑到這一步」（或對應到迴圈第一步）。
+- 試跑支援 excel 來源。
+- P3 各項：KeyboardHook 先 PeekMessage；SAP 存檔等待時檢查狀態列與彈窗；合約的像素單位註解；`UserError` 例外類別（只有它的訊息會回前端與寫日誌）；發布包排除 `contracts/fake.py`、`contracts/fixtures/`、`stageshow/notes`、`tokens.json`。
