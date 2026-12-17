@@ -1,17 +1,11 @@
-"""最基本的畫面測試：頁面打得開、版本號看得到、範例功能能用。換成工具真正的操作流程。
+"""最基本的畫面測試（真正的本機服務）：頁面在正式的 CSP 下打得開、React 與 Stageshow 載入成功。
 
-新功能或修 bug 時，在這裡補上對應的操作測試。
+第 7 部分接上 API 之前，流程清單會顯示讀取失敗的提示；整合者在這裡補上真正 API 的端對端測試。
 """
 from playwright.sync_api import expect
 
-from webrelay import __version__
 
-
-def test_page_opens_and_shows_version(page):
-    expect(page.locator("#version")).to_have_text(f"v{__version__}")
-
-
-def test_example_round_trip(page):
-    page.fill("#exampleInput", "你好")
-    page.click("button[type=submit]")
-    expect(page.locator("#result")).to_have_text("收到：你好")
+def test_page_opens_under_real_server(page):
+    expect(page.locator(".bar__flow")).to_have_text("WebRelay")
+    expect(page.get_by_role("tab", name="流程")).to_be_visible()
+    assert page.evaluate("() => typeof window.Stageshow.Button") == "function"
