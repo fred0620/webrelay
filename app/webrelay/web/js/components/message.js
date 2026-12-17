@@ -2,9 +2,9 @@
 // check 顯示規則與實際值；error 顯示截圖縮圖（點開看大圖）；done 列出產出檔案與「開啟資料夾」。
 
 import { h, S, useState, useEffect, useRef } from "../h.js";
-import { clock } from "../format.js";
+import { clock, ROW_STATUS } from "../format.js";
 import { openOutput } from "../api.js";
-import { Btn, MiniTable } from "./ui.js";
+import { Btn, Badge, MiniTable } from "./ui.js";
 import { Icon } from "./icon.js";
 
 const GAP_MS = 5 * 60 * 1000;
@@ -39,8 +39,47 @@ export function MessageBody({ message, pending, live, compact }) {
       return h("div", { className: "msg-stack" },
         h("span", { className: "msg-text" }, m.text),
         pending ? h("span", { className: "msg-point" }, h("span", { className: "pulse", "aria-hidden": true }), "等你在畫面上點選") : null);
-    default: return h("span", { className: "msg-text" }, m.text);
+    default: {
+      const shot = m.payload && m.payload.screenshot;
+      if (shot) {
+        return h("div", { className: "msg-stack" },
+          h("span", { className: "msg-text" }, m.text),
+          h(ShotWithBox, { src: shot, box: m.payload.box, label: "點選前的畫面" }));
+      }
+      return h("span", { className: "msg-text" }, m.text);
+    }
   }
+}
+
+function boxPercentStyle(box, natural) {
+  if (!natural || !natural.w || !natural.h || !Array.isArray(box) || box.length !== 4) return null;
+  const [x, y, w, h] = box;
+  if (w <= 0 || h <= 0) return null;
+  return {
+    left: `${(x / natural.w) * 100}%`,
+    top: `${(y / natural.h) * 100}%`,
+    width: `${(w / natural.w) * 100}%`,
+    height: `${(h / natural.h) * 100}%`,
+  };
+}
+
+function ShotWithBox({ src, box, label = "點選前的畫面" }) {
+  const [open, setOpen] = useState(false);
+  const [natural, setNatural] = useState(null);
+  const style = boxPercentStyle(box, natural);
+  return h("div", { className: "msg-shot" },
+    h("button", {
+      type: "button", className: "shot-thumb shot-thumb--boxed", onClick: () => setOpen(true),
+      "aria-label": `放大${label}`,
+    },
+      h("span", { className: "shot-frame" },
+        h("img", {
+          src, alt: label,
+          onLoad: (event) => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight }),
+        }),
+        style ? h("span", { className: "shot-box", style, "aria-hidden": true }) : null),
+      h("span", { className: "shot-thumb__hint" }, "點一下看大圖")),
+    open ? h(Lightbox, { src, box, label, onClose: () => setOpen(false) }) : null);
 }
 
 function CheckBody({ message, compact }) {
@@ -71,8 +110,10 @@ function ErrorBody({ message }) {
     open ? h(Lightbox, { src: shot, onClose: () => setOpen(false) }) : null);
 }
 
-function Lightbox({ src, onClose }) {
+function Lightbox({ src, box, label = "出錯當下的畫面", onClose }) {
   const closeRef = useRef(null);
+  const [natural, setNatural] = useState(null);
+  const style = boxPercentStyle(box, natural);
   useEffect(() => {
     const opener = document.activeElement;
     closeRef.current?.focus();
@@ -88,14 +129,21 @@ function Lightbox({ src, onClose }) {
       opener?.focus?.();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return h("div", { className: "lightbox", role: "dialog", "aria-modal": true, "aria-label": "出錯當下的畫面", onClick: onClose },
-    h("img", { src, alt: "出錯當下的畫面", onClick: (event) => event.stopPropagation() }),
+  return h("div", { className: "lightbox", role: "dialog", "aria-modal": true, "aria-label": label, onClick: onClose },
+    h("div", { className: "lightbox__frame", onClick: (event) => event.stopPropagation() },
+      h("img", {
+        src, alt: label,
+        onLoad: (event) => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight }),
+      }),
+      style ? h("span", { className: "shot-box", style, "aria-hidden": true }) : null),
     h("button", { type: "button", ref: closeRef, className: "lightbox__close", onClick: onClose, "aria-label": "關閉大圖" },
       h(Icon, { name: "close", size: 14 })));
 }
 
 function DoneBody({ message }) {
   const outputs = (message.payload && message.payload.outputs) || [];
+  const rows = (message.payload && Array.isArray(message.payload.rows)) ? message.payload.rows : [];
+  const showRows = rows.length > 1 || rows.some((r) => r.status && r.status !== "done");
   const [error, setError] = useState("");
   const open = async () => {
     setError("");
@@ -109,6 +157,12 @@ function DoneBody({ message }) {
     h("div", { className: "msg-card__head" },
       h("span", { className: "msg-card__icon" }, h(Icon, { name: "check", size: 12, stroke: 2 })),
       h("span", { className: "msg-card__title" }, message.text)),
+    showRows ? h("ul", { className: "row-results", "aria-label": "各列執行結果" }, rows.map((r, i) => {
+      const [label, tone] = ROW_STATUS[r.status] || ["完成", "success"];
+      return h("li", { key: r.row ?? i, className: "row-result" },
+        h("span", { className: "row-result__label" }, `第 ${r.row ?? i + 1} 筆`),
+        h(Badge, { tone }, label));
+    })) : null,
     outputs.length ? h("ul", { className: "file-list", "aria-label": "產出的檔案" }, outputs.map((name) =>
       h("li", { key: name, className: "file" }, h(Icon, { name: "file", size: 13 }), h("span", { className: "file__name" }, name)))) : null,
     outputs.length ? h("div", { className: "msg-card__actions" },

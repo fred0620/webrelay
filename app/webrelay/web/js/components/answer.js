@@ -62,16 +62,26 @@ function Options({ options, busy, answer, extra }) {
 }
 
 function MultiAnswer({ message, busy, answer }) {
+  const items = (message.payload && Array.isArray(message.payload.items) && message.payload.items.length)
+    ? message.payload.items
+    : (message.options || []);
   const preset = new Set((message.payload && (message.payload.selected || message.payload.defaults)) || []);
-  const [checked, setChecked] = useState(() => Object.fromEntries((message.options || []).map((o) => [o.id, preset.has(o.id)])));
+  const [checked, setChecked] = useState(() => Object.fromEntries(items.map((o) => [o.id, preset.has(o.id)])));
+  const selectedCount = items.filter((o) => checked[o.id]).length;
+  const setAll = (on) => setChecked(Object.fromEntries(items.map((o) => [o.id, on])));
   const submit = () => {
     const values = {};
     for (const [id, on] of Object.entries(checked)) if (on) values[id] = true;
     answer({ values });
   };
   return h("div", { className: "answer-multi" },
+    items.length > 1 ? h("div", { className: "answer-multi__bar" },
+      h("span", { className: "answer-multi__count" }, `已選 ${selectedCount}／${items.length}`),
+      h("div", { className: "answer-multi__tools" },
+        h(Btn, { size: "small", variant: "ghost", disabled: busy, onClick: () => setAll(true) }, "全選"),
+        h(Btn, { size: "small", variant: "ghost", disabled: busy, onClick: () => setAll(false) }, "全不選"))) : null,
     h("div", { className: "answer-checks", role: "group", "aria-label": message.text },
-      (message.options || []).map((opt) => h(CheckBox, {
+      items.map((opt) => h(CheckBox, {
         key: opt.id, id: `multi-${message.id}-${opt.id}`, label: opt.label, hint: opt.hint, checked: checked[opt.id],
         onChange: (on) => setChecked((prev) => ({ ...prev, [opt.id]: on })),
       }))),
@@ -96,15 +106,18 @@ function TextAnswer({ message, busy, answer }) {
     h(Btn, { variant: "primary", icon: "send", label: "送出", disabled: busy || !text.trim(), onClick: submit }));
 }
 
-/** 表單欄位的格式檢查：必填與 pattern。回傳錯誤文字或空字串。 */
+/** 表單欄位的格式檢查：必填與整串 pattern（Gemini #13）。回傳錯誤文字或空字串。 */
 export function fieldError(field, value) {
   const text = value == null ? "" : String(value);
   if (field.type === "checkbox") return "";
   if (!text.trim()) return field.required ? "這一格必填" : "";
-  if (field.type === "number" && Number.isNaN(Number(text))) return "請填數字";
+  if (field.type === "number") {
+    const cleaned = text.trim().replace(/[,，]/g, "");
+    if (!cleaned || Number.isNaN(Number(cleaned))) return "請填數字";
+  }
   if (field.pattern) {
     let re = null;
-    try { re = new RegExp(field.pattern); } catch (_error) { re = null; }
+    try { re = new RegExp(`^(?:${field.pattern})$`); } catch (_error) { re = null; }
     if (re && !re.test(text)) return field.hint ? `格式不對：${field.hint}` : "格式不對";
   }
   return "";

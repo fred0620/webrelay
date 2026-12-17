@@ -32,11 +32,11 @@ WebRelay 是一條貼在 SAP 或網頁旁邊的引導（桌面側邊欄＋覆蓋
 | # | 工作 | 狀態 | 備註／commit |
 |---|---|---|---|
 | 0 | ADR-0002、spec 第 12 節、合約新增欄位與驅動方法、fake 新方法 | ✅ | 規格 commit 在 feat/relay-v0.3 第一個 commit |
-| 1 | Gemini 修正（spec 12.5，16 項＋P3） | 🟨 | 後端與引擎部分全部完成（含 P0-4 重跑規則、P1-6 start_watch 錄製、P1-7 點擊攔截、#15 迴圈容器對應）；僅剩前端（#13 前端整串比對、#14 done 每列結果、#15 loop 列重跑鈕）隨第 5 項 |
+| 1 | Gemini 修正（spec 12.5，16 項＋P3） | ✅ | 16 項＋P3 全數完成（含 #13 整串正規與千分位數字、#14 done 各列結果、#15 loop 列隱藏重跑鈕），`tests/test_gemini_fixes.py` 與 UI 測試通過 |
 | 2 | 驅動新方法：start_watch／stop_watch（網頁攔截點擊）、similar、back、page_signature、table_slot、scroll_table（網頁＋SAP） | ✅ | SAP：`sap.py`＋`tests/test_sap_driver_v03.py`（假 COM）；網頁：`web.py`＋`tests/test_web_driver_browser.py`（真 Chrome 測試 21 通過，含 iframe 攔截、similar、back/page_signature、table_slot/scroll_table） |
 | 3 | 引擎：指元素攔截＋試做、SAP 截圖確認、兩種迴圈（rows／elements）、回起點頁、勾選項目、表格逐列、重跑規則、進階設定 args、「重新指定」入口 | ✅ | `engine/`＋`model/` 全部完成，`tests/test_engine_v03.py`、`test_engine_build.py`、`test_engine_run.py`、`test_model_*.py` 全數通過 |
-| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | 🟨 | 10 個靜態情境頁（均支援 `?v=2`）＋`/demo/` 掛載＋`pages.yml`＋`scripts/make_playground_files.py` 已完成；示範流程檔與 v0.3 E2E 待補 |
-| 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ⬜ | |
+| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | 🟨 | 10 個靜態情境頁（均支援 `?v=2`）＋`/demo/` 掛載＋`pages.yml`＋`scripts/make_playground_files.py` 已完成；`app/examples/workspace/` 示範流程檔與 v0.3 E2E 待補 |
+| 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ✅ | 前端程式（`editor.js`、`api.js`、`format.js`、`ui.js`、`steps.js`、`answer.js`、`message.js`、`chart.js`、`home.js`、`sidebar.js`、`app.css`）與 `scripts/dev_mock.py` 全數完成，`tests/test_dev_mock.py`＋`tests/ui/test_frontend.py` 26 通過 |
 | 6 | 整合：`PUT /api/flows/<id>`、Hub 修正、UserError | ✅ | `server.py` 已加入 `PUT /api/flows/<id>`（驗證回 400 `problems`）、`POST /api/session` `step` 參數、`GET /api/runs/<id>` 建立截圖開放；`tests/test_api.py` 通過 |
 | 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ⬜ | |
 | 8 | 文件：使用手冊、README、CHANGELOG 0.3.0、版本號、手冊重建；公司版 `company-ci.md`（不進 repo） | ⬜ | |
@@ -85,5 +85,11 @@ uv run --project app python scripts/build_release.py     # 打包
     9. 第 9 項另請一個 AI 驗收。
   - Gemini 項目中還沒做的：P0-4（重跑規則，跟第 3 項）、P1-6（錄製漏事件，驅動已改成 start_watch 佇列，引擎還沒改用）、P1-7（攔截點擊，跟第 3 項）、#13 前端整串比對、#14 done 每列結果、#15 loop 列重跑按鈕（跟第 5 項）。
   - 公司版 `company-ci.md` 還沒寫（不要放進 repo，寫好交給負責人）。
-- 2026-12-17（Milestone A）：完成靜態測試場 10 個情境（含 `?v=2`、預產檔案、`pages.yml`、`/demo/` 掛載與 iframe CSP）、修補 `WebDriver.table_slot`/`scroll_table` `_locate_any()` 並補齊 21 項真 Chrome 瀏覽器測試；全套測試 `513 passed, 1 skipped`、`ui_check.py --force` `15 passed`。下一步：Model/Engine v0.3 與後端整合（第 3、6 項）。
-- 2026-12-17（Milestone B）：完成第 3、6 項與第 1 項引擎修正（Model `validate_problems`/元素迴圈/@item/TableFill/args 驗證、Engine 兩種起點迴圈/攔截試做/SAP 截圖確認/回起點/表格逐列/重跑規則 P0-4/進階設定/單步重新指定、Server `PUT /api/flows/<id>` 與 `step` 入口）；全套測試 `529 passed, 1 skipped`、`ui_check.py --force` `15 passed`。下一步：第 5 項前端（可編輯流程圖等）、示範流程、第 7 項 E2E、第 8 項文件與第 9 項獨立驗收。
+- 2026-12-17（Milestone A，`f9e089c`）：完成靜態測試場 10 個情境（含 `?v=2`、預產檔案、`pages.yml`、`/demo/` 掛載與 iframe CSP）、修補 `WebDriver.table_slot`/`scroll_table` `_locate_any()` 並補齊 21 項真 Chrome 瀏覽器測試；全套測試 `513 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
+- 2026-12-17（Milestone B，`7d33f2d`）：完成第 3、6 項與第 1 項引擎修正（Model `validate_problems`/元素迴圈/@item/TableFill/args 驗證、Engine 兩種起點迴圈/攔截試做/SAP 截圖確認/回起點/表格逐列/重跑規則 P0-4/進階設定/單步重新指定、Server `PUT /api/flows/<id>` 與 `step` 入口）；全套測試 `529 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
+- 2026-12-17（Milestone C.1）：完成第 1、5 項（前端可編輯流程圖 `editor.js`、變數面板與改名同步、進階設定 args、單步「重新指定」入口、元素迴圈項目勾選、SAP 截圖確認紅框與大圖放大、`done` 每列執行結果 #14、`loop` 列隱藏重跑鈕 #15、整串正規與千分位數字驗證 #13，及 `scripts/dev_mock.py` 對應更新）；`pytest tests/test_dev_mock.py tests/ui/test_frontend.py -q` **26 passed**。
+  - **待接續清單**：
+    1. 修補 `WebDriver.locate` 支援依 `id` / `css` 定位純文字節點（供情境 9 `#keyin-summary`、情境 10 `#ref-code` / `#verify-result` 使用），並完成第 4、7 項（`app/examples/workspace/` 示範流程與 `tests/test_e2e_backend.py`、`tests/ui/test_e2e_ui.py`）。
+    2. 第 8 項：升版 `0.3.0`（`app/pyproject.toml`＋`uv lock --project app`）、更新 `CHANGELOG.md`、`README.md`、`docs/user-guide.md`、重建 `app/*.html`、檢查 `build_release.py` 打包內容，並產出 `company-ci.md` 交給負責人（不進 repo）。
+    3. 第 9 項：由未參與開發的 subagent 對照 spec 與資安清單獨立驗收，修正後開 PR `feat/relay-v0.3` → `feat/desktop-relay`。
+

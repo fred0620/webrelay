@@ -145,3 +145,31 @@ def test_shell_screenshot_output(client, mock):
     assert client.get("/api/runs/r1/..%2Fx.png").status_code == 404
     assert client.post("/api/output/open").get_json() == {"ok": True}
     assert mock.opened_output == 1
+
+
+def test_put_flow_validates_and_saves(client, mock):
+    detail = client.get("/api/flows/sap-open-orders").get_json()
+    flow = detail["flow"]
+    flow["name"] = "SAP：已更新流程"
+    flow["steps"][0]["args"] = {"timeout": 15, "retries": 2}
+    res = client.put("/api/flows/sap-open-orders", json=flow)
+    assert res.status_code == 200
+    saved = res.get_json()
+    assert saved["flow"]["name"] == "SAP：已更新流程"
+    assert mock.flows["sap-open-orders"].steps[0].args["retries"] == 2
+
+    bad = dict(flow)
+    bad["steps"] = list(flow["steps"])
+    bad["steps"][0] = dict(flow["steps"][0], args={"timeout": -5})
+    err = client.put("/api/flows/sap-open-orders", json=bad)
+    assert err.status_code == 400
+    body = err.get_json()
+    assert any(p["step"] == "s1" for p in body["problems"])
+    assert client.put("/api/flows/nope", json=flow).status_code == 404
+
+
+def test_build_session_accepts_step(client, mock):
+    res = client.post("/api/session", json={"kind": "build", "flow": "demo-orders", "step": "s3"})
+    assert res.status_code == 200
+    assert mock.session.flow == "demo-orders" and mock.session.step == "s3"
+
