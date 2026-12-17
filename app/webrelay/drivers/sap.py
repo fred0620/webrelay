@@ -1017,12 +1017,22 @@ class SapDriver:
         except Exception as exc:  # noqa: BLE001
             raise _sap_com.translate(exc, "watch") from exc
         self._watch = {"state": state, "intercept": bool(intercept), "scan": {}, "shot": None}
+        self._clear_shots()
         if intercept:
             self._capture_before()
         log.info("sap start_watch intercept=%s", bool(intercept))
 
     def stop_watch(self) -> None:
         self._watch = None
+
+    def _clear_shots(self) -> None:
+        """新的一次錄製開始時，刪掉上一次的「點之前」截圖：需要的話引擎已經複製到該次執行的資料夾，
+        這裡不留（畫面可能含 SAP 資料，不能一直累積）。"""
+        try:
+            for old in self._shots().glob("point-*.png"):
+                old.unlink(missing_ok=True)
+        except OSError:
+            log.warning("清除指元素截圖失敗")
 
     def _shots(self) -> Path:
         if self.shots_dir is None:

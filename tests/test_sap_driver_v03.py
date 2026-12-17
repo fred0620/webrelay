@@ -96,6 +96,9 @@ def test_intercept_uses_screenshot_and_scan_from_before_click(sap, tmp_path):
     assert action.element.label == "執行" and action.element.box == (10, 250, 80, 24)
     assert len(list((tmp_path / "shots").glob("*.png"))) == 2   # 下一個操作的「點之前」
     sap.drv.stop_watch()
+    sap.drv.start_watch(True)                                  # 新的一次錄製：上一次的截圖不留
+    assert len(list((tmp_path / "shots").glob("*.png"))) == 1
+    sap.drv.stop_watch()
 
 
 def test_grid_cell_pick_similar_and_cell_actions(sap):
