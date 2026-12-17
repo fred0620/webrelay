@@ -37,9 +37,8 @@ class Hub:
             self._view = data["view"]
         self._broadcast(name, data)
         if name == "end":
-            # session 結束後回到側邊欄，讓使用者看到結果與首頁
+            # session 結束後把視窗切回側邊欄，讓使用者看到結果；不發事件，頁面保留最後的對話直到使用者回首頁
             self._apply_view("sidebar")
-            self._broadcast("view", {"view": "sidebar"})
 
     def _broadcast(self, name: str, data: Any) -> None:
         with self._lock:
@@ -93,8 +92,7 @@ class Hub:
         self._apply_view(view)
         if session is not None:
             session.set_view(view)        # 引擎會發 state（含 view）給所有頁面
-        else:
-            self._broadcast("state", {**IDLE_STATE, "view": view})
+        # 沒有 session 時不發 state：閒置的 state 會讓頁面回到首頁，蓋掉剛結束的對話
         # 不發 view 事件：側邊欄收到 view 事件會回送 control view，會來回打轉
 
     def set_width(self, width) -> None:

@@ -136,7 +136,7 @@ def test_session_start_answer_control(wired):
     assert client.post("/api/session/control", json={"action": "view", "view": "big"}).status_code == 400
     assert client.post("/api/session/control", json={"action": "stop"}).status_code == 200
     assert wired.engine.current().stopped
-    assert wired.shell.views[-1] == "sidebar"  # 結束後回到側邊欄
+    assert wired.shell.views[-1] == "sidebar"  # 結束後視窗切回側邊欄
 
 
 def test_run_validates_rows_and_mode(wired):
