@@ -38,8 +38,8 @@ WebRelay 是一條貼在 SAP 或網頁旁邊的引導（桌面側邊欄＋覆蓋
 | 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | ✅ | 10 個靜態情境頁（均支援 `?v=2`）＋`/demo/` 掛載＋`pages.yml`＋`scripts/make_playground_files.py`＋`app/examples/workspace/` 三份示範流程（`demo-orders`、`demo-pdf-list`、`demo-keyin-table`）與完整字典完成 |
 | 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ✅ | Milestone C.1（`36bbb1b`）：前端程式與 `scripts/dev_mock.py` 全數完成，`tests/test_dev_mock.py`＋`tests/ui/test_frontend.py` 26 通過 |
 | 6 | 整合：`PUT /api/flows/<id>`、Hub 修正、UserError | ✅ | `server.py` 已加入 `PUT /api/flows/<id>`（驗證回 400 `problems`）、`POST /api/session` `step` 參數、`GET /api/runs/<id>` 建立截圖開放；`tests/test_api.py` 通過 |
-| 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ✅ | 修補 `WebDriver.locate` 支援非互動文字節點定位；`tests/test_e2e_backend.py`（情境 1、2＋`?v=2` 修復、9、10）與 `tests/ui/test_e2e_ui.py`（含編輯器儲存／紅框驗證）全數通過 |
-| 8 | 文件：使用手冊、README、CHANGELOG 0.3.0、版本號、手冊重建；公司版 `company-ci.md`（不進 repo） | ⬜ | |
+| 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ✅ | Milestone C.2（`18f8b0a`）：修補 `WebDriver.locate` 支援非互動文字節點定位；`tests/test_e2e_backend.py`（情境 1、2＋`?v=2` 修復、9、10）與 `tests/ui/test_e2e_ui.py`（含編輯器儲存／紅框驗證）全數通過 |
+| 8 | 文件：使用手冊、README、CHANGELOG 0.3.0、版本號、手冊重建；公司版 `company-ci.md`（不進 repo） | ✅ | 升版 `0.3.0`（`app/pyproject.toml`＋`uv.lock`）、更新 `CHANGELOG.md`、`README.md`、`docs/user-guide.md`、重建 `app/*.html`、`scripts/build_release.py` 打包檢查通過；`company-ci.md` 已獨立產出不進公開 repo |
 | 9 | 驗收：另一個沒參與開發的 agent 對照 spec 檢查 | ⬜ | |
 
 ## 5. 怎麼跑
@@ -88,6 +88,7 @@ uv run --project app python scripts/build_release.py     # 打包
 - 2026-12-17（Milestone A，`f9e089c`）：完成靜態測試場 10 個情境（含 `?v=2`、預產檔案、`pages.yml`、`/demo/` 掛載與 iframe CSP）、修補 `WebDriver.table_slot`/`scroll_table` `_locate_any()` 並補齊 21 項真 Chrome 瀏覽器測試；全套測試 `513 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
 - 2026-12-17（Milestone B，`7d33f2d`）：完成第 3、6 項與第 1 項引擎修正（Model `validate_problems`/元素迴圈/@item/TableFill/args 驗證、Engine 兩種起點迴圈/攔截試做/SAP 截圖確認/回起點/表格逐列/重跑規則 P0-4/進階設定/單步重新指定、Server `PUT /api/flows/<id>` 與 `step` 入口）；全套測試 `529 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
 - 2026-12-17（Milestone C.1，`36bbb1b`）：完成第 1、5 項（前端可編輯流程圖 `editor.js`、變數面板與改名同步、進階設定 args、單步「重新指定」入口、元素迴圈項目勾選、SAP 截圖確認紅框與大圖放大、`done` 每列執行結果 #14、`loop` 列隱藏重跑鈕 #15、整串正規與千分位數字驗證 #13，及 `scripts/dev_mock.py` 對應更新）；`pytest tests/test_dev_mock.py tests/ui/test_frontend.py -q` **26 passed**。
-- 2026-12-17（Milestone C.2）：完成第 4 項收尾與第 7 項（修補 `WebDriver.locate` 依 `id`/`css` 定位純文字節點，更新 `app/examples/workspace/` 示範流程與字典並補齊 `demo-pdf-list`、`demo-keyin-table`，完成 `tests/test_e2e_backend.py` 情境 1／2／`?v=2` 修復／9／10 與 `tests/ui/test_e2e_ui.py` 真伺服器流程圖編輯器測試）；全套測試 **542 passed, 1 skipped**、`scripts/ui_check.py --force` **21 passed**。
-  - **待接續清單**：第 8 項（升版 0.3.0、`CHANGELOG`、`README`、`user-guide` 重建、檢查 `build_release.py`、產出 `company-ci.md` 不進 repo）→ 第 9 項（獨立驗收 subagent＋開 PR）。
+- 2026-12-17（Milestone C.2，`18f8b0a`）：完成第 4 項收尾與第 7 項（修補 `WebDriver.locate` 依 `id`/`css` 定位純文字節點，更新 `app/examples/workspace/` 示範流程與字典並補齊 `demo-pdf-list`、`demo-keyin-table`，完成 `tests/test_e2e_backend.py` 情境 1／2／`?v=2` 修復／9／10 與 `tests/ui/test_e2e_ui.py` 真伺服器流程圖編輯器測試）；全套測試 **542 passed, 1 skipped**、`scripts/ui_check.py --force` **21 passed**。
+- 2026-12-17（Milestone C.3）：完成第 8 項（`app/pyproject.toml`＋`uv.lock` 升版 `0.3.0`、`CHANGELOG.md`、`README.md`、`docs/user-guide.md`、`scripts/build_manual.py` 重建 `app/*.html`、`scripts/build_release.py` ZIP 驗證 133 檔無誤，並於對話產出區獨立交付公司版 `company-ci.md`）；`uv lock --check` 與 `tests/test_paths.py` 通過。
+  - **待接續清單**：第 9 項（獨立驗收 subagent 對照 spec 與資安清單審查→修完確認→開 PR `feat/relay-v0.3` → `feat/desktop-relay`）。
 

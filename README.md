@@ -6,13 +6,13 @@
 |---|---|
 | 使用者 | [使用手冊](docs/user-guide.md)（工具右上角也能開啟）、[換版說明](docs/update-guide.md) |
 | 負責人、接手的人 | [工具卡](OWNER.md) → [維護手冊](docs/maintain.md) → [設計決策](docs/design.md) |
-| 開發 | [規格](docs/spec.md) → [介面合約](docs/contracts.md) → [開發流程](docs/dev-process.md) → [ADR-0001](docs/adr/0001-desktop-relay-architecture.md) |
+| 開發 | [規格](docs/spec.md) → [介面合約](docs/contracts.md) → [開發流程](docs/dev-process.md) → [ADR-0001](docs/adr/0001-desktop-relay-architecture.md) → [ADR-0002](docs/adr/0002-loops-editing-playground.md) |
 | 在 Windows／SAP 上驗證 | [Windows 測試清單](docs/windows-test-checklist.md)、[SAP 測試清單](docs/sap-test-checklist.md) |
 | 要發布新版 | [維護手冊的發布步驟](docs/maintain.md) 與 [發版檢查清單](docs/security-checklist.md) |
 
 ## 使用
 
-不需要先安裝 Python。從 GitLab 的 Releases 頁下載 `webrelay-版本.zip`，解壓後雙擊 `run.bat`（macOS / Linux 執行 `bash run.sh`）。第一次會自動準備 uv 和 Python，約 1 到 3 分鐘。
+不需要先安裝 Python。從 GitLab 的 Releases 頁下載 `webrelay-版本.zip`，解壓後雙擊 `run.bat`（macOS / Linux 執行 `bash run.sh`）。第一次會自動下載 uv 和 Python，約 1 到 3 分鐘。
 
 更新時，把新版 ZIP 直接放進工具資料夾，雙擊 `run.bat` 就會詢問要不要安裝。更新只換掉 `app` 和 `run.bat`，`workspace` 裡的資料不受影響；新版有問題時執行 `run.bat rollback` 就能退回。
 
@@ -44,13 +44,15 @@ app/                     發布時整包給使用者的內容
     drivers/             網頁（Playwright）與 SAP（GUI Scripting）驅動
     outputs/             Excel 輸出（新檔、寫到開著的 Excel）
     shell/               桌面外殼（側邊欄、覆蓋對話框、標記層）
-    demo/                內建示範網站（/demo）
+    playground/          10 個情境的靜態測試場（/demo/ 與 GitHub Pages 共用，均支援 ?v=2）
+    demo/                將測試場掛載到本機服務的 /demo/ Blueprint
     web/                 前端（Stageshow），React 與 Stageshow 放在 web/vendor，無外部相依
-  examples/workspace/    第一次啟動時複製到 workspace 的起始資料
+  examples/workspace/    第一次啟動時複製到 workspace 的起始資料（含 3 個示範流程）
   user-guide.html、update-guide.html   由 docs/ 產生
 docs/                    使用手冊、換版說明、設計決策、維護手冊、發版檢查清單
 scripts/                 打包發布、CI 輔助、弱點檢查、畫面測試、重建手冊與示意圖
 tests/                   一般測試；ui/ 是畫面測試，release/ 是 Windows 換版測試
+.github/workflows/pages.yml   發布 playground 到 GitHub Pages
 .gitlab-ci.yml           測試、打包與 Release（弱點檢查見 docs/maintain.md）
 OWNER.md                 工具卡
 CHANGELOG.md             每一版改了什麼（發布時必填）
@@ -60,7 +62,7 @@ CHANGELOG.md             每一版改了什麼（發布時必填）
 
 ```bash
 uv sync --project app --group ui                      # 含開發用套件與畫面測試
-uv run --project app pytest tests                     # 全部測試（含真瀏覽器的端對端測試，需要 Chrome 或 Edge）
+uv run --project app --group ui pytest tests          # 全部測試（含真瀏覽器與測試場端對端測試，需要 Chrome 或 Edge）
 python scripts/dev_mock.py                            # 只改前端時：用假資料的伺服器
 bash run.sh                                           # 用使用者的方式啟動
 uv run --project app python scripts/build_release.py  # 打包到 dist/
