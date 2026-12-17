@@ -108,13 +108,16 @@ def _guard():
 
 @app.after_request
 def _headers(response):
+    demo = request.path.startswith("/demo/")
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN" if demo else "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     if response.mimetype == "text/html":
-        response.headers["Content-Security-Policy"] = CSP
+        response.headers["Content-Security-Policy"] = (
+            CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") if demo else CSP
+        )
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"  # 資料不留在瀏覽器快取
     return response

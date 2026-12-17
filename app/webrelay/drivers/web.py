@@ -568,9 +568,18 @@ class WebDriver:
     def page_signature(self) -> dict:
         return {"url": logic.strip_url(self.page.url), "title": self.page.title()}
 
+    def _locate_any(self, cues: Cues, timeout: float = 10) -> ScannedElement:
+        """找一個符合的元素（表格多列常共用相同 label，改版後分不出第幾列時取第一列即可）。"""
+        try:
+            return self.locate(cues, timeout=timeout).element
+        except Ambiguous as exc:
+            if exc.candidates:
+                return exc.candidates[0]
+            raise
+
     @_guarded("找表格的格子時發生錯誤")
     def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
-        base = self.locate(cues, timeout=10).element
+        base = self._locate_any(cues, timeout=10)
         data = self._element_call(base.ref, "slot", row=int(row), next=self._next_ref)
         if data.get("error"):
             raise DriverError("這個元素不在表格裡，不能逐列填")
@@ -580,7 +589,7 @@ class WebDriver:
 
     @_guarded("無法捲動表格")
     def scroll_table(self, cues: Cues, rows: int) -> None:
-        base = self.locate(cues, timeout=10).element
+        base = self._locate_any(cues, timeout=10)
         self._element_call(base.ref, "scroll", rows=int(rows))
         self.page.wait_for_timeout(100)
 

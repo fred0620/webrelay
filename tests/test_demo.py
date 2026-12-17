@@ -1,4 +1,4 @@
-"""示範網站（Flask Blueprint）：頁面、下載、改版畫面 v=2、沒有外部資源、沒有 inline script。用 Flask test client。"""
+"""靜態測試場（app/webrelay/playground/）與 /demo/ 掛載測試。"""
 from __future__ import annotations
 
 import csv
@@ -9,7 +9,30 @@ from html.parser import HTMLParser
 import pytest
 from flask import Flask
 from openpyxl import load_workbook
-from webrelay.demo import bp, orders_for
+
+import webrelay.server as server
+from webrelay.demo import PLAYGROUND, bp
+
+PAGES = [
+    "/demo/",
+    "/demo/index.html",
+    "/demo/query",
+    "/demo/result",
+    "/demo/01-query.html",
+    "/demo/01-result.html",
+    "/demo/02-list.html",
+    "/demo/02-detail.html",
+    "/demo/03-paged.html",
+    "/demo/04-delayed.html",
+    "/demo/05-confirm.html",
+    "/demo/06-save.html",
+    "/demo/07-iframe.html",
+    "/demo/07-iframe-inner.html",
+    "/demo/08-login.html",
+    "/demo/09-keyin.html",
+    "/demo/10-source.html",
+    "/demo/10-target.html",
+]
 
 
 @pytest.fixture()
@@ -20,14 +43,13 @@ def client():
 
 
 class Page(HTMLParser):
-    """收集頁面上的元素，檢查 id、外部資源與 inline script。"""
+    """檢查頁面上的元素：無外部資源、無 inline script、無 inline 事件或樣式。"""
 
     def __init__(self, html: str):
         super().__init__()
         self.tags: list[tuple[str, dict]] = []
         self.inline_script = False
         self._in_script = False
-        self.rows = 0
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
@@ -35,8 +57,6 @@ class Page(HTMLParser):
         self.tags.append((tag, attrs))
         if tag == "script":
             self._in_script = True
-        if tag == "tr":
-            self.rows += 1
 
     def handle_endtag(self, tag):
         if tag == "script":
@@ -49,9 +69,6 @@ class Page(HTMLParser):
     def ids(self) -> set[str]:
         return {a["id"] for _, a in self.tags if a.get("id")}
 
-    def by_id(self, element_id: str) -> tuple[str, dict]:
-        return next((t, a) for t, a in self.tags if a.get("id") == element_id)
-
 
 def get(client, url):
     response = client.get(url)
@@ -59,109 +76,64 @@ def get(client, url):
     return response
 
 
-def test_query_page_has_fields_with_contract_ids(client):
-    page = Page(get(client, "/demo/query").get_data(as_text=True))
-    assert {"customer", "date_from", "date_to", "status", "run"} <= page.ids()
-    assert page.by_id("status")[0] == "select"
-    assert page.by_id("run")[0] == "button"
-    labels = [a.get("for") for t, a in page.tags if t == "label"]
-    assert {"customer", "date_from", "date_to", "status"} <= set(labels)
-
-
-def test_home_redirects_to_query_and_keeps_v2(client):
-    assert client.get("/demo/").headers["Location"].endswith("/demo/query")
-    assert client.get("/demo/?v=2").headers["Location"].endswith("/demo/query?v=2")
-
-
-def test_result_page_for_c001_has_about_30_rows_count_and_total(client):
-    html = get(client, "/demo/result?customer=C001").get_data(as_text=True)
-    page = Page(html)
-    assert {"result", "export", "download-xlsx", "back", "count", "sum"} <= page.ids()
-    assert page.rows == 31                              # 標題列＋30 列
-    rows = orders_for("C001")
-    assert len(rows) == 30
-    assert "共 <b id=\"count\">30</b> 筆" in html
-    assert f"{sum(int(r['金額']) for r in rows):,}" in html
-    assert page.by_id("result")[1]["aria-label"] == "結果"
-
-
-def test_result_page_for_c999_has_no_rows(client):
-    html = get(client, "/demo/result?customer=C999").get_data(as_text=True)
-    assert Page(html).rows == 1 and 'id="empty"' in html and "共 <b id=\"count\">0</b> 筆" in html
-
-
-def test_filters_by_date_and_status(client):
-    rows = orders_for("C001")
-    shipped = [r for r in rows if r["狀態"] == "已出貨" and "2026-11-05" <= r["日期"] <= "2026-11-20"]
-    html = get(client, "/demo/result?customer=c001&date_from=2026/11/05&date_to=2026-11-20&status=shipped"
-               ).get_data(as_text=True)
-    assert f"共 <b id=\"count\">{len(shipped)}</b> 筆" in html
-    assert 0 < len(shipped) < 30
-
-
-def test_data_is_fixed_per_customer():
-    assert orders_for("C002") == orders_for("C002")
-    assert orders_for("C002") != orders_for("C003")
-    assert orders_for("X1") == [] and orders_for("C999") == []
-
-
-def test_csv_download_has_bom_and_rows(client):
-    response = get(client, "/demo/export.csv?customer=C001")
-    assert "attachment" in response.headers["Content-Disposition"]
-    assert "orders_C001.csv" in response.headers["Content-Disposition"]
-    data = response.get_data()
-    assert data.startswith(b"\xef\xbb\xbf")
-    rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
-    assert rows[0] == ["訂單", "客戶", "日期", "狀態", "金額"]
-    assert len(rows) == 31
-
-
-def test_csv_download_name_does_not_use_bad_input(client):
-    response = get(client, "/demo/export.csv?customer=../../x")
-    assert 'filename=orders.csv' in response.headers["Content-Disposition"]
-
-
-def test_xlsx_download(client):
-    response = get(client, "/demo/export.xlsx?customer=C001&status=open")
-    sheet = load_workbook(io.BytesIO(response.get_data())).active
-    values = list(sheet.values)
-    assert values[0] == ("訂單", "客戶", "日期", "狀態", "金額")
-    assert all(row[3] == "未出貨" and isinstance(row[4], int) for row in values[1:])
-
-
-def test_v2_changes_export_id_keeps_text_and_v(client):
-    page = Page(get(client, "/demo/result?customer=C001&v=2").get_data(as_text=True))
-    assert "export" not in page.ids() and "export-v2" in page.ids()
-    html = get(client, "/demo/result?customer=C001&v=2").get_data(as_text=True)
-    assert re.search(r'id="export-v2"[^>]*>匯出</button>', html)
-    assert 'class="v2"' in html
-    # 返回時保留 v=2；查詢頁送出時也帶 v=2
-    assert re.search(r'name="v" value="2"', html)
-    query = get(client, "/demo/query?v=2").get_data(as_text=True)
-    assert 'name="v" value="2"' in query and 'class="v2"' in query
-    v1 = get(client, "/demo/query").get_data(as_text=True)
-    assert 'name="v"' not in v1
-
-
-@pytest.mark.parametrize("url", ["/demo/query", "/demo/query?v=2", "/demo/result?customer=C001",
-                                 "/demo/result?customer=C001&v=2", "/demo/result?customer=C999"])
-def test_no_external_resources_and_no_inline_script(client, url):
+@pytest.mark.parametrize("url", PAGES)
+def test_all_playground_pages_load_and_respect_csp(client, url):
     html = get(client, url).get_data(as_text=True)
     page = Page(html)
     assert not page.inline_script
     for tag, attrs in page.tags:
-        assert not any(name.startswith("on") for name in attrs), f"{tag} 有 inline 事件"
-        assert "style" not in attrs
+        assert not any(name.startswith("on") for name in attrs), f"{url}: {tag} 有 inline 事件"
+        assert "style" not in attrs, f"{url}: {tag} 有 inline style"
         for name in ("src", "href", "action"):
             value = attrs.get(name) or ""
-            assert not re.match(r"^(https?:)?//", value), f"外部資源：{value}"
+            assert not re.match(r"^(https?:)?//", value), f"{url}: 外部資源 {value}"
+            assert not value.startswith("/"), f"{url}: 非相對路徑 {value}"
             assert not value.startswith("javascript:")
-        if tag == "script":
-            assert attrs.get("src", "").startswith("/demo/static/")
 
 
-def test_static_files_and_escaping(client):
-    assert "addEventListener" in get(client, "/demo/static/demo.js").get_data(as_text=True)
-    assert ".v2" in get(client, "/demo/static/demo.css").get_data(as_text=True)
-    html = get(client, '/demo/query?customer=<script>x</script>').get_data(as_text=True)
-    assert "<SCRIPT>" not in html and "&lt;SCRIPT&gt;" in html      # 輸入值會被跳脫
+def test_query_and_result_pages_keep_contract_ids(client):
+    query = Page(get(client, "/demo/query").get_data(as_text=True))
+    assert {"customer", "date_from", "date_to", "status", "run"} <= query.ids()
+    result = Page(get(client, "/demo/result").get_data(as_text=True))
+    assert {"result", "back", "count", "sum", "top-actions", "bottom-actions"} <= result.ids()
+
+
+def test_static_assets_and_files_exist_and_are_valid(client):
+    assert "PG" in get(client, "/demo/js/common.js").get_data(as_text=True)
+    assert ".v2" in get(client, "/demo/css/site.css").get_data(as_text=True)
+
+    for customer, expected_rows in (("C001", 31), ("C002", 21), ("C003", 22), ("default", 31)):
+        csv_resp = get(client, f"/demo/files/orders_{customer}.csv")
+        raw = csv_resp.get_data()
+        assert raw.startswith(b"\xef\xbb\xbf")
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+        assert rows[0] == ["訂單", "客戶", "日期", "狀態", "金額"]
+        assert len(rows) == expected_rows
+
+        xlsx_resp = get(client, f"/demo/files/orders_{customer}.xlsx")
+        sheet = load_workbook(io.BytesIO(xlsx_resp.get_data())).active
+        values = list(sheet.values)
+        assert values[0] == ("訂單", "客戶", "日期", "狀態", "金額")
+        assert len(values) == expected_rows
+        assert all(isinstance(row[4], int) for row in values[1:])
+
+    report_raw = get(client, "/demo/files/report.csv").get_data()
+    assert report_raw.startswith(b"\xef\xbb\xbf")
+    assert len(list(csv.reader(io.StringIO(report_raw.decode("utf-8-sig"))))) == 6
+
+    for n in range(1, 6):
+        pdf = get(client, f"/demo/files/doc-0{n}.pdf").get_data()
+        assert pdf.startswith(b"%PDF-") and f"doc-0{n}".encode("ascii") in pdf
+
+
+def test_server_allows_same_origin_iframe_only_under_demo():
+    app_client = server.app.test_client()
+    root = app_client.get("/")
+    assert root.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in root.headers["Content-Security-Policy"]
+
+    demo_page = app_client.get("/demo/07-iframe-inner.html")
+    assert demo_page.status_code == 200
+    assert demo_page.headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert "frame-ancestors 'self'" in demo_page.headers["Content-Security-Policy"]
+    assert not (PLAYGROUND.parent / "demo" / "templates").exists()

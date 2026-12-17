@@ -33,9 +33,9 @@ WebRelay 是一條貼在 SAP 或網頁旁邊的引導（桌面側邊欄＋覆蓋
 |---|---|---|---|
 | 0 | ADR-0002、spec 第 12 節、合約新增欄位與驅動方法、fake 新方法 | ✅ | 規格 commit 在 feat/relay-v0.3 第一個 commit |
 | 1 | Gemini 修正（spec 12.5，16 項＋P3） | 🟨 | 後端部分已做（--wheels 實測成功、草稿、覆蓋切換、Hub、檔名、欄位檢查、驗證、UserError、P3）；P0-4/P1-6/P1-7 跟第 2、3 項，#13 前端/#14/#15 跟第 5 項。測試 tests/test_gemini_fixes.py |
-| 2 | 驅動新方法：start_watch／stop_watch（網頁攔截點擊）、similar、back、page_signature、table_slot、scroll_table（網頁＋SAP） | 🟨 | **程式已寫完、只有部分測試**（見第 8 節）。SAP：sap.py＋tests/test_sap_driver_v03.py（假 COM，已通過）。網頁：web.py、_web_scan.js（similar/table 模式）、_web_record.js（intercept）、_web_logic.py 已寫，**還沒有真瀏覽器測試**，要等第 4 項測試場頁面做好後在 tests/test_web_driver_browser.py 補 |
+| 2 | 驅動新方法：start_watch／stop_watch（網頁攔截點擊）、similar、back、page_signature、table_slot、scroll_table（網頁＋SAP） | ✅ | SAP：`sap.py`＋`tests/test_sap_driver_v03.py`（假 COM）；網頁：`web.py`＋`tests/test_web_driver_browser.py`（真 Chrome 測試 21 通過，含 iframe 攔截、similar、back/page_signature、table_slot/scroll_table） |
 | 3 | 引擎：指元素攔截＋試做、SAP 截圖確認、兩種迴圈（rows／elements）、回起點頁、勾選項目、表格逐列、重跑規則、進階設定 args、「重新指定」入口 | ⬜ | |
-| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | 🟨 | 只建了資料夾骨架（css/js/files 空目錄與少量檔案），情境頁面都還沒寫 |
+| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | 🟨 | 10 個靜態情境頁（均支援 `?v=2`）＋`/demo/` 掛載＋`pages.yml`＋`scripts/make_playground_files.py` 已完成；示範流程檔與 v0.3 E2E 待補 |
 | 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ⬜ | |
 | 6 | 整合：`PUT /api/flows/<id>`、Hub 修正、UserError | ⬜ | |
 | 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ⬜ | |
@@ -85,3 +85,4 @@ uv run --project app python scripts/build_release.py     # 打包
     9. 第 9 項另請一個 AI 驗收。
   - Gemini 項目中還沒做的：P0-4（重跑規則，跟第 3 項）、P1-6（錄製漏事件，驅動已改成 start_watch 佇列，引擎還沒改用）、P1-7（攔截點擊，跟第 3 項）、#13 前端整串比對、#14 done 每列結果、#15 loop 列重跑按鈕（跟第 5 項）。
   - 公司版 `company-ci.md` 還沒寫（不要放進 repo，寫好交給負責人）。
+- 2026-12-17（Milestone A）：完成靜態測試場 10 個情境（含 `?v=2`、預產檔案、`pages.yml`、`/demo/` 掛載與 iframe CSP）、修補 `WebDriver.table_slot`/`scroll_table` `_locate_any()` 並補齊 21 項真 Chrome 瀏覽器測試；全套測試 `513 passed, 1 skipped`、`ui_check.py --force` `15 passed`。下一步：Model/Engine v0.3 與後端整合（第 3、6 項）。

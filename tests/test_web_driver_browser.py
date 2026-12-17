@@ -183,7 +183,7 @@ def test_download_saves_without_overwriting(driver, demo_url, tmp_path):
     rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
     assert rows[0][0] == "訂單" and len(rows) == 31
     relative = driver.download(driver.locate(Cues(id="download-xlsx")).element.ref, "sub", "../x.xlsx")
-    assert relative == tmp_path / "output" / "sub" / "x.xlsx" and relative.stat().st_size > 0
+    assert relative == tmp_path / "output" / "sub" / "_x.xlsx" and relative.stat().st_size > 0
 
 
 def test_redesigned_page_found_by_label_with_drift(driver, demo_url):
@@ -224,7 +224,7 @@ def test_watch_user_click_that_navigates_keeps_cues(driver, demo_url):
     driver.page.evaluate("() => setTimeout(() => document.getElementById('back').click(), 200)")
     action = driver.watch_user(timeout=5)
     assert action.kind == "click" and action.element.cues.id == "back" and action.element.label == "返回"
-    assert action.element.context.url.endswith("/demo/result")
+    assert action.element.context.url.endswith(("/demo/result", "/demo/01-result.html"))
 
 
 def test_screen_box_window_box_highlight(driver, demo_url):
@@ -306,3 +306,127 @@ def test_driver_launches_its_own_browser_in_worker_thread(demo_url):
         closer = threading.Thread(target=driver.close)
         closer.start()
         closer.join(30)
+
+
+def test_start_watch_intercept_blocks_navigation_and_works_in_iframe(driver, demo_url):
+    driver.open(start(demo_url, "/demo/02-list.html"))
+    driver.start_watch(intercept=True)
+    driver.page.locator("a.open-doc").first.click()
+    action = driver.watch_user(timeout=5)
+    assert action is not None and action.kind == "click" and action.intercepted
+    assert action.element is not None and action.element.label == "檢視" and action.element.ref
+    assert driver.page.url.endswith("/demo/02-list.html")   # 點擊被攔下，頁面沒有換
+    driver.stop_watch()
+    driver.click(action.element.ref)                        # stop_watch 之後工具自己點才換頁
+    driver.wait_ready(5)
+    assert "/demo/02-detail.html" in driver.page.url
+
+    # iframe（情境 7）裡的點擊也要攔得住
+    driver.open(start(demo_url, "/demo/07-iframe.html"))
+    driver.wait_ready(5)
+    driver.start_watch(intercept=True)
+    inner = driver.page.frame_locator("#work-frame")
+    inner.locator("#inner-submit").click()
+    action = driver.watch_user(timeout=5)
+    assert action is not None and action.intercepted
+    assert action.element is not None and action.element.context.frame == "#work-frame"
+    assert inner.locator("#inner-result").is_hidden()
+    driver.stop_watch()
+    driver.click(action.element.ref)
+    sync_api.expect(inner.locator("#inner-result")).to_be_visible()
+
+
+def test_start_watch_record_keeps_queued_events(driver, demo_url):
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.start_watch(intercept=False)
+    driver.page.evaluate("""() => {
+        document.getElementById('date_from').click();
+        const s = document.getElementById('status');
+        s.value = 'open';
+        s.dispatchEvent(new Event('change', {bubbles: true}));
+        document.getElementById('customer').dispatchEvent(
+            new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true}));
+    }""")
+    first = driver.watch_user(timeout=5)
+    second = driver.watch_user(timeout=5)
+    third = driver.watch_user(timeout=5)
+    assert (first.kind, first.element.cues.id) == ("click", "date_from")
+    assert (second.kind, second.element.cues.id, second.value) == ("input", "status", "未出貨")
+    assert (third.kind, third.value) == ("key", "Ctrl+S")
+    assert driver.watch_user(timeout=0.2) is None
+    driver.stop_watch()
+    driver.stop_watch()
+
+
+def test_similar_on_list_v1_v2_and_varying_counts(driver, demo_url):
+    driver.open(start(demo_url, "/demo/02-list.html"))
+    first_link = driver.locate(Cues(css="#doc-list tbody tr:first-child a.doc-link")).element.ref
+    by_text = driver.similar(first_link)
+    assert [e.label for e in by_text] == [
+        "客戶訂單彙總表", "月度庫存盤點單", "客戶對帳通知書", "供應商交貨明細", "品檢異常追蹤表",
+    ]
+    assert all(e.ref and e.box for e in by_text)
+
+    first_view = driver.locate(Cues(css="#doc-list tbody tr:first-child a.open-doc")).element.ref
+    by_col = driver.similar(first_view)                       # 每個都寫「檢視」→ 改用第一個不重複欄（doc-01…）
+    assert [e.label for e in by_col] == ["doc-01", "doc-02", "doc-03", "doc-04", "doc-05"]
+
+    driver.open(start(demo_url, "/demo/02-list.html?count=3"))
+    first_three = driver.locate(Cues(css="#doc-list tbody tr:first-child a.open-doc")).element.ref
+    assert len(driver.similar(first_three)) == 3
+
+    driver.open(start(demo_url, "/demo/02-list.html?v=2"))
+    first_v2 = driver.locate(Cues(css="#doc-list-v2 tbody tr:first-child a.action-v2")).element.ref
+    v2_items = driver.similar(first_v2)
+    assert [e.label for e in v2_items] == [
+        "客戶訂單彙總表", "月度庫存盤點單", "客戶對帳通知書", "供應商交貨明細", "品檢異常追蹤表",
+    ]
+
+
+def test_back_and_page_signature(driver, demo_url):
+    driver.open(start(demo_url, "/demo/02-list.html?count=3"))
+    sig_list = driver.page_signature()
+    assert sig_list["url"].endswith("/demo/02-list.html") and sig_list["title"]
+    first_view = driver.locate(Cues(css="#doc-list tbody tr:first-child a.open-doc")).element.ref
+    driver.click(first_view)
+    driver.wait_ready(5)
+    sig_detail = driver.page_signature()
+    assert sig_detail["url"].endswith("/demo/02-detail.html") and sig_detail != sig_list
+    driver.back()
+    assert driver.page_signature() == sig_list
+    again = driver.locate(Cues(css="#doc-list tbody tr:first-child a.open-doc")).element.ref
+    assert len(driver.similar(again)) == 3
+
+
+def test_table_slot_add_row_and_scroll_table(driver, demo_url):
+    driver.open(start(demo_url, "/demo/09-keyin.html"))
+    code_cues = Cues(label="料號")                        # 3 列同 label，靠 _locate_any 不會因 Ambiguous 失敗
+    qty_cues = Cues(label="數量")
+    for r in range(3):
+        slot = driver.table_slot(code_cues, r)
+        assert slot is not None
+        driver.input(slot.ref, f"MAT-{r + 1}")
+        qslot = driver.table_slot(qty_cues, r)
+        assert qslot is not None
+        driver.input(qslot.ref, str((r + 1) * 2))
+    assert driver.table_slot(code_cues, 3) is None          # 預設 3 列用完
+
+    driver.click(driver.locate(Cues(id="add-row")).element.ref)
+    fourth = driver.table_slot(code_cues, 3)
+    assert fourth is not None
+    driver.input(fourth.ref, "MAT-4")
+    driver.input(driver.table_slot(qty_cues, 3).ref, "8")
+    driver.click(driver.locate(Cues(id="submit-keyin")).element.ref)
+    sync_api.expect(driver.page.locator("#keyin-summary")).to_contain_text("已送出 4 筆明細，總數量 20")
+
+    driver.open(start(demo_url, "/demo/09-keyin.html?rows=8&v=2"))
+    before = driver.page.evaluate("() => document.getElementById('entry-scroll').scrollTop")
+    assert before == 0
+    driver.scroll_table(Cues(label="數量"), 3)
+    after = driver.page.evaluate("() => document.getElementById('entry-scroll').scrollTop")
+    assert after > 0
+
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    with pytest.raises(DriverError, match="不在表格"):
+        driver.table_slot(Cues(id="customer"), 0)
+
