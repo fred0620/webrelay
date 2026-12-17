@@ -49,6 +49,7 @@ class SessionBase:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._stop = threading.Event()
+        self.closing = False        # 工具正在結束：不再問問題（例如草稿直接存）
         self._ended = False
         self._waiting: Message | None = None
         self._sent = 0
@@ -382,6 +383,12 @@ class SessionBase:
             self._on_stopped()
         except Exception as exc:     # 不預期的錯誤：結束 session，不讓執行緒默默死掉
             log.error("session 意外結束 session=%s err=%s", self.id, type(exc).__name__, exc_info=exc)
+            try:
+                crashed = getattr(self, "crashed_run", None)
+                if crashed is not None:
+                    crashed()
+            except Exception:
+                log.warning("寫入失敗的執行紀錄時出錯 session=%s", self.id)
             try:
                 self.say("發生了預期之外的錯誤，流程停下來了。詳細內容已記錄在 workspace/logs。")
                 self.set_state(status="failed")

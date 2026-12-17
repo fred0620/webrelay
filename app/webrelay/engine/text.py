@@ -143,7 +143,7 @@ DRAFT_SUFFIX = "（草稿）"
 DRAFT_SAVED = "已經存成草稿「{name}」。"
 DRAFT_FAILED = "草稿沒有存成功：{reason}"
 ASK_TRY_VALUES = "這次要用什麼值跑？"
-ASK_TRY_PASTE = "貼上要跑的資料（從 Excel 複製，第一列是標題）。"
+ASK_TRY_PASTE = "貼上要跑的資料（從 Excel 複製多列，第一列是標題）。"
 
 # ---------- 執行 ----------
 PROGRESS = "第 {row}／{rows} 列：{title}"
@@ -181,6 +181,7 @@ ERROR_TEXT = {
 RERUN_LABEL = "重開並重跑到第 {n} 步"
 ERROR_OPTIONS_TAIL = [opt(RETRY, "再試一次"), opt(RERUN_TO, "重跑到別的步驟"), opt(POINT, "指給我看"),
                       opt(SELF, "我自己做這一步"), opt(SKIP, "略過這一步"), opt(STOP, "停止", "danger")]
+RESET_FAILED = "重開沒有成功：{detail}。請確認系統還開著、網路正常，再選一次。"
 ASK_PROPOSE = "要把新線索送審嗎？送審後由負責人核准才會更新字典；這次執行先用新的。"
 PROPOSE_OPTIONS = [opt(YES, "送審", "primary"), opt(NO, "只用這一次")]
 FLOW_UPDATED = "流程的修改已經存好。"

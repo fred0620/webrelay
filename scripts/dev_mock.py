@@ -380,6 +380,12 @@ class Mock:
             if message is None or session.waiting != message["id"]:
                 return {"error": "這則訊息已經回答過了"}, 400
             self.answers.append(body)
+            if body.get("text") == "!拒絕":   # 模擬引擎拒絕不合法的回答：只補一則說明，原訊息照樣等待
+                session.user_seq += 1
+                self.emit("message", {"id": f"r{session.user_seq}", "role": "relay", "kind": "say",
+                                      "text": "請輸入內容。", "answered": False,
+                                      "at": datetime.now().isoformat(timespec="seconds")})
+                return {"ok": True}, 200
             self._accept(session, body, self._describe(session, message, body))
         return {"ok": True}, 200
 

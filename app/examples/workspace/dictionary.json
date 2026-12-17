@@ -8,7 +8,7 @@
       "role": "textbox"
     },
     "context": {
-      "url": "http://127.0.0.1:8765/demo/*"
+      "url": "/demo/*"
     }
   },
   "日期起": {
@@ -20,7 +20,7 @@
       "role": "textbox"
     },
     "context": {
-      "url": "http://127.0.0.1:8765/demo/*"
+      "url": "/demo/*"
     }
   },
   "執行": {
@@ -33,7 +33,7 @@
       "text": "執行"
     },
     "context": {
-      "url": "http://127.0.0.1:8765/demo/*"
+      "url": "/demo/*"
     }
   },
   "結果表": {
@@ -45,7 +45,7 @@
       "role": "table"
     },
     "context": {
-      "url": "http://127.0.0.1:8765/demo/*"
+      "url": "/demo/*"
     }
   },
   "匯出": {
@@ -58,7 +58,7 @@
       "text": "匯出"
     },
     "context": {
-      "url": "http://127.0.0.1:8765/demo/*"
+      "url": "/demo/*"
     }
   }
 }

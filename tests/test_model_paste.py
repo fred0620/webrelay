@@ -1,4 +1,5 @@
 """第 1 部分：從 Excel 貼上的 TSV 解析與每列檢查。"""
+import pytest
 from webrelay.contracts.model import Variable
 from webrelay.model import parse_paste, validate_rows
 from webrelay.model.paste import MAX_ROWS
@@ -67,3 +68,25 @@ def test_validate_rows_single_form_row():
     assert validate_rows([{}], variables) == [{"row": 1, "column": "客戶", "message": "「客戶編號」必填"}]
     bad_pattern = [Variable(name="x", pattern="([")]
     assert validate_rows([{"x": "1"}], bad_pattern) == []
+
+
+def test_read_excel_rows_inside_workspace_only(tmp_path):
+    from openpyxl import Workbook
+
+    from webrelay.model import read_excel_rows
+
+    book = Workbook()
+    book.active.title = "清單"
+    book.active.append(["說明"])
+    book.active.append(["客戶", "金額"])
+    book.active.append(["C001", 12])
+    book.active.append([None, None])
+    book.save(tmp_path / "a.xlsx")
+    assert read_excel_rows(tmp_path, "a.xlsx", "清單", header_row=2) == [{"客戶": "C001", "金額": "12"}]
+    for bad in ("../a.xlsx", "/etc/passwd", "a.csv"):
+        with pytest.raises(ValueError):
+            read_excel_rows(tmp_path, bad)
+    with pytest.raises(ValueError):
+        read_excel_rows(tmp_path, "a.xlsx", "不存在")
+    with pytest.raises(ValueError):
+        read_excel_rows(tmp_path, "missing.xlsx")

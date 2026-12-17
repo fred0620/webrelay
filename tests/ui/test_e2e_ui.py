@@ -102,3 +102,24 @@ def test_overlay_pages_connect_to_real_events(real):
     expect(dialog.locator("body")).to_contain_text("示範：查客戶訂單", timeout=30_000)
     background = marks.evaluate("getComputedStyle(document.body).backgroundColor")
     assert background in ("rgba(0, 0, 0, 0)", "transparent")
+
+
+def test_view_toggle_keeps_same_conversation(real):
+    """A5：側邊欄與覆蓋切換，對話內容不變（浮動對話框顯示的是同一則最後的訊息）。"""
+    page = real.page
+    page.get_by_role("button", name="執行「示範：查客戶訂單」").click()
+    page.get_by_role("radio", name="逐步確認").click()
+    page.get_by_role("button", name="開始").click()
+    expect(page.get_by_role("button", name="做這一步").first).to_be_visible(timeout=60_000)
+    before = page.locator(".chat-log").inner_text()
+    dialog = page.context.new_page()
+    dialog.goto(real.base + "/?view=dialog")
+    dialog.wait_for_selector("body[data-ready]")
+    page.request.post(real.base + "/api/session/control", data={"action": "view", "view": "overlay"},
+                      headers={"Origin": real.base})
+    last_question = page.locator(".chat-log .ss-bubble").last.inner_text().strip().splitlines()[0]
+    expect(dialog.locator("body")).to_contain_text(last_question[:6])
+    page.request.post(real.base + "/api/session/control", data={"action": "view", "view": "sidebar"},
+                      headers={"Origin": real.base})
+    page.wait_for_timeout(500)
+    assert page.locator(".chat-log").inner_text() == before

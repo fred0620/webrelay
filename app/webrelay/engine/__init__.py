@@ -101,6 +101,15 @@ class Engine:
         self._lock = threading.Lock()
         self._session: Session | None = None
 
+    def shutdown(self, timeout: float = 15) -> None:
+        """工具要結束（側邊欄被關掉）：停止進行中的 session，建立中的自動存草稿，等它關掉驅動（有上限）。"""
+        session = self.current()
+        if session is None:
+            return
+        session.closing = True
+        session.stop()
+        session._thread.join(timeout)  # noqa: SLF001 同一個套件
+
     def current(self) -> Session | None:
         with self._lock:
             s = self._session

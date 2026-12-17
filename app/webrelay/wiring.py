@@ -27,24 +27,69 @@ def build_store():
     return store
 
 
-def build_engine(store):
+class PlacedDriver:
+    """包住真正的驅動，補上兩件只有整合層知道的事（都在 session 的工作執行緒上執行）：
+
+    - 起點網址是「/demo/query」這種相對路徑時，補上本機服務目前的網址（埠可能不是 8765）。
+    - 開啟或重開之後，把目標視窗（瀏覽器、SAP）排到側邊欄左邊的工作區（spec 3.1）。
+    其他方法原封不動轉給真正的驅動。
+    """
+
+    def __init__(self, driver, base_url: str = "", shell=None):
+        self._driver = driver
+        self._base = base_url.rstrip("/")
+        self._shell = shell
+
+    def __getattr__(self, name):
+        return getattr(self._driver, name)
+
+    def _start(self, start):
+        if start.url and start.url.startswith("/") and self._base:
+            from .contracts.model import Start
+            return Start.from_dict({**start.to_dict(), "url": self._base + start.url})
+        return start
+
+    def _arrange(self) -> None:
+        if self._shell is None or not getattr(self._shell, "available", False):
+            return
+        try:
+            from .shell.geometry import Rect, target_rect
+            info = self._shell.info()
+            work = Rect(*info["work_area"])
+            sidebar = Rect(*info["sidebar"]) if info.get("sidebar") else None
+            box = target_rect(work, sidebar)
+            if box.w > 0 and box.h > 0:
+                self._driver.move_window((box.x, box.y, box.w, box.h))
+        except Exception:  # noqa: BLE001 排不好視窗不影響流程
+            log.warning("排列目標視窗失敗")
+
+    def open(self, start, timeout: float = 30) -> None:
+        self._driver.open(self._start(start), timeout)
+        self._arrange()
+
+    def reset(self, start, timeout: float = 30) -> None:
+        self._driver.reset(self._start(start), timeout)
+        self._arrange()
+
+
+def build_engine(store, base_url: str = "", shell=None):
     from .drivers import make_driver
     from .engine import Engine
     from .outputs import make_output
 
     def drivers(system):
-        return make_driver(system, output_dir=paths.OUTPUT)
+        return PlacedDriver(make_driver(system, output_dir=paths.OUTPUT), base_url, shell)
 
     return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user())
 
 
-def wire(shell=None):
+def wire(shell=None, base_url: str = ""):
     """建立全部服務並交給 server。回傳 hub（外殼的事件要用）。"""
     from . import server
     from .hub import Hub
 
     store = build_store()
-    engine = build_engine(store)
+    engine = build_engine(store, base_url, shell)
     hub = Hub(engine, shell)
     server.configure(store, engine, hub, model)
     return hub

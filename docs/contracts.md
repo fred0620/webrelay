@@ -72,7 +72,9 @@
 | error | `step`、`reason`（not_found／ambiguous／timeout／error）、`screenshot`（可直接放進 img 的網址） |
 | done | `outputs`（檔名清單）、`rows` |
 
-選項 id 的完整對照在 `engine/text.py`。前端不解讀選項 id，只依 `tone` 決定外觀；唯一的例外是步驟分頁的「重跑到這一步」，送 `option: "rerun_to"`、`values: {step}`。
+選項 id 的完整對照在 `engine/text.py`。前端不解讀選項 id，只依 `tone` 決定外觀；唯一的例外是 error 訊息的 `rerun_to`：前端不直接送出，而是切到步驟分頁（覆蓋對話框先展開成側邊欄），由使用者在某一步按「重跑到這一步」送 `option: "rerun_to"`、`values: {step}`。
+
+引擎拒絕回答時只補一則 say（原訊息維持等待）；前端收到任何新的 relay 訊息就結束「送出中」狀態。
 
 ### 外觀切換不會來回打轉
 
@@ -100,7 +102,7 @@
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
 | POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |
 | GET | `/api/session/events` | `?client=` | SSE |
-| GET | `/api/runs/<run id>/<檔名>.png` | — | 截圖（只限目前或最近一次 session 的資料夾、檔名只允許 `[\w-]+\.png`） |
+| GET | `/api/runs/<run id>/<檔名>.png` | — | 截圖（只限目前 session 或最近一次執行的資料夾、檔名只允許 `[\w-]+\.png`） |
 | POST | `/api/output/open` | — | 用檔案總管開 `workspace/output`（只開這個固定資料夾） |
 | GET | `/api/shell` | — | `Shell.info()`，另有 `escape: "global"\|"window"`（window 時前端自己聽連按兩下 Esc）；沒有外殼時 `{available: false, view, scale: 1, screen: [0,0,0,0], ...}` |
 | — | `/demo/...` | — | 示範網站（第 3 部分提供 Flask Blueprint，第 7 部分註冊） |

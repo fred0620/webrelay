@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from pathlib import Path
 from datetime import datetime
 
 from ..contracts.model import Variable
@@ -131,3 +132,44 @@ def validate_rows(rows: list[dict], variables: list[Variable]) -> list[dict]:
                     hint = f"（{var.hint}）" if var.hint else ""
                     errors.append(_error(n, var.name, f"「{label}」格式不對{hint}"))
     return errors
+
+
+def read_excel_rows(workspace: Path, relative: str, sheet: str | None = None, header_row: int = 1,
+                    limit: int = MAX_ROWS) -> list[dict[str, str]]:
+    """讀 workspace 裡的 xlsx，第 header_row 列是標題，回每一列 {欄名: 文字}。
+
+    路徑只能在 workspace 裡（擋 .. 與絕對路徑）；檔案不在、格式不對、超過上限時丟 ValueError（白話）。
+    """
+    from openpyxl import load_workbook
+
+    base = Path(workspace).resolve()
+    target = (base / str(relative or "").strip().replace("\\", "/")).resolve()
+    if base not in target.parents or target.suffix.lower() not in (".xlsx", ".xlsm"):
+        raise ValueError("Excel 檔要放在 workspace 資料夾裡，而且是 .xlsx")
+    if not target.is_file():
+        raise ValueError("找不到流程設定的 Excel 檔，請確認它還在 workspace 裡")
+    try:
+        book = load_workbook(target, read_only=True, data_only=True)
+    except Exception:  # noqa: BLE001 壞檔或被鎖住
+        raise ValueError("Excel 檔打不開，請確認檔案沒有損壞、也沒有被設密碼") from None
+    try:
+        if sheet and sheet not in book.sheetnames:
+            raise ValueError("Excel 檔裡找不到流程設定的工作表")
+        ws = book[sheet] if sheet else book.active
+        header: list[str] = []
+        rows: list[dict[str, str]] = []
+        for index, values in enumerate(ws.iter_rows(values_only=True), start=1):
+            if index < header_row:
+                continue
+            cells = ["" if v is None else str(v).strip() for v in values]
+            if index == header_row:
+                header = cells
+                continue
+            if not any(cells):
+                continue
+            if len(rows) >= limit:
+                raise ValueError(f"資料超過 {limit} 列，請分批執行")
+            rows.append({h: (cells[i] if i < len(cells) else "") for i, h in enumerate(header) if h})
+        return rows
+    finally:
+        book.close()
