@@ -283,6 +283,19 @@ def unique_path(folder: Path, name: str) -> Path:
     return _unique_path(folder, name)
 
 
+def item_labels(keys: list[str], rows: list[list[str]]) -> list[str]:
+    """元素迴圈的項目怎麼辨認：文字都不重複就用自己的文字；有重複時用所在列第一個「每列都不同」的欄，
+    再不行就在文字後面加序號（最後手段，位置會變）。"""
+    if len(set(keys)) == len(keys) and all(keys):
+        return list(keys)
+    width = min((len(r) for r in rows), default=0)
+    for col in range(width):
+        values = [r[col] for r in rows]
+        if all(values) and len(set(values)) == len(values):
+            return values
+    return [f"{k or '項目'}（第 {i} 個）" for i, k in enumerate(keys, start=1)]
+
+
 def strip_url(url: str) -> str:
     """元素所在網址只留到路徑，不留查詢參數與 #（可能含資料）。"""
     try:

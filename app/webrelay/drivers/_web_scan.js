@@ -5,6 +5,10 @@
 //   describe  描述 arg.target（或它最近的可操作祖先）一個元素，不設 ref；有 arg.token 時標記它
 //   pick      找到錄製時標記的元素（data-webrelay-pick），設 ref 並描述
 //   metrics   視窗尺寸（換算螢幕座標用）
+//   similar   arg.element 同一排的相似元素（同表格同欄、同清單同層、相同路徑樣式），設 ref
+//   slot      arg.element 所在表格同一欄第 arg.row 個看得見的列
+//   scroll    把 arg.element 所在表格的捲動區往下捲 arg.rows 列
+//   intercept 設定錄製腳本要不要攔下點擊（指元素時）
 //   rect / read / table / options / highlight   對 arg.element 這一個元素
 (arg) => {
   const SELECTOR = [
@@ -324,6 +328,118 @@
     item.ref = assign(el, state);
     return { item, next: state.next, metrics: metrics() };
   }
+  // ---------- 一排相似的元素（元素迴圈）----------
+  const relPath = (from, to) => {            // from 到 to 的相對路徑（每層 tag 與同 tag 中的位置）
+    const parts = [];
+    let node = to;
+    while (node && node !== from) {
+      const parent = node.parentElement;
+      if (!parent) return null;
+      const same = Array.from(parent.children).filter((c) => c.tagName === node.tagName);
+      parts.unshift([node.tagName, same.indexOf(node)]);
+      node = parent;
+    }
+    return node === from ? parts : null;
+  };
+  const follow = (from, parts) => {
+    let node = from;
+    for (const [tag, index] of parts) {
+      const same = Array.from(node.children).filter((c) => c.tagName === tag);
+      node = same[index];
+      if (!node) return null;
+    }
+    return node;
+  };
+  const bodyRows = (table) => {
+    const head = table.tHead ? Array.from(table.tHead.rows) : [];
+    const foot = table.tFoot ? Array.from(table.tFoot.rows) : [];
+    let rows = Array.from(table.rows).filter((r) => !head.includes(r) && !foot.includes(r));
+    if (!head.length && rows.length && rows[0].querySelector("th")) rows = rows.slice(1);
+    return rows.filter((r) => r.closest("table") === table);
+  };
+  const itemText = (el) => trimLabel(ownText(el) || el.value || el.getAttribute("aria-label") || el.title || "");
+  const similarOf = (el) => {
+    const cell = el.closest("td, th");
+    const table = cell && cell.closest("table");
+    if (cell && table && tagOf(cell) === "td") {           // 同一個表格、同一欄
+      const row = cell.parentElement;
+      const col = Array.from(row.cells).indexOf(cell);
+      const path = relPath(cell, el);
+      const out = [];
+      for (const r of bodyRows(table)) {
+        const c = r.cells[col];
+        const hit = c && path && follow(c, path);
+        if (hit && isVisible(hit)) out.push({ el: hit, row: Array.from(r.cells).map((x) => trimLabel(x.innerText)) });
+      }
+      if (out.length >= 2) return { items: out, columns: (table.tHead && table.tHead.rows.length)
+        ? Array.from(table.tHead.rows[table.tHead.rows.length - 1].cells).map((x) => trimLabel(x.innerText)) : [] };
+    }
+    let node = el;                                          // 同一個清單的同層項目
+    for (let depth = 0; depth < 6 && node && node.parentElement && node !== document.body; depth++) {
+      const parent = node.parentElement;
+      const sibs = Array.from(parent.children).filter((c) => c.tagName === node.tagName && c.className === node.className);
+      if (sibs.length >= 2) {
+        const path = relPath(node, el);
+        const out = [];
+        for (const sib of sibs) {
+          const hit = path && follow(sib, path);
+          if (hit && isVisible(hit) && hit.tagName === el.tagName) out.push({ el: hit, row: [] });
+        }
+        if (out.length >= 2) return { items: out, columns: [] };
+      }
+      node = parent;
+    }
+    const pattern = cssPath(el).replace(/:nth-of-type\(\d+\)/g, "");   // 相同的 tag＋路徑樣式
+    let hits = [];
+    try { hits = Array.from(document.querySelectorAll(pattern)); } catch (e) { hits = []; }
+    hits = hits.filter((h) => isVisible(h) && h.className === el.className);
+    if (!hits.includes(el)) hits = [el];
+    return { items: hits.map((h) => ({ el: h, row: [] })), columns: [] };
+  };
+  if (mode === "similar") {
+    const target = arg.element;
+    if (!target) return null;
+    const state = { next: arg.next || 1, seen: new Set() };
+    const found = similarOf(target);
+    const items = found.items.map(({ el, row }) => {
+      const item = describe(el);
+      item.ref = assign(el, state);
+      item.key = itemText(el);
+      item.row = row;
+      return item;
+    });
+    return { items, columns: found.columns, next: state.next, metrics: metrics() };
+  }
+  if (mode === "slot") {                     // 表格同一欄第 row 個看得見的列
+    const target = arg.element;
+    const cell = target && target.closest("td");
+    const table = cell && cell.closest("table");
+    if (!cell || !table) return { error: "notable" };
+    const col = Array.from(cell.parentElement.cells).indexOf(cell);
+    const path = relPath(cell, target);
+    const rows = bodyRows(table).filter((r) => isVisible(r));
+    const r = rows[arg.row];
+    if (!r) return { item: null, visible: rows.length };
+    const hit = r.cells[col] && follow(r.cells[col], path);
+    if (!hit) return { item: null, visible: rows.length };
+    const state = { next: arg.next || 1, seen: new Set() };
+    const item = describe(hit);
+    item.ref = assign(hit, state);
+    return { item, next: state.next, metrics: metrics(), visible: rows.length };
+  }
+  if (mode === "scroll") {                   // 把表格所在的捲動區往下捲 rows 列
+    const target = arg.element;
+    const table = target && target.closest("table");
+    if (!table) return false;
+    const row = bodyRows(table)[0];
+    const h = row ? row.getBoundingClientRect().height : 24;
+    let box = table.parentElement;
+    while (box && box !== document.body && box.scrollHeight <= box.clientHeight) box = box.parentElement;
+    (box && box !== document.body ? box : document.scrollingElement).scrollBy(0, h * (arg.rows || 1));
+    return true;
+  }
+  if (mode === "intercept") { window.__webrelayIntercept = !!arg.on; return true; }
+
   const el = arg.element;
   if (!el) return null;
   if (mode === "rect") return { rect: rectOf(el), visible: isVisible(el) };

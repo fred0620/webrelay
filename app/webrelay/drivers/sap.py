@@ -98,6 +98,8 @@ SPREADSHEET_WINDOW = ("試算表", "spreadsheet", "tabellenkalkulation")
 SPREADSHEET_EXT = {".xls", ".xlsx", ".xlsm", ".csv", ".tsv", ".txt"}
 
 LOGIN_TCODES = {"S000", ""}
+CELL_SEP = "::"        # ALV 格子的 ref：<表格 id>::<列>::<欄 id>（只在這次 session 內有效）
+TC_CELL = re.compile(r"^(?P<base>.+)\[(?P<col>\d+),(?P<row>\d+)\]$")   # 表格控制項的格子 id 結尾 [欄,列]
 ROW_TOLERANCE = 6     # 同一列：上緣差距在幾個像素內
 
 
@@ -229,10 +231,13 @@ class SapDriver:
         self._conn: Any = None
         self._session: Any = None
         self._highlighted: set[str] = set()
-        self._poll = poll
+        self._poll_s = poll
         self._clock = clock
         self._sleep = sleep
         self._landscape = landscape
+        self._watch: dict | None = None
+        self._shot_no = 0
+        self.shots_dir: Path | None = None     # 指元素時「點之前」的截圖放哪裡（預設 workspace/runs/_point）
 
     # ---------- 連線 ----------
 
@@ -324,7 +329,7 @@ class SapDriver:
                 return
             if self._clock() >= deadline:
                 raise DriverTimeout("SAP 停在登入畫面。請先在 SAP 視窗裡登入，再按重試。")
-            self._sleep(self._poll)
+            self._sleep(self._poll_s)
 
     def _enter_tcode(self, tcode: str) -> None:
         code = (tcode or "").strip()
@@ -408,7 +413,7 @@ class SapDriver:
             if new is None:
                 if self._clock() >= deadline:
                     raise DriverTimeout("等不到新的 SAP 視窗開好。")
-                self._sleep(self._poll)
+                self._sleep(self._poll_s)
         try:
             conn.CloseSession(str(_get(old, "Id", "")))
         except Exception:  # noqa: BLE001  關不掉舊的就算了，之後只操作新的
@@ -438,11 +443,13 @@ class SapDriver:
                 return
             if self._clock() >= deadline:
                 raise DriverTimeout("SAP 還在處理中，等太久了。可以再等一下後按重試。")
-            self._sleep(self._poll)
+            self._sleep(self._poll_s)
 
     # ---------- 元素 ----------
 
     def _find(self, ref: str) -> Any:
+        if CELL_SEP in (ref or ""):
+            ref = ref.split(CELL_SEP, 1)[0]    # ALV 格子：回表格本身，格子由呼叫端處理
         session = self._sess()
         try:
             obj = session.FindById(ref, False)
@@ -562,7 +569,7 @@ class SapDriver:
             except NotFound:
                 if self._clock() >= deadline:
                     raise
-            self._sleep(self._poll)
+            self._sleep(self._poll_s)
 
     def _locate_once(self, cues: Cues, context: Context | None) -> Match:
         window = context.window if context and context.window else None
@@ -662,6 +669,14 @@ class SapDriver:
     # ---------- 操作 ----------
 
     def highlight(self, ref: str, on: bool = True) -> None:
+        cell = self._cell(ref)
+        if cell is not None:
+            if on:
+                try:
+                    self._find(cell[0]).SetCurrentCell(cell[1], cell[2])
+                except Exception:  # noqa: BLE001 高亮只是輔助
+                    pass
+            return
         obj = self._find(ref)
         try:
             obj.Visualize(bool(on))
@@ -672,7 +687,21 @@ class SapDriver:
         else:
             self._highlighted.discard(ref)
 
+    @staticmethod
+    def _cell(ref: str) -> tuple[str, int, str] | None:
+        if CELL_SEP not in (ref or ""):
+            return None
+        grid, row, col = ref.split(CELL_SEP, 2)
+        return grid, int(row), col
+
     def input(self, ref: str, value: str) -> None:
+        cell = self._cell(ref)
+        if cell is not None:
+            try:
+                self._find(cell[0]).ModifyCell(cell[1], cell[2], value)
+            except Exception as exc:  # noqa: BLE001
+                raise _sap_com.translate(exc, "input") from exc
+            return
         obj = self._find(ref)
         t = _type_key(obj)
         try:
@@ -699,6 +728,16 @@ class SapDriver:
         log.info("sap input type=%s", t)
 
     def click(self, ref: str) -> None:
+        cell = self._cell(ref)
+        if cell is not None:
+            grid = self._find(cell[0])
+            try:
+                grid.SetCurrentCell(cell[1], cell[2])
+                grid.Click(cell[1], cell[2])    # 熱點（藍色連結）用單擊；請負責人照測試清單確認
+            except Exception as exc:  # noqa: BLE001
+                raise _sap_com.translate(exc, "click") from exc
+            log.info("sap click type=GridCell")
+            return
         obj = self._find(ref)
         t = _type_key(obj)
         try:
@@ -734,6 +773,9 @@ class SapDriver:
         log.info("sap key vkey=%d", code)
 
     def read(self, ref: str) -> str:
+        cell = self._cell(ref)
+        if cell is not None:
+            return str(self._find(cell[0]).GetCellValue(cell[1], cell[2]) or "")
         obj = self._find(ref)
         t = _type_key(obj)
         if t in ("GuiGridView", "GuiTableControl"):
@@ -849,7 +891,7 @@ class SapDriver:
             if top == "wnd[0]":
                 if self._clock() >= deadline:
                     raise DriverTimeout("等不到 SAP 的存檔對話框。可能這個按鈕不會下載檔案，或對話框是 Windows 的視窗（請參考測試清單回報）。")
-                self._sleep(self._poll)
+                self._sleep(self._poll_s)
                 continue
             if handled >= 6:
                 raise DriverError("SAP 一直跳出彈出視窗，存檔流程沒辦法完成。請手動處理後回報。")
@@ -933,7 +975,7 @@ class SapDriver:
                 self._save_problem()
             if self._clock() >= deadline:
                 raise DriverTimeout("SAP 說要存檔，但等不到檔案寫好。請看 SAP 狀態列的訊息，並檢查 output 資料夾。")
-            self._sleep(max(self._poll, 0.5) if size > 0 else self._poll)
+            self._sleep(max(self._poll_s, 0.5) if size > 0 else self._poll_s)
 
     def _save_problem(self) -> None:
         """等檔案時順便看 SAP 有沒有報錯（Gemini P3）：狀態列 E／A 訊息，或又跳出新的彈窗（權限、覆寫確認）。"""
@@ -959,48 +1001,229 @@ class SapDriver:
         wid = _rel(str(_get(wnd, "Id", "")))
         fid = _rel(str(_get(focus, "Id", ""))) if focus is not None else ""
         ftext = str(_get(focus, "Text", "") or "") if focus is not None else ""
+        if focus is not None and _type_key(focus) == "GuiGridView":   # ALV：換格子也算一個操作
+            ftext = f"{_get(focus, 'CurrentCellRow', '')}:{_get(focus, 'CurrentCellColumn', '')}"
         # 畫面有沒有換：視窗、交易代碼與標題
         screen = hash((wid, self._tcode(), str(_get(wnd, "Text", ""))))
         return wid, fid, ftext, screen
 
-    def watch_user(self, timeout: float = 300) -> UserAction | None:
-        """輪詢 GuiFocus：游標移到別的元素＝點了它；離開的欄位內容變了＝輸入；畫面換了＝按了按鍵或按鈕。"""
+    def start_watch(self, intercept: bool = False) -> None:
+        """開始持續錄製（Gemini #6）：基準狀態保留到 stop_watch，兩次 watch_user 之間的操作不會漏。
+        intercept=True（指元素）：SAP 攔不住點擊，改成先截「點之前的畫面」並掃描，之後用它認出元素。"""
         try:
-            wid0, fid0, text0, screen0 = self._focus_state()
+            state = self._focus_state()
         except DriverError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise _sap_com.translate(exc, "watch") from exc
+        self._watch = {"state": state, "intercept": bool(intercept), "scan": {}, "shot": None}
+        if intercept:
+            self._capture_before()
+        log.info("sap start_watch intercept=%s", bool(intercept))
+
+    def stop_watch(self) -> None:
+        self._watch = None
+
+    def _shots(self) -> Path:
+        if self.shots_dir is None:
+            from .. import paths  # noqa: PLC0415
+            self.shots_dir = paths.RUNS / "_point"
+        return Path(self.shots_dir)
+
+    def _capture_before(self) -> None:
+        """點之前的掃描與截圖（掃描主視窗與最上層視窗）。截圖失敗就只用掃描。"""
+        watch = self._watch
+        scanned: dict[str, ScannedElement] = {}
+        for win in dict.fromkeys(["wnd[0]", self._top_window()]):
+            try:
+                for e in self.scan(win):
+                    scanned[e.ref] = e
+            except DriverError:
+                pass
+        watch["scan"] = scanned
+        self._shot_no += 1
+        try:
+            folder = self._shots()
+            folder.mkdir(parents=True, exist_ok=True)
+            watch["shot"] = str(self.screenshot(folder / f"point-{os.getpid()}-{self._shot_no}.png"))
+        except (DriverError, OSError):
+            watch["shot"] = None
+
+    def watch_user(self, timeout: float = 300) -> UserAction | None:
+        """輪詢 GuiFocus：游標移到別的元素＝點了它；離開的欄位內容變了＝輸入；畫面換了＝按了按鍵或按鈕。
+        start_watch 之後從保留的基準接著看；沒有 start_watch 時自己開始、取一個、結束。逾時回 None（不寫日誌）。"""
+        own = self._watch is None
+        if own:
+            self.start_watch(False)
+        try:
+            return self._poll(timeout)
+        finally:
+            if own:
+                self.stop_watch()
+
+    def _poll(self, timeout: float) -> UserAction | None:
+        watch = self._watch
         deadline = self._clock() + timeout
         while self._clock() < deadline:
-            self._sleep(self._poll)
+            self._sleep(self._poll_s)
             try:
                 if bool(_get(self._session, "Busy", False)):
                     continue
-                wid, fid, text, screen = self._focus_state()
+                current = self._focus_state()
+                action = self._diff(watch["state"], current)
             except DriverError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise _sap_com.translate(exc, "watch") from exc
-            if fid == fid0 and wid == wid0:
-                if screen != screen0:
-                    # 同一個欄位打完字按 Enter 或按鈕，畫面換了
-                    if fid0 and text != text0:
-                        obj = self._sess().FindById(fid0, False)
-                        if obj is not None and _type_key(obj) in FIELD_TYPES:
-                            return UserAction(kind="input", element=self._scanned(fid0, obj), value=text)
-                    return UserAction(kind="key", element=None, value=None)
-                continue   # 還在同一個欄位（可能正在打字）
-            if fid0 and wid == wid0:
-                old = self._sess().FindById(fid0, False)
-                if old is not None and _type_key(old) in FIELD_TYPES and str(_get(old, "Text", "")) != text0:
-                    return UserAction(kind="input", element=self._scanned(fid0, old),
-                                      value=str(_get(old, "Text", "")))
-            obj = self._sess().FindById(fid, False) if fid else None
-            if obj is not None:
-                return UserAction(kind="click", element=self._scanned(fid, obj))
-            return UserAction(kind="click", element=None)
+            if action is None:
+                continue
+            watch["state"] = current
+            if watch["intercept"]:
+                action.before = watch["shot"]
+                if action.element is not None and action.element.ref in watch["scan"]:
+                    action.element = watch["scan"][action.element.ref]   # 用點之前的掃描（標籤、位置）
+                self._capture_before()        # 下一個操作的「點之前」
+            log.info("sap watch kind=%s", action.kind)
+            return action
         return None
+
+    def _diff(self, before: tuple, now: tuple) -> UserAction | None:
+        wid0, fid0, text0, screen0 = before
+        wid, fid, text, screen = now
+        if fid == fid0 and wid == wid0:
+            if screen != screen0:
+                # 同一個欄位打完字按 Enter 或按鈕，畫面換了
+                if fid0 and text != text0:
+                    obj = self._sess().FindById(fid0, False)
+                    if obj is not None and _type_key(obj) in FIELD_TYPES:
+                        return UserAction(kind="input", element=self._scanned(fid0, obj), value=text)
+                return UserAction(kind="key", element=None, value=None)
+            if fid and text != text0:
+                obj = self._sess().FindById(fid, False)
+                if obj is not None and _type_key(obj) == "GuiGridView":   # 在 ALV 裡換了格子
+                    return UserAction(kind="click", element=self._grid_cell(fid, obj))
+            return None   # 還在同一個欄位（可能正在打字）
+        if fid0 and wid == wid0:
+            old = self._sess().FindById(fid0, False)
+            if old is not None and _type_key(old) in FIELD_TYPES and str(_get(old, "Text", "")) != text0:
+                return UserAction(kind="input", element=self._scanned(fid0, old), value=str(_get(old, "Text", "")))
+        obj = self._sess().FindById(fid, False) if fid else None
+        if obj is not None:
+            if _type_key(obj) == "GuiGridView":
+                return UserAction(kind="click", element=self._grid_cell(fid, obj))
+            return UserAction(kind="click", element=self._scanned(fid, obj))
+        return UserAction(kind="click", element=None)
+
+    def _grid_cell(self, grid_id: str, grid: Any) -> ScannedElement:
+        row = int(_get(grid, "CurrentCellRow", 0) or 0)
+        col = str(_get(grid, "CurrentCellColumn", "") or "")
+        return self._cell_element(grid_id, grid, row, col)
+
+    def _cell_element(self, grid_id: str, grid: Any, row: int, col: str) -> ScannedElement:
+        value = str(grid.GetCellValue(row, col) or "")
+        try:
+            title = str(grid.GetDisplayedColumnTitle(col) or col)
+        except Exception:  # noqa: BLE001
+            title = col
+        ref = f"{grid_id}{CELL_SEP}{row}{CELL_SEP}{col}"
+        return ScannedElement(ref=ref, kind="other", cues=Cues(id=grid_id, label=title, type="GuiGridView"),
+                              context=Context(tcode=self._tcode(), window=grid_id.split("/", 1)[0]),
+                              label=value, box=None, value=value)
+
+    # ---------- 元素迴圈、回上一頁、表格逐列 ----------
+
+    def similar(self, ref: str) -> list[ScannedElement]:
+        """ALV：同一欄的每一列；表格控制項：同一欄看得見的每一列；其他：同一個容器裡同類型的元素。"""
+        cell = self._cell(ref)
+        if cell is not None:
+            grid = self._find(cell[0])
+            total = int(_get(grid, "RowCount", 0) or 0)
+            out = []
+            for row in range(total):
+                if row % max(1, int(_get(grid, "VisibleRowCount", 0) or 0) or 1) == 0:
+                    grid.FirstVisibleRow = row        # 大表只有捲到的地方才會載入
+                out.append(self._cell_element(cell[0], grid, row, cell[2]))
+            if total:
+                grid.FirstVisibleRow = 0
+            log.info("sap similar kind=grid count=%d", len(out))
+            return out
+        m = TC_CELL.match(ref)
+        obj = self._find(ref)
+        parent = _get(obj, "Parent")
+        if m and parent is not None and _type_key(parent) == "GuiTableControl":
+            visible = int(_get(parent, "VisibleRowCount", 0) or 0)
+            out = []
+            for row in range(visible):
+                hit = self._sess().FindById(f"{m.group('base')}[{m.group('col')},{row}]", False)
+                if hit is None:
+                    continue
+                el = self._scanned(_rel(str(_get(hit, "Id", ""))), hit)
+                el.label = str(_get(hit, "Text", "") or "").strip()
+                if el.label:
+                    out.append(el)
+            log.info("sap similar kind=table count=%d", len(out))
+            return out
+        kind = _type_key(obj)
+        out = []
+        for sib in _items(_get(parent, "Children")) if parent is not None else [obj]:
+            if _type_key(sib) != kind:
+                continue
+            el = self._scanned(_rel(str(_get(sib, "Id", ""))), sib)
+            el.label = (str(_get(sib, "Text", "") or "").strip() or el.label)
+            out.append(el)
+        log.info("sap similar kind=siblings count=%d", len(out))
+        return out or [self._scanned(ref, obj)]
+
+    def back(self) -> None:
+        """返回（F3）並等就緒。"""
+        self.key("F3")
+        self.wait_ready(30)
+
+    def page_signature(self) -> dict:
+        title = str(_get(self._find("wnd[0]"), "Text", "") or "")
+        return {"tcode": self._tcode(), "title": title}
+
+    def _table_of(self, cues: Cues) -> tuple[Any, str, re.Match | None]:
+        match = self.locate(cues, timeout=10)
+        ref = match.element.ref
+        m = TC_CELL.match(ref)
+        obj = self._find(ref)
+        parent = _get(obj, "Parent")
+        if m and parent is not None and _type_key(parent) == "GuiTableControl":
+            return parent, ref, m
+        if _type_key(obj) == "GuiGridView":
+            return obj, ref, None
+        raise DriverError("這個欄位不在 SAP 表格裡，不能逐列填。")
+
+    def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
+        table, ref, m = self._table_of(cues)
+        visible = int(_get(table, "VisibleRowCount", 0) or 0)
+        if row < 0 or row >= visible:
+            return None
+        if m is None:   # ALV（可編輯）：用格子 ref
+            cell = self._cell(ref)
+            col = cell[2] if cell else str(_get(table, "CurrentCellColumn", "") or "")
+            first = int(_get(table, "FirstVisibleRow", 0) or 0)
+            if first + row >= int(_get(table, "RowCount", 0) or 0):
+                return None
+            return self._cell_element(_rel(str(_get(table, "Id", ""))), table, first + row, col)
+        hit = self._sess().FindById(f"{m.group('base')}[{m.group('col')},{row}]", False)
+        if hit is None:
+            return None
+        return self._scanned(_rel(str(_get(hit, "Id", ""))), hit)
+
+    def scroll_table(self, cues: Cues, rows: int) -> None:
+        table, ref, m = self._table_of(cues)
+        try:
+            if m is None:
+                table.FirstVisibleRow = int(_get(table, "FirstVisibleRow", 0) or 0) + int(rows)
+            else:
+                bar = table.VerticalScrollbar
+                bar.Position = int(_get(bar, "Position", 0) or 0) + int(rows)
+        except Exception as exc:  # noqa: BLE001
+            raise _sap_com.translate(exc, "scroll") from exc
+        self.wait_ready(30)
+        log.info("sap scroll_table rows=%d", int(rows))
 
     def _scanned(self, ref: str, obj: Any) -> ScannedElement:
         """用完整掃描找這個元素（才有標籤）；掃不到就用物件本身組。"""
