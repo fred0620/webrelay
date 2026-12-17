@@ -2,6 +2,10 @@
 
 目標：新的負責人照著這份做一次，就能獨立修改、測試和發布。先看 [OWNER.md](../OWNER.md) 了解這個工具的定位。
 
+## 開發新功能
+
+功能分成幾個部分（合約、模型、引擎、驅動、外殼、前端、Excel 輸出、整合），各部分只透過 `app/webrelay/contracts/` 溝通。開發流程、分支與完成的定義見 [dev-process.md](dev-process.md)，介面見 [contracts.md](contracts.md)。Windows 與 SAP 的行為照 [windows-test-checklist.md](windows-test-checklist.md)、[sap-test-checklist.md](sap-test-checklist.md) 手動驗證。
+
 ## 1. 第一次接手
 
 只需要安裝 [uv](https://docs.astral.sh/uv/) 和 Git，不用另外裝 Python。
