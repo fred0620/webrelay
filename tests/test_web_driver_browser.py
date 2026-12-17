@@ -430,3 +430,15 @@ def test_table_slot_add_row_and_scroll_table(driver, demo_url):
     with pytest.raises(DriverError, match="不在表格"):
         driver.table_slot(Cues(id="customer"), 0)
 
+
+def test_locate_and_read_non_interactive_text_v1_and_v2(driver, demo_url):
+    driver.open(start(demo_url, "/demo/10-source.html"))
+    m1 = driver.locate(Cues(id="ref-code"))
+    assert m1.used == "id" and driver.read(m1.element.ref) == "VR-20261217-042"
+
+    driver.open(start(demo_url, "/demo/10-source.html?v=2"))
+    m2 = driver.locate(Cues(id="ref-code", css=".copybox"))
+    assert m2.used == "css"
+    assert m2.drift is not None and m2.drift.id == "ref-code-v2"
+    assert driver.read(m2.element.ref) == "VR-20261217-042"
+

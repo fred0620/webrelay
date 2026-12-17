@@ -254,10 +254,12 @@ class WebDriver:
             box=box, enabled=bool(item.get("enabled", True)), editable=bool(item.get("editable")),
             value=None if value is None else str(value))
 
-    def _scan(self, frame_sel: str | None, css: str | None = None, near: str | None = None):
+    def _scan(self, frame_sel: str | None, css: str | None = None, near: str | None = None,
+              elem_id: str | None = None):
         """掃描一次。回傳 (元素, 比對用候選, 相對位置標籤的位置)。"""
         frame, offset = self._frame(frame_sel)
-        result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css, "near": near})
+        result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css,
+                                          "near": near, "id": elem_id})
         self._next_ref = max(self._next_ref, int(result["next"]))
         metrics = logic.Metrics.from_js(result["metrics"]) if not frame_sel else self._metrics()
         url = logic.strip_url(frame.url)
@@ -361,7 +363,8 @@ class WebDriver:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             try:
-                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near)
+                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near,
+                                                         elem_id=logic.strip_id(cues.id) or None)
                 found = logic.match_cues(cues, candidates, anchors)
             except NotFound:
                 found = None     # iframe 還沒出現

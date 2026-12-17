@@ -6,7 +6,7 @@
   "system": "web",
   "start": {
     "system": "web",
-    "url": "/demo/query"
+    "url": "/demo/01-query.html"
   },
   "variables": [
     {

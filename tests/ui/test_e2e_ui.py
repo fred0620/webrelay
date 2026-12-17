@@ -33,7 +33,7 @@ def real(tmp_path, monkeypatch, browser):
     port = httpd.server_port
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     flow = fake.demo_flow()
-    flow.start.url = f"http://127.0.0.1:{port}/demo/query"
+    flow.start.url = f"http://127.0.0.1:{port}/demo/01-query.html"
     for name, element in fake.demo_dictionary().items():
         store.save_element(name, element)
     store.save_flow(flow)
@@ -123,3 +123,68 @@ def test_view_toggle_keeps_same_conversation(real):
                       headers={"Origin": real.base})
     page.wait_for_timeout(500)
     assert page.locator(".chat-log").inner_text() == before
+
+
+def test_edit_flow_in_sidebar_saves_and_highlights_validation_error(tmp_path, monkeypatch, browser):
+    """v0.3：在真伺服器側邊欄編輯流程圖 → PUT /api/flows/<id> 成功存檔 → 驗證失敗節點標紅不寫檔。"""
+    for name in ("WORKSPACE", "OUTPUT", "LOGS", "UPLOADS", "RUNS", "FLOWS"):
+        monkeypatch.setattr(server.paths, name, tmp_path / name.lower())
+    output = tmp_path / "output"
+    store = model.FileStore(tmp_path / "flows", tmp_path / "dictionary.json", tmp_path / "pending.json",
+                            tmp_path / "runs")
+    httpd = make_server("127.0.0.1", 0, server.app, threaded=True)
+    port = httpd.server_port
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    flow = fake.demo_flow()
+    flow.start.url = f"http://127.0.0.1:{port}/demo/01-query.html"
+    for name, element in fake.demo_dictionary().items():
+        store.save_element(name, element)
+    store.save_flow(flow)
+    engine = Engine(store, lambda system: make_driver(system, output_dir=output, headless=True), make_output(),
+                    tmp_path / "runs", output, user="test")
+    server.configure(store, engine, Hub(engine, None), model)
+    base = f"http://127.0.0.1:{port}"
+    context = browser.new_context(viewport={"width": 400, "height": 860})
+    problems: list[str] = []
+    context.on("weberror", lambda error: problems.append(f"JavaScript 錯誤：{error.error}"))
+    context.on("console", lambda msg: problems.append(f"console：{msg.text}")
+               if msg.type == "error" and "400" not in msg.text else None)
+    try:
+        page = context.new_page()
+        page.goto(base)
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="修改「示範：查客戶訂單」").click()
+        expect(page.get_by_role("region", name="步驟設定")).to_be_visible()
+
+        page.get_by_label("步驟標題").fill("開啟測試場查詢頁")
+        if not page.locator("details.editor-adv").evaluate("el => el.open"):
+            page.locator("summary", has_text="進階設定").click()
+        page.get_by_label("等待逾時（秒）").fill("15")
+        page.get_by_role("button", name="儲存").click()
+        expect(page.get_by_text("已儲存")).to_be_visible()
+
+        saved = store.get_flow("demo-orders")
+        assert saved.steps[0].title == "開啟測試場查詢頁"
+        assert saved.steps[0].args["timeout"] == 15
+
+        page.locator("[data-step-id='s2']").click()
+        if not page.locator("details.editor-adv").evaluate("el => el.open"):
+            page.locator("summary", has_text="進階設定").click()
+        page.get_by_label("等待逾時（秒）").fill("-3")
+        page.get_by_role("button", name="儲存").click()
+
+        node = page.locator("[data-step-id='s2']")
+        expect(node).to_have_attribute("data-error", "")
+        expect(node).to_contain_text("等待逾時要填大於 0 的數字")
+        assert store.get_flow("demo-orders").steps[1].args.get("timeout") != -3
+    finally:
+        session = engine.current()
+        if session is not None:
+            session.stop()
+            session.wait_until_ended(30)
+        context.close()
+        server.configure(None, None, None, None)
+        httpd.shutdown()
+        server._clients.clear()
+        server._live.clear()
+    assert not problems, "\n".join(problems)

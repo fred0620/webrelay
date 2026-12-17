@@ -301,13 +301,26 @@
       try { cssHits = new Set(document.querySelectorAll(arg.css)); } catch (e) { cssHits = new Set(); }
     }
     const items = [];
-    for (const el of document.querySelectorAll(SELECTOR)) {
-      if (tagOf(el) === "input" && typeOf(el) === "hidden") continue;
-      if (!isVisible(el)) continue;
+    const seenEls = new Set();
+    const push = (el) => {
+      if (!el || seenEls.has(el)) return;
+      seenEls.add(el);
+      if (tagOf(el) === "input" && typeOf(el) === "hidden") return;
+      if (!isVisible(el)) return;
       const item = describe(el);
       item.ref = assign(el, state);
       item.cssHit = cssHits ? cssHits.has(el) : false;
       items.push(item);
+    };
+    for (const el of document.querySelectorAll(SELECTOR)) push(el);
+    if (arg.id) {
+      push(document.getElementById(arg.id));
+      try {
+        for (const el of document.querySelectorAll(`[data-testid="${CSS.escape(arg.id)}"]`)) push(el);
+      } catch (e) {}
+    }
+    if (cssHits) {
+      for (const el of cssHits) push(el);
     }
     return { items, next: state.next, metrics: metrics(), anchors: arg.near ? anchorsFor(arg.near) : [] };
   }

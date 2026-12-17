@@ -8,6 +8,7 @@ from __future__ import annotations
 import shutil
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from werkzeug.serving import make_server
@@ -15,6 +16,7 @@ from werkzeug.serving import make_server
 import webrelay.server as server
 from webrelay import model
 from webrelay.contracts import fake
+from webrelay.contracts.model import Check, Context, Cues, Element, Flow, Rule, Start, Step, Value
 from webrelay.drivers import make_driver
 from webrelay.engine import Engine
 from webrelay.hub import Hub
@@ -24,6 +26,7 @@ pytestmark = pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.whi
                                      or shutil.which("chromium")), reason="找不到瀏覽器")
 
 NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
+EXAMPLES = Path(__file__).resolve().parent.parent / "app" / "examples" / "workspace"
 
 
 @pytest.fixture()
@@ -39,7 +42,7 @@ def live(tmp_path, monkeypatch):
     thread.start()
 
     flow = fake.demo_flow()
-    flow.start.url = f"http://127.0.0.1:{port}/demo/query"
+    flow.start.url = f"http://127.0.0.1:{port}/demo/01-query.html"
     for name, element in fake.demo_dictionary().items():
         element.context.url = f"http://127.0.0.1:{port}/demo/*"
         store.save_element(name, element)
@@ -90,7 +93,7 @@ def _messages(client_or_snapshot):
 
 
 def _run_to_end(live, rows, answers=None, last=None):
-    """執行流程，依 answers（訊息種類或文字關鍵字 → 選項）回答，回傳最後的 snapshot。"""
+    """執行流程，依 answers（訊息種類或文字關鍵字 → 選項或 {option, values}）回答，回傳最後的 snapshot。"""
     response = live.client.post("/api/session", json={"kind": "run", "flow": live.flow.id, "rows": rows,
                                                       "mode": "auto"})
     assert response.status_code == 200, response.get_json()
@@ -102,15 +105,18 @@ def _run_to_end(live, rows, answers=None, last=None):
         if message is None:
             break
         seen.append(message)
-        option = None
+        reply = None
         for key, value in (answers or {}).items():
             if key in message["text"] or key == message["kind"]:
-                option = value
+                reply = value
                 break
-        if option is None:
+        if reply is None:
             ids = [o["id"] for o in message.get("options", [])]
             raise AssertionError(f"沒預期的訊息：{message['kind']} {message['text']} {ids}")
-        _answer(live.client, message, option)
+        if isinstance(reply, dict):
+            _answer(live.client, message, reply.get("option"), **(reply.get("values") or {}))
+        else:
+            _answer(live.client, message, reply)
     session = live.engine._session  # noqa: SLF001 測試看最後的狀態
     session.wait_until_ended(60)
     return session.snapshot(), seen
@@ -189,7 +195,7 @@ def test_build_flow_with_real_browser_then_run(live):
         assert message is not None and key in message["text"], (key, message and message["text"])
         body = {"message": message["id"], "option": reply.get("option"), "values": reply.get("values", {})}
         if "text" in reply:
-            body["text"] = reply["text"].replace("URL", f"http://127.0.0.1:{live.port}/demo/query")
+            body["text"] = reply["text"].replace("URL", f"http://127.0.0.1:{live.port}/demo/01-query.html")
         if "label" in reply:
             body["option"] = next(o["id"] for o in message["options"] if o["label"].startswith(reply["label"]))
         assert client.post("/api/session/answer", json=body).status_code == 200
@@ -228,3 +234,132 @@ def test_repair_rerun_with_real_reset(live):
     final = live.engine._session.snapshot()  # noqa: SLF001
     assert any(m["kind"] == "done" for m in final["messages"])
     assert sum(1 for p in live.output.iterdir() if p.suffix == ".xlsx") == 2   # 第一次與重跑各複製一次
+
+
+def _load_example_workspace(live, flow_id: str | None = None) -> Flow | None:
+    ex_store = model.FileStore(EXAMPLES / "flows", EXAMPLES / "dictionary.json",
+                               EXAMPLES / "pending.json", EXAMPLES / "runs")
+    for name, el in ex_store.dictionary().items():
+        copied = Element.from_dict(el.to_dict())
+        if copied.context.url and copied.context.url.startswith("/demo/"):
+            copied.context.url = f"http://127.0.0.1:{live.port}{copied.context.url}"
+        live.store.save_element(name, copied)
+    if flow_id is None:
+        return None
+    flow = Flow.from_dict(ex_store.get_flow(flow_id).to_dict())
+    if flow.start.url and flow.start.url.startswith("/"):
+        flow.start.url = f"http://127.0.0.1:{live.port}{flow.start.url}"
+    live.store.save_flow(flow)
+    return flow
+
+
+def test_example_workspace_flows_are_valid():
+    ex_store = model.FileStore(EXAMPLES / "flows", EXAMPLES / "dictionary.json",
+                               EXAMPLES / "pending.json", EXAMPLES / "runs")
+    dictionary = ex_store.dictionary()
+    flows = {f.id: f for f in ex_store.list_flows()}
+    assert {"demo-orders", "demo-pdf-list", "demo-keyin-table"} <= set(flows)
+    for fid in ("demo-orders", "demo-pdf-list", "demo-keyin-table"):
+        flow = flows[fid]
+        assert model.validate(flow, dictionary) == []
+        form = model.form_spec(flow)
+        chart = model.chart_spec(flow, dictionary)
+        assert form is not None and chart.nodes
+
+
+def test_scenario_2_elements_loop_pick_and_v2_drift_repair(live):
+    """情境 2：元素迴圈勾選 2／3 份 PDF → 回清單頁 → 下載 2 份；改版 ?v=2 drift 送審核准後免修重跑。"""
+    flow = _load_example_workspace(live, "demo-pdf-list")
+    assert flow is not None
+    flow.start.url = f"http://127.0.0.1:{live.port}/demo/02-list.html?count=3"
+    live.store.save_flow(flow)
+    live.flow = flow
+
+    snap, seen = _run_to_end(live, [{}], answers={"multi": {"values": {"i1": True, "i3": True}}})
+    multi_msgs = [m for m in seen if m["kind"] == "multi"]
+    assert multi_msgs
+    assert len(multi_msgs[0]["payload"]["items"]) == 3
+    assert len(multi_msgs[0]["payload"]["defaults"]) == 3
+    done = [m for m in snap["messages"] if m["kind"] == "done"]
+    assert done
+    assert done[0]["payload"]["rows"] == [{"row": 1, "status": "done"}, {"row": 2, "status": "done"}]
+    pdfs = sorted(p for p in live.output.iterdir() if p.suffix == ".pdf")
+    assert len(pdfs) == 2 and all(p.read_bytes().startswith(b"%PDF-") for p in pdfs)
+
+    # 改版 ?v=2：id 換成 dl-pdf-v2，全自動跑並同意把新線索送審；核准後再跑完全不需詢問
+    flow.start.url = f"http://127.0.0.1:{live.port}/demo/02-list.html?count=2&v=2"
+    flow.steps[1].pick = "all"
+    live.store.save_flow(flow)
+    snap, _ = _run_to_end(live, [{}], answers={"送審": "yes", "線索": "yes"})
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    pending = live.client.get("/api/dictionary").get_json()["pending"]
+    pdf_pending = [u for u in pending if u["element"] == "下載 PDF"]
+    assert pdf_pending and pdf_pending[0]["new"]["id"] == "dl-pdf-v2"
+    assert live.client.post(f"/api/dictionary/pending/{pdf_pending[0]['id']}", json={"approve": True}).status_code == 200
+    assert live.store.dictionary()["下載 PDF"].cues.id == "dl-pdf-v2"
+
+    snap, seen2 = _run_to_end(live, [{}])
+    assert any(m["kind"] == "done" for m in snap["messages"]) and not seen2
+    assert sum(1 for p in live.output.iterdir() if p.suffix == ".pdf") == 6
+
+
+def test_scenario_9_rows_loop_table_fill_and_add_row(live):
+    """情境 9：資料迴圈＋表格逐列填 5 筆資料（超過 3 列自動按新增一列）＋檢查摘要。"""
+    flow = _load_example_workspace(live, "demo-keyin-table")
+    assert flow is not None
+    live.flow = flow
+
+    tsv = "料號\t數量\t備註\nA01\t2\t第一筆\nA02\t4\t第二筆\nA03\t6\t第三筆\nA04\t8\t第四筆\nA05\t10\t第五筆\n"
+    parsed = live.client.post("/api/flows/demo-keyin-table/parse", json={"text": tsv}).get_json()
+    assert not parsed["errors"] and len(parsed["rows"]) == 5
+
+    snap, seen = _run_to_end(live, parsed["rows"])
+    assert not seen
+    done = [m for m in snap["messages"] if m["kind"] == "done"]
+    assert done and done[0]["payload"]["rows"] == [{"row": i, "status": "done"} for i in range(1, 6)]
+    checks = [m for m in snap["messages"] if m["kind"] == "check"]
+    assert checks and checks[0]["payload"]["ok"] is True
+    shown_rows = checks[0]["payload"]["table"]["rows"]
+    assert any("已送出 5 筆明細，總數量 30" in str(cell) for row in shown_rows for cell in row), shown_rows
+
+
+def test_scenario_10_read_and_saved_value_across_pages(live):
+    """情境 10：跨頁 read 讀取憑證編號並用 saved 值貼到下一頁驗證。"""
+    ctx = Context(url=f"http://127.0.0.1:{live.port}/demo/*")
+    for name, kind, cues in [
+        ("憑證編號", "text", Cues(id="ref-code", css="#ref-code")),
+        ("前往貼上頁", "link", Cues(id="go-target", label="前往貼上頁", role="link", text="前往貼上頁")),
+        ("貼上欄", "field", Cues(id="paste-code", label="憑證編號", role="textbox")),
+        ("驗證鈕", "button", Cues(id="verify-code", label="驗證", role="button", text="驗證")),
+        ("驗證結果", "text", Cues(id="verify-result", css="#verify-result")),
+    ]:
+        live.store.save_element(name, Element(system="web", kind=kind, cues=cues, context=ctx))
+
+    flow = Flow(
+        id="scenario-10",
+        name="情境 10 跨頁傳值",
+        system="web",
+        start=Start(system="web", url=f"http://127.0.0.1:{live.port}/demo/10-source.html"),
+        steps=[
+            Step(id="s1", title="開啟來源頁", action="open", safe_point=True),
+            Step(id="s2", title="讀憑證編號", action="read", element="憑證編號", into="憑證編號"),
+            Step(id="s3", title="前往貼上頁", action="click", element="前往貼上頁", args={"wait_ready": True}),
+            Step(id="s4", title="輸入憑證編號", action="input", element="貼上欄",
+                 value=Value(kind="saved", name="憑證編號")),
+            Step(id="s5", title="按驗證", action="click", element="驗證鈕",
+                 check=Check(
+                     rules=[Rule(kind="equals", element="驗證結果", op="==",
+                                 value="驗證通過：{憑證編號}", label="驗證結果相符")],
+                     on_fail="ask")),
+        ],
+    )
+    live.store.save_flow(flow)
+    live.flow = flow
+
+    snap, seen = _run_to_end(live, [{}])
+    assert not seen
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    checks = [m for m in snap["messages"] if m["kind"] == "check"]
+    assert checks and checks[0]["payload"]["ok"] is True
+    assert checks[0]["payload"]["rules"][0]["actual"] == "驗證通過：VR-20261217-042"
+
