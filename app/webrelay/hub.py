@@ -85,6 +85,14 @@ class Hub:
             log.info("停止 session")
             session.stop()
 
+    def shutdown(self, timeout: float = 15) -> None:
+        """工具要結束：引擎支援就等它收好（存草稿、關瀏覽器），否則只發停止。"""
+        closer = getattr(self.engine, "shutdown", None)
+        if callable(closer):
+            closer(timeout)
+        else:
+            self.stop()
+
     def set_view(self, view: str) -> None:
         if view not in ("sidebar", "overlay"):
             raise ValueError("外觀只能是側邊欄或覆蓋")

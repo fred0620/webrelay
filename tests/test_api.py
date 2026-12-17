@@ -188,9 +188,13 @@ def test_events_stream_sends_replay(wired, monkeypatch):
 
 
 def test_run_screenshot_is_restricted(wired):
+    old = server.paths.RUNS / "20261215-090000-demo-orders"
+    old.mkdir(parents=True)
+    (old / "s5.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     folder = server.paths.RUNS / "20261216-170000-demo-orders"
     folder.mkdir(parents=True)
     (folder / "s5.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert wired.client.get("/api/runs/20261215-090000-demo-orders/s5.png").status_code == 404  # 只開放最近一次
     assert wired.client.get("/api/runs/20261216-170000-demo-orders/s5.png").status_code == 200
     assert wired.client.get("/api/runs/20261216-170000-demo-orders/run.json").status_code == 404
     assert wired.client.get("/api/runs/..%2F..%2Fx/s5.png").status_code == 404
@@ -217,3 +221,31 @@ def test_sidebar_width_control(wired):
     assert wired.client.post("/api/session/control", json={"action": "width", "width": 720}).status_code == 200
     assert wired.shell.width == 720
     assert wired.client.post("/api/session/control", json={"action": "width", "width": "x"}).status_code == 400
+
+
+def test_excel_source_rows_are_read_from_workspace(wired):
+    from openpyxl import Workbook
+    from webrelay import model
+
+    server.configure(wired.store, wired.engine, wired.hub, types.SimpleNamespace(
+        form_spec=model.form_spec, chart_spec=model.chart_spec, parse_paste=model.parse_paste,
+        read_excel_rows=model.read_excel_rows))
+    server.paths.WORKSPACE.mkdir(parents=True, exist_ok=True)
+    book = Workbook()
+    book.active.append(["客戶", "備註"])
+    book.active.append(["C001", "a"])
+    book.active.append(["C002", None])
+    book.save(server.paths.WORKSPACE / "清單.xlsx")
+    flow = wired.store.get_flow("demo-orders")
+    from webrelay.contracts.model import Source
+    flow.sources = [Source(name="清單", kind="excel", path="清單.xlsx")]
+    wired.store.save_flow(flow)
+    ok = wired.client.post("/api/session", json={"kind": "run", "flow": "demo-orders", "rows": [{"日期": "1216"}]})
+    assert ok.status_code == 200, ok.get_json()
+    assert wired.engine.current().rows == [{"日期": "1216", "客戶": "C001", "備註": "a"},
+                                           {"日期": "1216", "客戶": "C002", "備註": ""}]
+    wired.engine.current().stop()
+    flow.sources = [Source(name="清單", kind="excel", path="../outside.xlsx")]
+    wired.store.save_flow(flow)
+    bad = wired.client.post("/api/session", json={"kind": "run", "flow": "demo-orders"})
+    assert bad.status_code == 400 and "workspace" in bad.get_json()["error"]

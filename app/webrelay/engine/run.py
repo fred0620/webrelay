@@ -103,6 +103,7 @@ class RunMixin:
         self._fresh = False
         self._row: int | None = -1
         self._progress = None
+        self.row_flags: dict[int, str] = {}   # 第幾列（0 起）→ skipped／check_failed；沒有就是 done
         when = datetime.now()
         self.record = RunRecord(id=f"{when:%Y%m%d-%H%M%S}-{flow.id}", flow=flow.id, kind="run", mode=mode,
                                 status="running", started_at=now_iso(), rows=len(self.rows))
@@ -115,6 +116,8 @@ class RunMixin:
 
     def set_status(self, step_id: str, status: str) -> None:
         self.status[step_id] = status
+        if status == "skipped" and self._row not in (-1, None):
+            self.row_flags.setdefault(self._row, "skipped")
         self.emit_steps()
 
     # ---------- 入口 ----------
@@ -141,6 +144,14 @@ class RunMixin:
         self.finish_run()
         log.info("執行完成 session=%s flow=%s rows=%d outputs=%d secs=%.1f", self.id, flow.id,
                  len(self.rows), len(self.outputs), time.monotonic() - started)
+
+    def crashed_run(self) -> None:
+        """意外錯誤結束時，執行紀錄寫成失敗，首頁才不會一直顯示「執行中」。"""
+        if getattr(self, "record", None) is not None and self.record.status == "running":
+            self.record.status = "failed"
+            self.record.error = "預期之外的錯誤"
+            self.record.ended_at = now_iso()
+            self.engine.store.save_run(self.record)
 
     def stopped_run(self) -> None:
         if getattr(self, "record", None) is not None and self.record.status == "running":
@@ -257,6 +268,8 @@ class RunMixin:
                 reply = self.choose(T.CHECK_FAILED, T.CHECK_FAIL_OPTIONS, step=step.id)
                 if reply == T.STOP:
                     raise Stopped()
+                if reply != T.RERUN:
+                    self.row_flags[self._row if self._row not in (-1, None) else 0] = "check_failed"
                 if reply == T.RERUN:
                     self.set_status(step.id, "failed")
                     return "rerun_row"
@@ -346,8 +359,14 @@ class RunMixin:
             ans = self.ask("error", text, validate=check, options=options, step=step.id, payload=payload)
             if ans.option == T.STOP:
                 raise Stopped()
-            if ans.option == T.RERUN:
-                return self.restart_to(i)
+            if ans.option in (T.RERUN, T.RERUN_TO):
+                target = i if ans.option == T.RERUN else self.slot_index(ans.values["step"], i)
+                try:
+                    return self.restart_to(target)
+                except RECOVERABLE as again:      # 重開也失敗（SAP 沒反應、網路斷線）：說明後再問一次
+                    log.info("重開失敗 session=%s err=%s", self.id, type(again).__name__)
+                    self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=step.id)
+                    continue
             if ans.option == T.RETRY:
                 self._resume(self.mode)
                 return i
@@ -355,8 +374,6 @@ class RunMixin:
                 self.set_status(step.id, "skipped")
                 self._resume(self.mode)
                 return i + 1
-            if ans.option == T.RERUN_TO:
-                return self.restart_to(self.slot_index(ans.values["step"], i))
             if ans.option == T.SELF:
                 self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
                 self.set_status(step.id, "done")
@@ -406,7 +423,7 @@ class RunMixin:
             except ValueError as exc:
                 self.say(T.SAVE_FAILED.format(reason=exc))
         text = T.DONE_TEXT.format(n=len(self.outputs)) if self.outputs else T.DONE_NO_FILES
-        rows = [{"row": r + 1, "status": "done"} for r in range(len(self.rows))]
+        rows = [{"row": r + 1, "status": self.row_flags.get(r, "done")} for r in range(len(self.rows))]
         self.post("done", text, payload={"outputs": list(self.outputs), "rows": rows})
         self.record.status = "done"
         self.record.ended_at = now_iso()

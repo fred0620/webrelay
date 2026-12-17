@@ -240,7 +240,6 @@ def bye():
 SESSION_EVENT_PING_SECONDS = 15
 RUN_ID = re.compile(r"[\w-]{1,100}")
 SHOT_NAME = re.compile(r"[\w-]{1,80}\.png")
-RECENT_RUNS = 20
 
 
 class Services:
@@ -367,6 +366,7 @@ def session_start():
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or len(rows) > 5000:
                 raise ValueError("輸入資料格式不正確")
             rows = [{str(k)[:100]: str(v)[:2000] for k, v in r.items()} for r in rows]
+            rows = _rows_from_excel_sources(flow, rows)
             mode = body.get("mode", "auto")
             if mode not in ("auto", "step"):
                 raise ValueError("跑法只能是全自動或逐步確認")
@@ -377,6 +377,20 @@ def session_start():
         return _error("已經有一個流程在進行，請先停止", 409)
     log.info("開始 session kind=%s", log_text(kind))
     return jsonify({"id": session.id})
+
+
+def _rows_from_excel_sources(flow, rows: list[dict]) -> list[dict]:
+    """流程的迴圈資料來源是 workspace 裡的 Excel 檔時，執行前讀出每一列（表單填的值套到每一列）。"""
+    sources = [s for s in flow.sources if s.kind == "excel" and s.path]
+    if not sources:
+        return rows
+    source = sources[0]
+    excel_rows = _need("derive").read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
+    if not excel_rows:
+        raise ValueError("Excel 檔裡沒有資料列")
+    form_values = rows[0] if rows else {}
+    log.info("讀取 Excel 資料來源 rows=%d", len(excel_rows))
+    return [{**form_values, **row} for row in excel_rows]
 
 
 @app.post("/api/session/answer")
@@ -452,13 +466,17 @@ def session_events():
 
 @app.get("/api/runs/<run_id>/<name>")
 def run_screenshot(run_id, name):
-    """出錯截圖。只開放最近幾次執行的資料夾，檔名只允許固定格式。"""
+    """出錯截圖。只開放目前 session 或最近一次執行的資料夾（spec 第 10 節），檔名只允許固定格式。"""
     if not RUN_ID.fullmatch(run_id) or not SHOT_NAME.fullmatch(name):
         raise Missing("找不到這張截圖")
     folder = paths.RUNS / run_id
-    recent = sorted((p.name for p in paths.RUNS.iterdir() if p.is_dir()), reverse=True)[:RECENT_RUNS] \
-        if paths.RUNS.is_dir() else []
-    if run_id not in recent or not (folder / name).is_file():
+    allowed = set(sorted((p.name for p in paths.RUNS.iterdir() if p.is_dir()), reverse=True)[:1]) \
+        if paths.RUNS.is_dir() else set()
+    session = services.hub.session() if services.hub is not None else None
+    record = getattr(session, "record", None)
+    if record is not None:
+        allowed.add(record.id)
+    if run_id not in allowed or not (folder / name).is_file():
         raise Missing("找不到這張截圖")
     return send_from_directory(folder, name, mimetype="image/png")
 
@@ -582,7 +600,7 @@ def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> 
         if attempt == 0:
             shutil.rmtree(paths.UPLOADS, ignore_errors=True)  # 清掉上次異常結束留下的暫存
         shell = _make_shell(desktop and open_browser)
-        _wire(shell)
+        _wire(shell, url)
         print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉工具視窗，或關閉這個視窗。\n", flush=True)
         log.info("啟動 version=%s port=%d desktop=%s", __version__, chosen, bool(shell and shell.available))
         if shell is not None and shell.available:
@@ -596,8 +614,7 @@ def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> 
                 shell.start(url)
             finally:
                 if services.hub is not None:
-                    services.hub.stop()  # 關掉流程與它開的瀏覽器，再結束
-                    time.sleep(0.5)
+                    services.hub.shutdown()  # 停止流程、建立中的存草稿、關掉它開的瀏覽器，再結束
                 _shutdown("工具視窗已關閉")
             return
         if open_browser:
@@ -621,6 +638,6 @@ def _make_shell(prefer: bool):
         return None
 
 
-def _wire(shell) -> None:
+def _wire(shell, url: str) -> None:
     from .wiring import wire
-    wire(shell)
+    wire(shell, url)

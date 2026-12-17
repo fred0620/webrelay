@@ -117,7 +117,10 @@ def _run_to_end(live, rows, answers=None, last=None):
 
 
 def test_run_three_rows_produces_outputs(live):
-    snap, _ = _run_to_end(live, [{"客戶": "C001"}, {"客戶": "C001"}, {"客戶": "C001"}])
+    """A2：貼 3 列客戶（經過貼上解析），全自動跑完，產出 3 個 xlsx，檢查點都顯示。"""
+    parsed = live.client.post(f"/api/flows/{live.flow.id}/parse", json={"text": "客戶\nC001\nC002\nC003\n"}).get_json()
+    assert not parsed["errors"] and len(parsed["rows"]) == 3
+    snap, _ = _run_to_end(live, parsed["rows"])
     done = [m for m in snap["messages"] if m["kind"] == "done"]
     assert done, [m["text"] for m in snap["messages"]][-5:]
     files = sorted(p.name for p in live.output.iterdir())
@@ -139,6 +142,9 @@ def test_redesigned_page_drift_is_proposed_and_approved(live):
     assert pending and pending[0]["new"]["id"] == "export-v2"
     assert live.client.post(f"/api/dictionary/pending/{pending[0]['id']}", json={"approve": True}).status_code == 200
     assert live.store.dictionary()["匯出"].cues.id == "export-v2"
+    # A4：核准後，同一個流程不用改就能跑，而且不會再問線索變了
+    snap, seen = _run_to_end(live, [{"客戶": "C001"}])
+    assert any(m["kind"] == "done" for m in snap["messages"]) and not seen
 
 
 def test_missing_element_error_can_be_skipped(live):
@@ -200,3 +206,25 @@ def test_build_flow_with_real_browser_then_run(live):
     assert any(m["kind"] == "done" for m in snap["messages"])
     new = {p.name for p in live.output.iterdir()} - before
     assert any(n.startswith("訂單_C001_") and n.endswith(".xlsx") for n in new), new
+
+
+def test_repair_rerun_with_real_reset(live):
+    """A3（修復路徑）：找不到元素 → 截圖 → 重開並重跑到出錯那一步（真的 reset 瀏覽器）→ 逐步模式再遇到 → 略過 → 完成。"""
+    element = live.store.dictionary()["匯出"]
+    element.cues.id, element.cues.label, element.cues.text = "gone", "不存在的按鈕", "不存在的按鈕"
+    live.store.save_element("匯出", element)
+    client = live.client
+    assert client.post("/api/session", json={"kind": "run", "flow": live.flow.id, "rows": [{"客戶": "C001"}],
+                                             "mode": "auto"}).status_code == 200
+    first = _waiting(client, timeout=90)
+    assert first["kind"] == "error" and first["options"][0]["id"] == "rerun"
+    _answer(client, first, "rerun")
+    again = _waiting(client, timeout=90, after=first["id"])
+    assert again["kind"] == "error", again["text"]      # 重開後自動重跑 s2–s4，停在 s5 又找不到
+    snap = client.get("/api/session").get_json()
+    assert snap["state"]["mode"] in ("step", "repair")
+    _answer(client, again, "skip")
+    live.engine._session.wait_until_ended(60)  # noqa: SLF001
+    final = live.engine._session.snapshot()  # noqa: SLF001
+    assert any(m["kind"] == "done" for m in final["messages"])
+    assert sum(1 for p in live.output.iterdir() if p.suffix == ".xlsx") == 2   # 第一次與重跑各複製一次

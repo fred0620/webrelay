@@ -550,7 +550,8 @@ class BuildMixin:
     def _ask_draft(self) -> None:
         if not self.flow.id or not self.flow.steps:
             return
-        if self.choose(T.ASK_DRAFT, [T.opt(T.YES, "存成草稿", "primary"), T.opt(T.NO, "不用")]) != T.YES:
+        if not self.closing and self.choose(T.ASK_DRAFT, [T.opt(T.YES, "存成草稿", "primary"),
+                                                          T.opt(T.NO, "不用")]) != T.YES:
             return
         draft = Flow.from_dict(self.flow.to_dict())
         draft.steps = complete_steps(draft.steps)
@@ -577,7 +578,8 @@ class BuildMixin:
         loops = [s for s in self.flow.steps if s.action == "loop"]
         if not loops:
             return [values]
-        text = self.ask_text(T.ASK_TRY_PASTE)
+        text = self.ask_form(T.ASK_TRY_PASTE, [FormField(name="paste", label="貼上清單", type="textarea",
+                                                         required=True)])["paste"]
         lines = [line.split("\t") for line in text.splitlines() if line.strip()]
         if len(lines) < 2:
             return [values]

@@ -46,13 +46,18 @@ def test_build_conversation_flow(open_page, mock, screens):
     # 回答區換成文字框，Enter 送出
     box = page.get_by_role("textbox", name="網址是什麼？我會開一個瀏覽器視窗，等它載入完成。")
     expect(box).to_be_focused()
+    # 引擎拒絕回答（只補一則說明）時，回答區不能卡在「送出中」
+    box.fill("!拒絕")
+    box.press("Enter")
+    expect(page.locator(".chat-log")).to_contain_text("請輸入內容。")
+    expect(box).to_be_enabled()
+    mock.answers.clear()
     box.fill("http://127.0.0.1:8765/demo/query")
     box.press("Enter")
     chat = page.locator(".chat-log")
     expect(chat.locator("[data-from=me]").last).to_have_text("http://127.0.0.1:8765/demo/query")
-    wait_until(lambda: len(mock.answers) == 2)
-    assert mock.answers[0] == {"message": "m2", "option": "web"}
-    assert mock.answers[1] == {"message": "m4", "text": "http://127.0.0.1:8765/demo/query"}
+    wait_until(lambda: len(mock.answers) == 1)
+    assert mock.answers[0] == {"message": "m4", "text": "http://127.0.0.1:8765/demo/query"}
 
     # 步驟出現第一步
     expect(page.get_by_role("tab", name="步驟")).to_contain_text("1")

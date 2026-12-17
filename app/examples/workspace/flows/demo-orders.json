@@ -6,7 +6,7 @@
   "system": "web",
   "start": {
     "system": "web",
-    "url": "http://127.0.0.1:8765/demo/query"
+    "url": "/demo/query"
   },
   "variables": [
     {

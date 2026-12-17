@@ -83,7 +83,11 @@ function mergeMessage(list, message) {
 }
 
 function clearSending(message) {
-  return state.sending === message.id && message.answered ? null : state.sending;
+  if (!state.sending) return null;
+  // 那則被回答了，或引擎回了一則新的話（例如回答不合法時的說明）：都代表這次送出已經處理完
+  if (message.id === state.sending && message.answered) return null;
+  if (message.id !== state.sending && message.role !== "user" && !state.messages.some((m) => m.id === message.id)) return null;
+  return state.sending;
 }
 
 /** React hook：整份狀態（不可變物件，變了才重繪）。 */

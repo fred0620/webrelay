@@ -38,10 +38,13 @@ export function AnswerArea({ message, sending, compact, onPickStep }) {
     case "form": body = h(FormAnswer, { key: message.id, message, busy, answer }); break;
     case "point": body = h(PointAnswer, { message, busy, answer }); break;
     case "confirm": body = h(Options, { options: message.options?.length ? message.options : DEFAULT_CONFIRM, busy, answer }); break;
-    case "error":
-      body = h(Options, { options: message.options || [], busy, answer,
-        extra: onPickStep ? h(Btn, { variant: "ghost", icon: "rerun", onClick: onPickStep, disabled: busy }, "重跑到別的步驟") : null });
+    case "error": {
+      // 引擎的「重跑到別的步驟」（rerun_to）要指定步驟：側邊欄切到步驟分頁讓人選；覆蓋對話框先展開成側邊欄
+      const pick = onPickStep || (() => session.view("sidebar").catch(() => {}));
+      const options = (message.options || []).map((o) => (o.id === "rerun_to" ? { ...o, onPick: pick } : o));
+      body = h(Options, { options, busy, answer });
       break;
+    }
     default: body = h(Options, { options: message.options || [], busy, answer }); break;
   }
   return h("div", { className: "answer", "data-kind": message.kind, "data-compact": compact || undefined, "aria-busy": busy || undefined },
@@ -53,7 +56,7 @@ function Options({ options, busy, answer, extra }) {
   return h("div", { className: "answer-options", role: "group", "aria-label": "選一個回答" },
     options.map((opt) => h(Btn, {
       key: opt.id, variant: VARIANT[opt.tone] || "secondary", disabled: busy, title: opt.hint || undefined,
-      onClick: () => answer({ option: opt.id }),
+      onClick: () => (opt.onPick ? opt.onPick() : answer({ option: opt.id })),
     }, opt.label)),
     extra);
 }

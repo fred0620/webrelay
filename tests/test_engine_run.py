@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from webrelay.contracts import fake
-from webrelay.contracts.driver import Ambiguous, Capabilities, DriverTimeout, NotFound
+from webrelay.contracts.driver import Ambiguous, Capabilities, DriverError, DriverTimeout, NotFound
 from webrelay.contracts.messages import Answer
 from webrelay.contracts.model import Flow
 from webrelay.engine import BUSY
@@ -403,3 +403,51 @@ def test_stop_marks_waiting_message_answered():
     session.wait_until_ended(5)
     last = [d for n, d in events if n == "message" and d["id"] == waiting.id][-1]
     assert last["answered"] is True
+
+
+# ---------- 獨立審查後補的情境 ----------
+
+def test_reset_failure_during_rerun_asks_again(h):
+    """重開也失敗（SAP 沒反應、網路斷線）：說明後再問一次，不能讓 session 崩潰。"""
+    h.driver.fail_on["download"] = NotFound("找不到")
+    h.run()
+    err = h.wait(kind="error")
+    h.driver.fail_on["reset"] = DriverError("連不上")
+    h.session.answer(Answer(message=err.id, option="rerun"))
+    again = h.wait(kind="error", changed_from=err.id)   # 說明後再問一次同樣的選項
+    assert [o.id for o in again.options] == [o.id for o in err.options]
+    assert any("重開沒有成功" in t for t in h.emit.texts())
+    h.session.answer(Answer(message=again.id, option="skip"))
+    assert h.end() == "done"
+
+
+def test_unexpected_error_marks_run_failed(h, monkeypatch):
+    """意外錯誤結束時，執行紀錄要寫成失敗並有結束時間，首頁才不會一直顯示「執行中」。"""
+    h.driver.fail_on["download"] = ZeroDivisionError("bug")
+    h.run()
+    h.session.wait_until_ended(5)
+    record = h.store.records[-1]
+    assert record.status == "failed" and record.ended_at
+
+
+def test_done_rows_report_skipped(h):
+    h.driver.fail_on["download"] = NotFound("找不到")
+    h.run(rows=[{"客戶": "C001"}])
+    err = h.wait(kind="error")
+    h.session.answer(Answer(message=err.id, option="skip"))
+    assert h.end() == "done"
+    done = [m for m in h.emit.messages() if m["kind"] == "done"][-1]
+    assert done["payload"]["rows"] == [{"row": 1, "status": "skipped"}]
+
+
+def test_shutdown_during_build_saves_draft_without_asking(tmp_path):
+    harness = Harness(tmp_path, flows=[fake.demo_flow()])
+    harness.build()
+    harness.reply("取個名字", text="半成品")
+    harness.reply("哪個系統", option="web")
+    harness.reply("網址", text="http://127.0.0.1/demo/query")
+    harness.wait("下一步")
+    harness.engine.shutdown(timeout=5)
+    assert harness.session.ended
+    names = [f.name for f in harness.store.list_flows()]
+    assert "半成品（草稿）" in names
