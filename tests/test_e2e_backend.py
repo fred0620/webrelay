@@ -55,6 +55,9 @@ def live(tmp_path, monkeypatch):
     session = engine.current()
     if session is not None:
         session.stop()
+        message = _waiting(client, timeout=10)
+        if message is not None and "草稿" in message["text"]:
+            _answer(client, message, "no")
         session.wait_until_ended(30)
     server.configure(None, None, None, None)
     httpd.shutdown()
@@ -148,3 +151,52 @@ def test_missing_element_error_can_be_skipped(live):
     shot = errors[0]["payload"]["screenshot"]
     assert live.client.get(shot).status_code == 200
     assert any(m["kind"] == "done" for m in snap["messages"])
+
+
+BUILD_SCRIPT = [  # (等待中的訊息的關鍵字, 回答)：用「從清單選」代替在畫面上點
+    ("取個名字", {"text": "查訂單"}), ("哪個系統", {"option": "web"}), ("網址", {"text": "URL"}),
+    ("下一步", {"option": "auto"}), ("要我做什麼", {"option": "input"}), ("點那個", {"option": "list"}),
+    ("選一個", {"label": "客戶"}), ("這個", {"option": "yes"}), ("名字", {"text": "客戶", "optional": True}),
+    ("值從哪裡來", {"values": {"kind": "執行前填寫", "name": "客戶", "default": "C001"}}),
+    ("看起來對嗎", {"option": "yes"}),
+    ("下一步", {"option": "auto"}), ("要我做什麼", {"option": "click"}), ("點那個", {"option": "list"}),
+    ("選一個", {"label": "執行"}), ("這個", {"option": "yes"}), ("名字", {"text": "執行", "optional": True}),
+    ("看起來對嗎", {"option": "yes"}),
+    ("下一步", {"option": "auto"}), ("要我做什麼", {"option": "copy"}), ("點那個", {"option": "list"}),
+    ("選一個", {"label": "結果"}), ("這個", {"option": "yes"}), ("名字", {"text": "結果表", "optional": True}),
+    ("哪些欄", {"values": {}}), ("寫到哪裡", {"option": "new_file"}), ("檔名", {"text": "訂單_{客戶}_{date}.xlsx"}),
+    ("看起來對嗎", {"option": "yes"}), ("下一步", {"option": "finish"}), ("建好了", {"option": "save"}),
+]
+
+
+def test_build_flow_with_real_browser_then_run(live):
+    """A1：在示範網站建立流程（從清單選元素），存檔後馬上執行一次。"""
+    client = live.client
+    assert client.post("/api/session", json={"kind": "build"}).status_code == 200
+    last = None
+    message = None
+    for key, reply in BUILD_SCRIPT:
+        if message is None or message["id"] == last:
+            message = _waiting(client, after=last)
+        if reply.get("optional") and (message is None or key not in message["text"]):
+            continue  # 字典裡已有相同線索的元素時，引擎直接沿用名稱，不會問
+        assert message is not None and key in message["text"], (key, message and message["text"])
+        body = {"message": message["id"], "option": reply.get("option"), "values": reply.get("values", {})}
+        if "text" in reply:
+            body["text"] = reply["text"].replace("URL", f"http://127.0.0.1:{live.port}/demo/query")
+        if "label" in reply:
+            body["option"] = next(o["id"] for o in message["options"] if o["label"].startswith(reply["label"]))
+        assert client.post("/api/session/answer", json=body).status_code == 200
+        last = message["id"]
+    live.engine._session.wait_until_ended(30)  # noqa: SLF001
+    built = [f for f in live.store.list_flows() if f.name == "查訂單"]
+    assert built and [s.action for s in built[0].steps] == ["open", "input", "click", "copy_table"]
+    detail = client.get(f"/api/flows/{built[0].id}").get_json()
+    assert detail["form"]["fields"][0]["name"] == "客戶" and len(detail["chart"]["nodes"]) == 4
+
+    live.flow = built[0]
+    before = {p.name for p in live.output.iterdir()} if live.output.exists() else set()
+    snap, _ = _run_to_end(live, [{"客戶": "C001"}])
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    new = {p.name for p in live.output.iterdir()} - before
+    assert any(n.startswith("訂單_C001_") and n.endswith(".xlsx") for n in new), new

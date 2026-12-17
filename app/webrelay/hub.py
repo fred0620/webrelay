@@ -90,10 +90,12 @@ class Hub:
         if view not in ("sidebar", "overlay"):
             raise ValueError("外觀只能是側邊欄或覆蓋")
         session = self.session()
-        if session is not None:
-            session.set_view(view)
         self._apply_view(view)
-        self._broadcast("view", {"view": view})
+        if session is not None:
+            session.set_view(view)        # 引擎會發 state（含 view）給所有頁面
+        else:
+            self._broadcast("state", {**IDLE_STATE, "view": view})
+        # 不發 view 事件：側邊欄收到 view 事件會回送 control view，會來回打轉
 
     def set_width(self, width) -> None:
         """側邊欄「展開／收合」。外殼不支援或沒有外殼時略過。"""
