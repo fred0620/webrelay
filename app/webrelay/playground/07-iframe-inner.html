@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>內嵌表單內容（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/07-iframe-inner.js" defer></script>
+</head>
+<body data-system="內嵌表單">
+<main>
+  <h2>領料申請</h2>
+  <form id="inner-form" class="form">
+    <div class="row">
+      <label for="inner-code">料號</label>
+      <input id="inner-code" name="code" type="text" placeholder="例如 MAT-100" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="inner-qty">數量</label>
+      <input id="inner-qty" name="qty" type="text" placeholder="例如 5" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button id="inner-submit" type="button" class="primary">送出</button>
+    </div>
+  </form>
+  <p id="inner-result" class="notice" hidden></p>
+</main>
+</body>
+</html>

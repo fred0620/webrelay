@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "id": "demo-keyin-table",
+  "name": "示範：從清單 key in 表單",
+  "description": "把貼上的多筆料號、數量與備註逐列填入進銷存明細表單，超過 3 列自動按「新增一列」，最後送出並檢查摘要。",
+  "system": "web",
+  "start": {
+    "system": "web",
+    "url": "/demo/09-keyin.html"
+  },
+  "sources": [
+    {
+      "name": "明細清單",
+      "kind": "paste"
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "title": "開啟明細輸入頁",
+      "action": "open",
+      "mode": "auto",
+      "safe_point": true,
+      "saves_data": false
+    },
+    {
+      "id": "s2",
+      "title": "對明細清單的每一列重複",
+      "action": "loop",
+      "loop": "rows",
+      "over": "明細清單",
+      "mode": "auto",
+      "safe_point": false,
+      "saves_data": false,
+      "steps": [
+        {
+          "id": "s3",
+          "title": "輸入料號",
+          "action": "input",
+          "element": "料號",
+          "value": {
+            "kind": "column",
+            "source": "明細清單",
+            "column": "料號"
+          },
+          "table": {
+            "start_row": 0,
+            "overflow": "button",
+            "every": 0,
+            "button": "新增一列"
+          },
+          "mode": "auto",
+          "safe_point": false,
+          "saves_data": false
+        },
+        {
+          "id": "s4",
+          "title": "輸入數量",
+          "action": "input",
+          "element": "數量",
+          "value": {
+            "kind": "column",
+            "source": "明細清單",
+            "column": "數量"
+          },
+          "table": {
+            "start_row": 0,
+            "overflow": "button",
+            "every": 0,
+            "button": "新增一列"
+          },
+          "mode": "auto",
+          "safe_point": false,
+          "saves_data": false
+        },
+        {
+          "id": "s5",
+          "title": "輸入備註",
+          "action": "input",
+          "element": "備註",
+          "value": {
+            "kind": "column",
+            "source": "明細清單",
+            "column": "備註"
+          },
+          "table": {
+            "start_row": 0,
+            "overflow": "button",
+            "every": 0,
+            "button": "新增一列"
+          },
+          "mode": "auto",
+          "safe_point": false,
+          "saves_data": false
+        }
+      ]
+    },
+    {
+      "id": "s6",
+      "title": "送出明細",
+      "action": "click",
+      "element": "送出明細",
+      "mode": "auto",
+      "check": {
+        "rules": [
+          {
+            "kind": "not_empty",
+            "element": "明細結果",
+            "label": "顯示送出摘要"
+          }
+        ],
+        "show": [
+          "明細結果"
+        ],
+        "on_fail": "ask"
+      },
+      "safe_point": false,
+      "saves_data": false
+    }
+  ],
+  "updated_by": "WebRelay"
+}

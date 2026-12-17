@@ -12,6 +12,7 @@ import threading
 from typing import Any
 
 from .logs import log
+from .contracts.errors import UserError
 
 IDLE_STATE = {"status": "idle", "view": "sidebar"}
 QUEUE_LIMIT = 1000
@@ -50,12 +51,31 @@ class Hub:
                 self.unsubscribe(q)
 
     def subscribe(self) -> queue.Queue:
+        """相容用：重播事件放進佇列（重播太多時只放得下的部分，其餘由 open_stream 處理）。"""
+        q, events = self.open_stream()
+        pending = list(events)
+        with self._lock:   # 重播要排在之後的事件前面
+            buffered = []
+            while True:
+                try:
+                    buffered.append(q.get_nowait())
+                except queue.Empty:
+                    break
+            for event in (pending + buffered)[:QUEUE_LIMIT]:
+                q.put_nowait(event)
+        return q
+
+    def open_stream(self) -> tuple[queue.Queue, list[tuple[str, Any]]]:
+        """新頁面連上：先登記佇列再取快照（Gemini #9），之間發生的事件不會漏，最多重複（同 id 的訊息是更新）。
+        快照由呼叫端直接送出，不經過有上限的佇列。"""
         q: queue.Queue = queue.Queue(maxsize=QUEUE_LIMIT)
-        for event in self.replay():
-            q.put_nowait(event)
         with self._lock:
             self._subscribers.append(q)
-        return q
+        try:
+            return q, self.replay()
+        except Exception:
+            self.unsubscribe(q)
+            raise
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
@@ -95,7 +115,7 @@ class Hub:
 
     def set_view(self, view: str) -> None:
         if view not in ("sidebar", "overlay"):
-            raise ValueError("外觀只能是側邊欄或覆蓋")
+            raise UserError("外觀只能是側邊欄或覆蓋")
         session = self.session()
         self._apply_view(view)
         if session is not None:
@@ -106,7 +126,7 @@ class Hub:
     def set_width(self, width) -> None:
         """側邊欄「展開／收合」。外殼不支援或沒有外殼時略過。"""
         if not isinstance(width, int) or not 300 <= width <= 1200:
-            raise ValueError("寬度不正確")
+            raise UserError("寬度不正確")
         setter = getattr(self.shell, "set_sidebar_width", None)
         if callable(setter):
             setter(width)

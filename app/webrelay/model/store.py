@@ -21,10 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..contracts.model import Cues, Element, Flow, PendingUpdate, RunRecord
+from ..contracts.model import Cues, Element, Flow, ITEM, PendingUpdate, RunRecord
 from ..logs import clean, log
 from .ids import FLOW_ID, is_reserved, walk_steps
 from .validate import validate
+from ..contracts.errors import UserError
 
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
@@ -105,7 +106,7 @@ class FileStore:
         errors = validate(flow, self.dictionary())
         if errors:
             log.info("流程驗證沒過 errors=%d", len(errors))
-            raise ValueError("；".join(errors))
+            raise UserError("；".join(errors))
         flow.updated_at = _now()
         write_json(self._flow_path(flow.id), flow.to_dict())
         log.info("存流程 flow=%s steps=%d", flow.id, sum(1 for _ in walk_steps(flow.steps)))
@@ -128,7 +129,7 @@ class FileStore:
         try:
             data = read_json(self.dictionary_path)
             if not isinstance(data, dict):
-                raise ValueError("字典不是物件")
+                raise UserError("字典不是物件")
         except Exception:  # noqa: BLE001
             log.warning("元素字典無法讀取，當作空字典")
             return {}
@@ -148,7 +149,7 @@ class FileStore:
 
     def save_element(self, name: str, element: Element) -> None:
         if not name or not name.strip():
-            raise ValueError("元素要有名稱")
+            raise UserError("元素要有名稱")
         elements = self.dictionary()
         element = copy.deepcopy(element)
         element.updated_at = _now()
@@ -164,7 +165,7 @@ class FileStore:
         try:
             data = read_json(self.pending_path)
             if not isinstance(data, list):
-                raise ValueError("待審更新不是清單")
+                raise UserError("待審更新不是清單")
         except Exception:  # noqa: BLE001
             log.warning("待審更新檔無法讀取，當作沒有")
             return []
@@ -197,7 +198,7 @@ class FileStore:
         if target is None:
             raise KeyError(update_id)
         if target.status != "pending":
-            raise ValueError("這筆更新已經處理過了")
+            raise UserError("這筆更新已經處理過了")
         target.status = "approved" if approve else "rejected"
         if approve:
             elements = self.dictionary()
@@ -212,15 +213,17 @@ class FileStore:
         log.info("審核字典更新 update=%s approve=%s", clean(update_id), approve)
 
     def usage(self) -> dict[str, list[str]]:
-        """元素名稱 → 用到它的流程 id（步驟元素、迴圈子步驟、檢查規則與要顯示的元素）。"""
+        """元素名稱 → 用到它的流程 id（步驟元素、迴圈代表項目／起點元素、表格新增按鈕、檢查規則與要顯示的元素）。"""
         out: dict[str, set[str]] = {}
         for flow in self.list_flows():
             for step in walk_steps(flow.steps):
-                names = [step.element]
+                names = [step.element, step.item,
+                         step.anchor.marker if step.anchor else None,
+                         step.table.button if step.table else None]
                 if step.check is not None:
                     names += [r.element for r in step.check.rules] + list(step.check.show)
                 for name in names:
-                    if name:
+                    if name and name != ITEM:
                         out.setdefault(name, set()).add(flow.id)
         return {k: sorted(v) for k, v in sorted(out.items())}
 
@@ -252,7 +255,7 @@ class FileStore:
 
     def save_run(self, record: RunRecord) -> None:
         if not RUN_ID.match(record.id or ""):
-            raise ValueError("執行紀錄的代號格式不對")
+            raise UserError("執行紀錄的代號格式不對")
         write_json(self.runs_dir / record.id / "run.json", record.to_dict())
         log.info("存執行紀錄 run=%s status=%s rows=%d", record.id, record.status, record.rows)
 

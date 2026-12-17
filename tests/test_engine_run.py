@@ -226,7 +226,7 @@ def test_repair_full_path(h):
     assert err.payload == {"step": "s5", "reason": "not_found", "screenshot": f"/api/runs/{run_id}/s5.png"}
     assert [o.id for o in err.options] == ["rerun", "retry", "rerun_to", "point", "self", "skip", "stop"]
     assert err.options[0].label == "重開並重跑到第 5 步"
-    assert h.emit.of("view") == [{"view": "sidebar"}]
+    assert h.emit.of("view") == [{"view": "overlay"}, {"view": "sidebar"}]   # 開始時切覆蓋（Gemini #3），出錯切側邊欄
     assert h.store.records[-1].failed_step == "s5" and h.store.records[-1].screenshots == ["s5.png"]
     # 重開並重跑到第 5 步：reset、自動重跑 s2–s4、停在 s5 再出錯
     h.session.answer(Answer(message=err.id, option="rerun"))

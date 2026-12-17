@@ -14,6 +14,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 from ..contracts.driver import Box, DriverError
 from ..contracts.model import Cues, ElementKind
+from ..filenames import clean_filename
+from ..filenames import unique_path as _unique_path
 
 # 對到線索時的信心分數（contracts：不是用 id 對到時應低於 1）
 CONFIDENCE = {"id": 1.0, "label": 0.85, "role": 0.75, "text": 0.75, "css": 0.7, "near": 0.6}
@@ -271,26 +273,27 @@ def playwright_key(name: str) -> str:
 
 # ---------- 檔名 ----------
 
-_UNSAFE_NAME = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
-
-
 def safe_filename(raw: str | None, limit: int = 120) -> str:
-    """只保留檔名本身，去掉路徑、控制字元與 Windows 不允許的字元。"""
-    name = Path((raw or "").replace("\\", "/")).name
-    name = _UNSAFE_NAME.sub("_", name).strip(" .")
-    return name[:limit] or "download"
+    """共用的檔名清理（webrelay.filenames）。"""
+    return clean_filename(raw, "download", limit)
 
 
 def unique_path(folder: Path, name: str) -> Path:
     """folder/name 已經存在時改成「name (2).ext」「name (3).ext」…，不覆蓋舊檔。"""
-    target = folder / name
-    if not target.exists():
-        return target
-    stem, suffix = Path(name).stem, Path(name).suffix
-    n = 2
-    while (folder / f"{stem} ({n}){suffix}").exists():
-        n += 1
-    return folder / f"{stem} ({n}){suffix}"
+    return _unique_path(folder, name)
+
+
+def item_labels(keys: list[str], rows: list[list[str]]) -> list[str]:
+    """元素迴圈的項目怎麼辨認：文字都不重複就用自己的文字；有重複時用所在列第一個「每列都不同」的欄，
+    再不行就在文字後面加序號（最後手段，位置會變）。"""
+    if len(set(keys)) == len(keys) and all(keys):
+        return list(keys)
+    width = min((len(r) for r in rows), default=0)
+    for col in range(width):
+        values = [r[col] for r in rows]
+        if all(values) and len(set(values)) == len(values):
+            return values
+    return [f"{k or '項目'}（第 {i} 個）" for i, k in enumerate(keys, start=1)]
 
 
 def strip_url(url: str) -> str:

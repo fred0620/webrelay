@@ -51,6 +51,7 @@ WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
+PM_NOREMOVE = 0
 WM_QUIT = 0x0012
 VK_ESCAPE = 0x1B
 LLKHF_INJECTED = 0x10
@@ -117,6 +118,8 @@ def _load():
     sig(user32.SetWindowsHookExW, [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD], wintypes.HHOOK)
     sig(user32.CallNextHookEx, [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM], LRESULT)
     sig(user32.UnhookWindowsHookEx, [wintypes.HHOOK], wintypes.BOOL)
+    sig(user32.PeekMessageW, [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+                               wintypes.UINT], wintypes.BOOL)
     sig(user32.GetMessageW, [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT],
         wintypes.BOOL)
     sig(user32.PostThreadMessageW, [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
@@ -425,10 +428,12 @@ class KeyboardHook:
         self._thread_id = api.kernel32.GetCurrentThreadId()
         hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, api.kernel32.GetModuleHandleW(None), 0)
         self._ok = bool(hook)
+        msg = api.wintypes.MSG()
+        # 先建立這條執行緒的訊息佇列，stop() 的 PostThreadMessageW(WM_QUIT) 才不會失敗（Gemini P3）
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
         self._ready.set()
         if not hook:
             return
-        msg = api.wintypes.MSG()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 pass

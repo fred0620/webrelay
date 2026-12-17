@@ -17,6 +17,7 @@ import pytest
 from webrelay.contracts.driver import (Ambiguous, Driver, DriverError, DriverTimeout, NotFound, Unsupported)
 from webrelay.contracts.model import Context, Cues, Near, Start
 from webrelay.drivers import _sap_com
+from webrelay.drivers import sap as sap_mod
 from webrelay.drivers.sap import VKEYS, SapDriver, probe, read_landscape, unique_path
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -893,12 +894,13 @@ def test_alv_export_missing_toolbar_or_menu(sap):
 
 
 def test_unique_path(tmp_path):
-    assert unique_path(tmp_path, "../a.txt") == tmp_path / "a.txt"
+    assert unique_path(tmp_path, "../a.txt") == tmp_path / "_a.txt"
+    assert unique_path(tmp_path, "訂單_2026/12/17.xlsx").name == "訂單_2026_12_17.xlsx"   # Gemini #11
     (tmp_path / "a.txt").write_text("x")
     (tmp_path / "a (2).txt").write_text("x")
     assert unique_path(tmp_path, "a.txt").name == "a (3).txt"
-    with pytest.raises(DriverError):
-        unique_path(tmp_path, "")
+    assert unique_path(tmp_path, "").name == "export"
+    assert sap_mod.TCODE.match("F-02") and not sap_mod.TCODE.match("-F02")   # Gemini #10
 
 
 # ---------------------------------------------------------------- 連線

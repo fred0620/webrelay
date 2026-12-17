@@ -7,7 +7,7 @@ import { SYSTEMS, LAST_RUN, when } from "../format.js";
 import { Btn, Badge, Notice } from "./ui.js";
 import { SystemIcon } from "./icon.js";
 
-export function HomePanel({ onRun }) {
+export function HomePanel({ onRun, onEdit }) {
   const [list, setList] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,7 +40,7 @@ export function HomePanel({ onRun }) {
     error ? h(Notice, null, error) : null,
     list == null ? h("p", { className: "empty__text" }, "讀取流程…")
       : list.length ? h("ul", { className: "flow-list", "aria-label": "流程清單" }, list.map((flow) =>
-        h(FlowRow, { key: flow.id, flow, busy, onRun: () => onRun(flow), onEdit: () => build(flow.id) })))
+        h(FlowRow, { key: flow.id, flow, busy, onRun: () => onRun(flow), onEdit: () => (onEdit ? onEdit(flow) : build(flow.id)) })))
         : h("div", { className: "empty" },
           h("p", { className: "empty__title" }, "還沒有流程"),
           h("p", { className: "empty__text" }, "按「建立新流程」，我會一步一步問你要做什麼。")));

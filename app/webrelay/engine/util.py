@@ -4,12 +4,15 @@
 """
 from __future__ import annotations
 
+import fnmatch
+import math
 import re
 from datetime import datetime
 from typing import Iterable, Iterator
+from urllib.parse import urlsplit
 
 from ..contracts.messages import StepState
-from ..contracts.model import Cues, Flow, Step
+from ..contracts.model import Anchor, Cues, Flow, ITEM, Step
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
@@ -98,9 +101,31 @@ def parse_number(text: object) -> float | None:
     if not raw:
         return None
     try:
-        return float(raw)
+        val = float(raw)
+        return val if math.isfinite(val) else None
     except ValueError:
         return None
+
+
+DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%Y%m%d")
+
+
+def is_date(text: str) -> bool:
+    for fmt in DATE_FORMATS:
+        try:
+            datetime.strptime(text.strip(), fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def safe_fullmatch(pattern: str, text: str) -> bool:
+    """整串比對；格式本身寫錯（re.error）時不怪使用者的值，當作符合（存檔驗證會擋格式）。"""
+    try:
+        return re.fullmatch(pattern, text) is not None
+    except re.error:
+        return True
 
 
 def same_cues(a: Cues, b: Cues) -> bool:
@@ -117,7 +142,7 @@ def looks_like_save(*texts: str | None) -> bool:
 
 def badges(step: Step) -> list[str]:
     out = []
-    if step.value and step.value.kind in ("var", "column"):
+    if step.value and step.value.kind in ("var", "column", "item"):
         out.append("var")
     if step.action == "loop":
         out.append("loop")
@@ -140,6 +165,39 @@ def step_states(flow: Flow, status: dict[str, str]) -> list[StepState]:
     return out
 
 
+# ---------- 錨點比對 ----------
+
+_LOCAL_PORT = re.compile(r"^(https?://(?:127\.0\.0\.1|localhost))(?::(?:\d+|\*))?(?=/|$)", re.IGNORECASE)
+
+
+def normalize_url(url: str) -> str:
+    raw = (url or "").split("#", 1)[0].split("?", 1)[0]
+    return _LOCAL_PORT.sub(r"\1", raw)
+
+
+def anchor_matches(anchor: Anchor | None, sig: dict | None) -> bool:
+    """比對目前頁面特徵是否符合迴圈起點頁的 Anchor（只比 URL／交易代碼／標題；marker 由呼叫端定位）。"""
+    if anchor is None or sig is None:
+        return True
+    if anchor.url:
+        sig_url = (sig.get("url") or "").split("#", 1)[0].split("?", 1)[0]
+        a_clean = anchor.url.split("#", 1)[0].split("?", 1)[0]
+        if a_clean.startswith("/"):
+            if not fnmatch.fnmatch(urlsplit(sig_url).path, a_clean):
+                return False
+        elif not (fnmatch.fnmatch(normalize_url(sig_url), normalize_url(a_clean))
+                  or fnmatch.fnmatch(sig_url, a_clean)):
+            return False
+    if anchor.tcode:
+        if (sig.get("tcode") or "").strip().casefold() != anchor.tcode.strip().casefold():
+            return False
+    if not anchor.url and not anchor.tcode and anchor.title:
+        sig_title = (sig.get("title") or "").strip()
+        if sig_title and anchor.title.strip() not in sig_title and not fnmatch.fnmatch(sig_title, anchor.title):
+            return False
+    return True
+
+
 # ---------- 草稿 ----------
 
 NEEDS_ELEMENT = {"input", "click", "read", "download", "copy_table", "special"}
@@ -157,8 +215,12 @@ def _complete(step: Step) -> bool:
         return False
     if step.action == "key" and not step.args.get("key"):
         return False
-    if step.action == "loop" and not (step.over and step.steps):
-        return False
+    if step.action == "loop":
+        if not step.steps:
+            return False
+        if step.loop == "elements":
+            return bool(step.item)
+        return bool(step.over)
     return True
 
 
@@ -175,3 +237,14 @@ def complete_steps(steps: list[Step]) -> list[Step]:
 def uses_source(flow: Flow, name: str) -> bool:
     return any((s.action == "loop" and s.over == name) or
                (s.value and s.value.kind == "column" and s.value.source == name) for s, _ in walk(flow.steps))
+
+
+def parse_tsv(text: str) -> tuple[list[str], list[list[str]]]:
+    """從 Excel 複製的多列（Tab 分隔、引號包住含換行的格子）。回傳 (標題, 資料列)。"""
+    import csv
+    import io
+    rows = [r for r in csv.reader(io.StringIO((text or "").lstrip("\ufeff"), newline=""), delimiter="\t")
+            if any(c.strip() for c in r)]
+    if not rows:
+        return [], []
+    return [h.strip() for h in rows[0]], rows[1:]

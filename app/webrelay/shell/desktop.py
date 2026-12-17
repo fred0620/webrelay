@@ -20,6 +20,7 @@ from ..logs import log
 from . import _win
 from . import geometry as geo
 from .geometry import Layout, Rect
+from ..contracts.errors import UserError
 
 View = Literal["sidebar", "overlay"]
 VIEWS = ("sidebar", "overlay")
@@ -263,7 +264,7 @@ class DesktopShell:
 
     def set_view(self, view: View) -> None:
         if view not in VIEWS:
-            raise ValueError("外觀只能是側邊欄或覆蓋")
+            raise UserError("外觀只能是側邊欄或覆蓋")
         with self._lock:
             self._view = view
             if not self._windows or self._quitting:

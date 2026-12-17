@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import itertools
 import queue
-import re
 import threading
 import time
 from typing import Any, Callable
@@ -21,7 +20,7 @@ from ..contracts.driver import Driver, ScannedElement, UserAction
 from ..contracts.messages import Answer, FormField, Mark, Message, Option, SessionState
 from ..logs import log
 from . import text as T
-from .util import Stopped, now_iso
+from .util import Stopped, find_step, now_iso, safe_fullmatch, step_number
 
 NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
 _session_ids = itertools.count(1)
@@ -225,18 +224,24 @@ class SessionBase:
         """point：等驅動錄到使用者在目標系統上的操作，或等使用者按選項。
         回傳 UserAction（point），或 Answer（按了選項）。record=True 時錄下所有操作直到按「我做完了」，
         回傳 (Answer, [UserAction])。"""
+        start_watch = getattr(self.driver, "start_watch", None)
+        if callable(start_watch):
+            start_watch(intercept=not record)
         kind = "choices" if record else "point"
         msg = self.post(kind, text, step=step, options=options if options is not None else T.POINT_OPTIONS,
                         payload={"waiting": True, **(payload or {})})
         recorded: list[UserAction] = []
-        # 先看一次驅動已經錄到的操作，沒有才算「等你」（測試也靠這個避免看到一閃而過的等待）
-        if not record:
-            got = self._took(msg, self.driver.watch_user(timeout=0))
-            if got is not None:
-                return got
-        self._set_waiting(msg)
-        restore = self._mark_waiting()
+        waiting_marked = False
+        restore = False
         try:
+            # 先看一次驅動已經錄到的操作，沒有才算「等你」（測試也靠這個避免看到一閃而過的等待）
+            if not record:
+                got = self._took(msg, self.driver.watch_user(timeout=0))
+                if got is not None:
+                    return got
+            self._set_waiting(msg)
+            restore = self._mark_waiting()
+            waiting_marked = True
             while True:
                 self.check_stop()
                 try:
@@ -263,8 +268,15 @@ class SessionBase:
             self._abandon(msg)
             raise
         finally:
-            self._set_waiting(None)
-            self._unmark_waiting(restore)
+            if waiting_marked:
+                self._set_waiting(None)
+                self._unmark_waiting(restore)
+            stop_watch = getattr(self.driver, "stop_watch", None)
+            if callable(stop_watch):
+                try:
+                    stop_watch()
+                except Exception:
+                    pass
 
     def _took(self, msg: Message, action: UserAction | None) -> UserAction | None:
         if action is None or action.element is None:
@@ -323,7 +335,7 @@ class SessionBase:
                 v = "" if raw is None else str(raw).strip()
                 if f.required and not v and not (f.value or "").strip():
                     return T.BAD_REQUIRED.format(label=f.label)
-                if v and f.pattern and not re.fullmatch(f.pattern, v):
+                if v and f.pattern and not safe_fullmatch(f.pattern, v):
                     return T.BAD_PATTERN.format(label=f.label)
                 if v and f.type == "choice" and f.options and v not in f.options:
                     return T.BAD_CHOICE.format(label=f.label)
@@ -355,7 +367,16 @@ class SessionBase:
                      if ans.values.get(f.name) not in (None, "", False)]
             return "；".join(parts) or "（用預設值）"
         if ans.option == T.RERUN_TO:
-            return f"{labels.get(ans.option, '')}：{(ans.values or {}).get('step', '')}"
+            sid = (ans.values or {}).get("step", "")
+            step_label = sid
+            flow = getattr(self, "flow", None)
+            if flow is not None and sid:
+                hit = find_step(flow.steps, sid)
+                if hit is not None:
+                    n = step_number(flow, sid)
+                    title = hit[0][hit[1]].title
+                    step_label = f"第 {n} 步（{title}）" if n and title else (title or f"第 {n} 步")
+            return f"{labels.get(ans.option, '')}：{step_label}"
         return labels.get(ans.option or "", ans.option or "")
 
     # 常用的問法

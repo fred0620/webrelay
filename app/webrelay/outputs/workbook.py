@@ -21,6 +21,7 @@ from ..contracts.driver import Table
 from ..contracts.model import Output
 from ..contracts.ports import ClearPlan
 from . import _values
+from ..contracts.errors import UserError
 
 log = logging.getLogger("webrelay.outputs")
 
@@ -61,11 +62,11 @@ def parse_cell(cell: str | None) -> tuple[int, int]:
     text = (cell or "A1").strip()
     m = _CELL.match(text)
     if not m:
-        raise ValueError("起始儲存格的格式不對，請用像 A1、B3 這樣的寫法")
+        raise UserError("起始儲存格的格式不對，請用像 A1、B3 這樣的寫法")
     col = column_index_from_string(m.group(1).upper())
     row = int(m.group(2))
     if not (1 <= row <= MAX_ROWS and 1 <= col <= MAX_COLS):
-        raise ValueError("起始儲存格超出 Excel 的範圍")
+        raise UserError("起始儲存格超出 Excel 的範圍")
     return row, col
 
 
@@ -137,9 +138,9 @@ def write(sheet: SheetLike, table: Table, output: Output) -> str:
         return ""
     height, width = len(values), len(values[0])
     if start + height - 1 > MAX_ROWS:
-        raise ValueError("資料超過 Excel 工作表的列數上限")
+        raise UserError("資料超過 Excel 工作表的列數上限")
     if col + width - 1 > MAX_COLS:
-        raise ValueError("資料超過 Excel 工作表的欄數上限")
+        raise UserError("資料超過 Excel 工作表的欄數上限")
     target = a1_range(start, col, start + height - 1, col + width - 1)
     sheet.write(target, values)
     log.info("excel open workbook written mode=%s rows=%d cols=%d header=%s",

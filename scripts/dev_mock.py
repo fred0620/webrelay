@@ -32,7 +32,7 @@ if str(ROOT / "app") not in sys.path:
 from flask import Flask, Response, jsonify, request, send_from_directory  # noqa: E402
 
 from webrelay.contracts.fake import demo_dictionary, demo_flow  # noqa: E402
-from webrelay.contracts.model import Cues, Element, Flow, PendingUpdate  # noqa: E402
+from webrelay.contracts.model import Cues, Element, Flow, ITEM, PendingUpdate  # noqa: E402
 
 WEB = ROOT / "app" / "webrelay" / "web"
 FIXTURES = ROOT / "app" / "webrelay" / "contracts" / "fixtures"
@@ -133,13 +133,13 @@ def _png(width: int, height: int) -> bytes:
 SCREENSHOT = _png(480, 300)
 
 
-# ---------- 推導（真正的版本在第 1 部分 model/；這裡只做假資料夠用的版本） ----------
+# ---------- 推導與驗證（真正的版本在第 1 部分 model/；這裡只做 contracts-only 版本） ----------
 
 def _value_text(value) -> tuple[str | None, str | None]:
     if value is None:
         return None, None
     text = {"fixed": value.value, "var": f"{{{value.name}}}", "column": f"{value.source}.{value.column}",
-            "saved": value.name}.get(value.kind)
+            "saved": value.name, "item": "目前項目文字"}.get(value.kind)
     return text, value.kind
 
 
@@ -149,7 +149,7 @@ def chart_of(flow: Flow) -> dict:
     def walk(steps, depth):
         for step in steps:
             badges = []
-            if step.value and step.value.kind == "var":
+            if step.value and step.value.kind in ("var", "column", "item"):
                 badges.append("var")
             if step.action == "loop":
                 badges.append("loop")
@@ -163,18 +163,105 @@ def chart_of(flow: Flow) -> dict:
                 badges.append("manual")
             text, kind = _value_text(step.value)
             if step.action == "loop":
-                text = step.over
+                text = step.item if step.loop == "elements" else step.over
             nodes.append({"id": step.id, "title": step.title, "system": step.system or flow.system,
                           "action": step.action, "mode": step.mode, "element": step.element, "value": text,
                           "value_kind": kind, "badges": badges, "depth": depth})
             if step.steps:
                 walk(step.steps, depth + 1)
-                edges.append({"from": step.steps[-1].id, "to": step.steps[0].id, "kind": "loop"})
+                edge = {"from": step.steps[-1].id, "to": step.steps[0].id, "kind": "loop"}
+                if step.loop == "elements":
+                    edge["label"] = f"對「{step.item or ''}」同一排每個項目重複"
+                edges.append(edge)
     walk(flow.steps, 0)
     for a, b in zip(nodes, nodes[1:]):
         edges.append({"from": a["id"], "to": b["id"], "kind": "next"})
     return {"nodes": [{k: v for k, v in n.items() if v not in (None, [], "")} | {"depth": n["depth"]} for n in nodes],
             "edges": edges}
+
+
+def _validate_mock_flow(flow_id: str, body, elements: dict[str, Element]) -> tuple[Flow | None, list[dict]]:
+    try:
+        flow = Flow.from_dict(body)
+    except Exception:
+        return None, [{"step": None, "message": "流程格式不正確"}]
+    problems: list[dict] = []
+
+    def add(msg: str, step: str | None = None) -> None:
+        problems.append({"step": step, "message": msg})
+
+    if flow.id != flow_id:
+        add("流程代號不一致")
+    if not (flow.name or "").strip():
+        add("流程要有名稱")
+    var_names: set[str] = set()
+    for i, var in enumerate(flow.variables, 1):
+        if not var.name or "{" in var.name or "}" in var.name:
+            add(f"第 {i} 個變數的名稱不能空白，也不能有 {{ 或 }}")
+            continue
+        if var.name in var_names:
+            add(f"變數「{var.name}」重複了")
+        var_names.add(var.name)
+        if var.type == "choice" and not var.options:
+            add(f"變數「{var.name}」是下拉選單，要有選項")
+        if var.pattern:
+            try:
+                re.compile(var.pattern)
+            except re.error:
+                add(f"變數「{var.name}」的格式（正規表示式）寫法不對")
+
+    sources = {s.name: s.kind for s in flow.sources if s.name}
+    seen_ids: set[str] = set()
+
+    def check_steps(steps, loop_ctx=None):
+        for s in steps:
+            if not s.id:
+                add("有步驟沒有代號")
+            elif s.id in seen_ids:
+                add(f"步驟代號 {s.id} 重複了", s.id)
+            seen_ids.add(s.id)
+            if s.element == ITEM and (loop_ctx is None or loop_ctx[0] != "elements"):
+                add(f"步驟 {s.id}：「目前這一個項目」只能用在元素迴圈裡", s.id)
+            elif s.element and s.element != ITEM and s.element not in elements:
+                add(f"步驟 {s.id}：元素「{s.element}」不在元素字典裡", s.id)
+            if s.action in ("input", "click", "read", "download", "copy_table") and not s.element:
+                add(f"步驟 {s.id}：這個動作要指定元素", s.id)
+            if s.action == "input" and s.value:
+                if s.value.kind == "var" and (not s.value.name or s.value.name not in var_names):
+                    add(f"步驟 {s.id}：變數不存在", s.id)
+                elif s.value.kind == "item" and (loop_ctx is None or loop_ctx[0] != "elements"):
+                    add(f"步驟 {s.id}：「項目的文字」只能用在元素迴圈裡", s.id)
+            args = s.args or {}
+            if args.get("timeout") is not None:
+                v = args["timeout"]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+                    add(f"步驟 {s.id}：等待逾時要填大於 0 的數字", s.id)
+            if args.get("retries") is not None:
+                v = args["retries"]
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    add(f"步驟 {s.id}：重試次數要填 0 以上的整數", s.id)
+            if args.get("min_confidence") is not None:
+                v = args["min_confidence"]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or v > 1:
+                    add(f"步驟 {s.id}：最低信心要在 0 到 1 之間", s.id)
+            if s.action == "loop":
+                if loop_ctx is not None:
+                    add(f"步驟 {s.id}：迴圈裡不能再放迴圈", s.id)
+                if not s.steps:
+                    add(f"步驟 {s.id}：迴圈裡沒有步驟", s.id)
+                if s.loop == "elements":
+                    if not s.item or s.item not in elements:
+                        add(f"步驟 {s.id}：元素迴圈要指定代表項目", s.id)
+                    check_steps(s.steps, ("elements", s.item or ""))
+                else:
+                    if not s.over or s.over not in sources:
+                        add(f"步驟 {s.id}：迴圈要指定資料來源", s.id)
+                    check_steps(s.steps, ("rows", s.over or ""))
+            elif s.steps:
+                add(f"步驟 {s.id}：只有迴圈可以包含步驟", s.id)
+
+    check_steps(flow.steps)
+    return flow, problems
 
 
 def form_of(flow: Flow) -> dict:
@@ -250,7 +337,8 @@ def run_script(flow: Flow, rows: int, mode: str) -> list[dict]:
         {"event": "steps", "data": with_status(s2="done", s3="done", s4="done", s5="done")},
         {"event": "message", "data": {"id": "m5", "role": "relay", "kind": "done",
                                       "text": f"完成，{rows} 列都跑完了，產出 2 個檔案。",
-                                      "payload": {"outputs": ["訂單_C001_20261216.xlsx", "export.csv"]},
+                                      "payload": {"outputs": ["訂單_C001_20261216.xlsx", "export.csv"],
+                                                  "rows": [{"row": i + 1, "status": "done"} for i in range(rows)]},
                                       "answered": False, "at": _now()}},
         {"event": "state", "data": dict(state, status="done", current=None)},
         {"event": "end", "data": {}},
@@ -413,7 +501,8 @@ class Mock:
             return body["text"]
         values = body.get("values") or {}
         if message["kind"] == "multi":
-            labels = [o["label"] for o in message.get("options", []) if values.get(o["id"])]
+            opts = message.get("options") or (message.get("payload") or {}).get("items") or []
+            labels = [o["label"] for o in opts if values.get(o["id"])]
             return "、".join(labels) or "都不要"
         labels = {f["name"]: f.get("label", f["name"]) for f in message.get("fields", [])}
         return "，".join(f"{labels.get(k, k)}：{v}" for k, v in values.items())
@@ -484,6 +573,20 @@ def make_app(mock: Mock | None = None) -> Flask:
             return error("找不到這個流程", 404)
         return jsonify({"flow": found.to_dict(), "form": form_of(found), "chart": chart_of(found)})
 
+    @app.put("/api/flows/<flow_id>")
+    def save_flow(flow_id):
+        body = request.get_json(silent=True)
+        with mock.lock:
+            if flow_id not in mock.flows:
+                return error("找不到這個流程", 404)
+            updated, problems = _validate_mock_flow(flow_id, body, mock.elements)
+            if problems or updated is None:
+                return jsonify({"error": (problems[0]["message"] if problems else "流程內容有誤"),
+                                "problems": problems}), 400
+            updated.updated_at = datetime.now().isoformat(timespec="seconds")
+            mock.flows[flow_id] = updated
+            return jsonify({"flow": updated.to_dict(), "form": form_of(updated), "chart": chart_of(updated)})
+
     @app.delete("/api/flows/<flow_id>")
     def delete_flow(flow_id):
         with mock.lock:
@@ -542,7 +645,7 @@ def make_app(mock: Mock | None = None) -> Flask:
                 mode = body.get("mode", "auto")
                 session = mock.start("run", run_script(found, len(rows), mode), rows=rows, mode=mode)
             elif body.get("kind") == "build":
-                session = mock.start("build", build_script(), flow=body.get("flow"))
+                session = mock.start("build", build_script(), flow=body.get("flow"), step=body.get("step"))
             else:
                 return error("請求內容格式不正確")
         return jsonify({"id": "r1" if session.kind == "run" else "x1"})

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>查詢結果｜訂單查詢系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/01-result.js" defer></script>
+</head>
+<body data-system="訂單查詢系統">
+<main>
+  <h1>查詢結果</h1>
+  <div id="top-actions" class="toolbar">
+    <form id="back-form" method="get" action="01-query.html" data-keep>
+      <input type="hidden" id="q-customer" name="customer">
+      <input type="hidden" id="q-date-from" name="date_from">
+      <input type="hidden" id="q-date-to" name="date_to">
+      <input type="hidden" id="q-status" name="status">
+      <button id="back" type="submit">返回</button>
+    </form>
+  </div>
+  <p id="conditions" class="conditions"></p>
+  <p id="summary" class="summary">共 <b id="count">0</b> 筆　合計 <b id="sum">0</b> 元</p>
+  <table id="result" class="grid" aria-label="結果">
+    <thead>
+      <tr>
+        <th>訂單</th>
+        <th>客戶</th>
+        <th>日期</th>
+        <th>狀態</th>
+        <th class="num">金額</th>
+      </tr>
+    </thead>
+    <tbody id="result-body"></tbody>
+  </table>
+  <p id="empty" class="empty" hidden>查無資料，請換一個客戶或放寬條件。</p>
+  <div id="bottom-actions" class="toolbar bottom" hidden></div>
+</main>
+</body>
+</html>

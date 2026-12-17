@@ -46,10 +46,11 @@ class FakeEngine:
     def current(self):
         return self._current
 
-    def start_build(self, emit, flow_id=None):
+    def start_build(self, emit, flow_id=None, step_id=None):
         if self._current and not self._current.stopped:
             raise RuntimeError("已經有一個流程在進行")
         self._current = FakeSession(emit, "build", flow_id)
+        self._current.step_id = step_id
         return self._current
 
     def start_run(self, emit, flow_id, rows, mode="auto"):
@@ -249,3 +250,59 @@ def test_excel_source_rows_are_read_from_workspace(wired):
     wired.store.save_flow(flow)
     bad = wired.client.post("/api/session", json={"kind": "run", "flow": "demo-orders"})
     assert bad.status_code == 400 and "workspace" in bad.get_json()["error"]
+
+
+def test_put_flow_validates_and_returns_chart_and_problems(wired):
+    from webrelay import model
+    server.configure(wired.store, wired.engine, wired.hub, model)
+    flow = wired.store.get_flow("demo-orders").to_dict()
+    flow["name"] = "改名後的訂單流程"
+    res = wired.client.put("/api/flows/demo-orders", json=flow)
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["flow"]["name"] == "改名後的訂單流程"
+    assert len(data["chart"]["nodes"]) == 5
+    assert wired.store.get_flow("demo-orders").name == "改名後的訂單流程"
+
+    # 驗證失敗回 400 並附 problems（含 step id）
+    bad_flow = dict(flow)
+    bad_flow["steps"] = list(flow["steps"]) + [{"id": "s9", "title": "壞", "action": "click", "element": "不存在"}]
+    err = wired.client.put("/api/flows/demo-orders", json=bad_flow)
+    assert err.status_code == 400
+    err_data = err.get_json()
+    assert any(p["step"] == "s9" and "不存在" in p["message"] for p in err_data["problems"])
+
+    # 修改 id 或不存在的 id
+    mismatch = dict(flow, id="other-id")
+    assert wired.client.put("/api/flows/demo-orders", json=mismatch).status_code == 400
+    assert wired.client.put("/api/flows/nope", json=flow).status_code == 404
+
+
+def test_session_build_with_step_and_build_screenshots(wired):
+    res = wired.client.post("/api/session", json={"kind": "build", "flow": "demo-orders", "step": "s3"})
+    assert res.status_code == 200
+    session = wired.engine.current()
+    assert session.flow == "demo-orders" and session.step_id == "s3"
+
+    # 只有 step 沒有 flow 時拒絕
+    assert wired.client.post("/api/session", json={"kind": "build", "step": "s3"}).status_code == 400
+
+    # 建立期間的 SAP 點擊截圖放 runs/<session.id>/point-1.png 可以正常讀取
+    shot = server.paths.RUNS / session.id / "point-1.png"
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert wired.client.get(f"/api/runs/{session.id}/point-1.png").status_code == 200
+
+
+def test_point_dir_does_not_shadow_latest_run_and_put_rejects_active_session(wired):
+    # Major #1: runs/_point 資料夾存在時，最近一次執行（2026...）的截圖依然能讀取
+    (server.paths.RUNS / "_point").mkdir(parents=True, exist_ok=True)
+    latest = server.paths.RUNS / "20261216-170000-demo-orders"
+    latest.mkdir(parents=True, exist_ok=True)
+    (latest / "s5.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert wired.client.get("/api/runs/20261216-170000-demo-orders/s5.png").status_code == 200
+
+    # Minor #6: 有 session 在進行時，PUT /api/flows/<id> 回 409 避免兩邊同時修改
+    assert wired.client.post("/api/session", json={"kind": "build", "flow": "demo-orders"}).status_code == 200
+    flow = wired.store.get_flow("demo-orders").to_dict()
+    assert wired.client.put("/api/flows/demo-orders", json=flow).status_code == 409

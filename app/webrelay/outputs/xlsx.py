@@ -21,7 +21,9 @@ from openpyxl.utils import get_column_letter
 
 from ..contracts.driver import Table
 from ..contracts.model import Output
+from ..filenames import clean_filename
 from . import _values
+from ..contracts.errors import UserError
 
 log = logging.getLogger("webrelay.outputs")
 
@@ -58,15 +60,10 @@ def expand_name(template: str, variables: dict[str, str], now: datetime) -> str:
 
 def safe_filename(name: str) -> str:
     """把展開後的名稱變成可以安全用在 Windows 的單一檔名（不含資料夾），一定以 .xlsx 結尾。"""
-    name = _BAD_FILE_CHARS.sub("_", name or "").strip()
+    name = (name or "").strip()
     if name.lower().endswith(".xlsx"):
         name = name[:-5]
-    name = name.strip().rstrip(". ").strip()
-    if not name.strip("._ "):
-        name = DEFAULT_NAME
-    if name.split(".")[0].strip().lower() in WINDOWS_RESERVED:
-        name = "_" + name
-    name = name[:MAX_STEM].rstrip(". ") or DEFAULT_NAME
+    name = clean_filename(name, DEFAULT_NAME, MAX_STEM)   # 和下載、SAP 存檔共用同一套規則
     return name + ".xlsx"
 
 
@@ -77,10 +74,10 @@ def unique_path(folder: Path, filename: str) -> Path:
     for n in range(1, MAX_COPIES + 1):
         candidate = base / (filename if n == 1 else f"{stem} ({n}){suffix}")
         if candidate.resolve().parent != base:
-            raise ValueError("輸出檔名不能指到輸出資料夾以外的地方")
+            raise UserError("輸出檔名不能指到輸出資料夾以外的地方")
         if not candidate.exists():
             return candidate
-    raise ValueError("同名的輸出檔太多了，請整理輸出資料夾或改用含 {date}、{time} 的檔名")
+    raise UserError("同名的輸出檔太多了，請整理輸出資料夾或改用含 {date}、{time} 的檔名")
 
 
 def safe_sheet_name(name: str | None) -> str:
@@ -161,7 +158,7 @@ def write_new(table: Table, output: Output, folder: Path, variables: dict[str, s
         except FileExistsError:
             continue
     else:
-        raise ValueError("無法建立輸出檔，請再試一次")
+        raise UserError("無法建立輸出檔，請再試一次")
     log.info("excel new file written rows=%d cols=%d", len(table.rows),
              _values.table_width(table.columns, table.rows))
     return path

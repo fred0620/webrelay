@@ -1,0 +1,95 @@
+# 交接文件（v0.3 開發進度）
+
+給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
+
+## 1. 專案在做什麼
+
+WebRelay 是一條貼在 SAP 或網頁旁邊的引導（桌面側邊欄＋覆蓋對話，pywebview，視覺用 Stageshow），用有腳本的對話建立並執行「進入頁面、填條件、執行、下載、複製到 Excel、檢查」的流程，出錯時人機協作修復。架構是 python-euc-app（run.bat、Flask 本機服務只綁 127.0.0.1、資料只寫 workspace/）。
+
+## 2. 先讀這些（依序）
+
+1. `docs/adr/0002-loops-editing-playground.md`：本輪的決定
+2. `docs/spec.md` 第 12 節：**本輪規格**（優先於前面各節）
+3. `docs/contracts.md`、`app/webrelay/contracts/`：各部分之間的介面
+4. `docs/dev-process.md`：分支、完成的定義、不能破壞的架構規則
+5. `docs/adr/0001-desktop-relay-architecture.md`、`docs/design.md`：v0.2 的架構與理由
+6. Gemini 對 PR #11 的審查：`https://github.com/fred0620/webrelay/pull/11`（第一則留言）
+
+## 3. 分支
+
+| 分支 | 狀態 |
+|---|---|
+| `main` | v0.1 骨架 |
+| `feat/desktop-relay` | v0.2，已完成，PR #11 等負責人合併 |
+| `feat/relay-v0.3` | **本輪開發**，從 feat/desktop-relay 開出 |
+
+本輪完成後開 PR：`feat/relay-v0.3` → `feat/desktop-relay`。PR #11 會自動包含本輪的改動。
+
+## 4. 本輪工作清單與進度
+
+狀態：⬜ 未開始、🟨 進行中、✅ 完成（附 commit）
+
+| # | 工作 | 狀態 | 備註／commit |
+|---|---|---|---|
+| 0 | ADR-0002、spec 第 12 節、合約新增欄位與驅動方法、fake 新方法 | ✅ | 規格 commit 在 feat/relay-v0.3 第一個 commit |
+| 1 | Gemini 修正（spec 12.5，16 項＋P3） | ✅ | 16 項＋P3 全數完成（含 #13 整串正規與千分位數字、#14 done 各列結果、#15 loop 列隱藏重跑鈕），`tests/test_gemini_fixes.py` 與 UI 測試通過 |
+| 2 | 驅動新方法：start_watch／stop_watch（網頁攔截點擊）、similar、back、page_signature、table_slot、scroll_table（網頁＋SAP） | ✅ | SAP：`sap.py`＋`tests/test_sap_driver_v03.py`（假 COM）；網頁：`web.py`＋`tests/test_web_driver_browser.py`（真 Chrome 測試 21 通過，含 iframe 攔截、similar、back/page_signature、table_slot/scroll_table） |
+| 3 | 引擎：指元素攔截＋試做、SAP 截圖確認、兩種迴圈（rows／elements）、回起點頁、勾選項目、表格逐列、重跑規則、進階設定 args、「重新指定」入口 | ✅ | `engine/`＋`model/` 全部完成，`tests/test_engine_v03.py`、`test_engine_build.py`、`test_engine_run.py`、`test_model_*.py` 全數通過 |
+| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | ✅ | 10 個靜態情境頁（均支援 `?v=2`）＋`/demo/` 掛載＋`pages.yml`＋`scripts/make_playground_files.py`＋`app/examples/workspace/` 三份示範流程（`demo-orders`、`demo-pdf-list`、`demo-keyin-table`）與完整字典完成 |
+| 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ✅ | Milestone C.1（`36bbb1b`）：前端程式與 `scripts/dev_mock.py` 全數完成，`tests/test_dev_mock.py`＋`tests/ui/test_frontend.py` 26 通過 |
+| 6 | 整合：`PUT /api/flows/<id>`、Hub 修正、UserError | ✅ | `server.py` 已加入 `PUT /api/flows/<id>`（驗證回 400 `problems`）、`POST /api/session` `step` 參數、`GET /api/runs/<id>` 建立截圖開放；`tests/test_api.py` 通過 |
+| 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ✅ | Milestone C.2（`18f8b0a`）：修補 `WebDriver.locate` 支援非互動文字節點定位；`tests/test_e2e_backend.py`（情境 1、2＋`?v=2` 修復、9、10）與 `tests/ui/test_e2e_ui.py`（含編輯器儲存／紅框驗證）全數通過 |
+| 8 | 文件：使用手冊、README、CHANGELOG 0.3.0、版本號、手冊重建；公司版 `company-ci.md`（不進 repo） | ✅ | Milestone C.3（`3fd9d3e`）：升版 `0.3.0`（`app/pyproject.toml`＋`uv.lock`）、更新 `CHANGELOG.md`、`README.md`、`docs/user-guide.md`、重建 `app/*.html`、`scripts/build_release.py` 打包檢查通過；`company-ci.md` 已獨立產出不進公開 repo |
+| 9 | 驗收：另一個沒參與開發的 agent 對照 spec 檢查 | ✅ | 由獨立研究 subagent 對照 `docs/spec.md` 第 12 節、contracts、架構邊界與資安清單審查；修正 2 項 Critical（重跑／迴圈修復例外保護與狀態恢復）、2 項 Major（`runs/_point` 遮蔽最新執行截圖、`@item` 顯示文字）與 5 項 Minor 並補齊迴歸測試，複審 **PASS** |
+
+## 5. 怎麼跑
+
+```bash
+uv sync --project app --group ui
+uv run --project app --group ui pytest tests -q          # 全部測試（需要 Chrome 或 Edge）
+uv run --project app --group ui python scripts/ui_check.py
+python scripts/dev_mock.py                               # 只改前端時用假資料
+bash run.sh                                              # 用使用者的方式啟動
+uv run --project app python scripts/build_release.py     # 打包
+```
+
+## 6. 規則（摘要）
+
+- 合約只能新增，不改既有欄位的意思。
+- 引擎只用 contracts，不 import playwright、win32com、webview；驅動不知道流程；前端只用 HTTP API 與 SSE。
+- 給人看的字用正體中文白話；日誌只記代號與數量；錯誤訊息不含輸入值。
+- 前端不載外部資源、不用 inline script。
+- 雙 repo（python-euc-app）：公司資訊不進 GitHub；公司版 CI 與 GitLab Pages 只寫在公司 repo 的 `.gitlab-ci.yml` 與 `docs/company-ci.md`。
+- 跟負責人溝通一律用正體中文。
+
+## 7. 負責人要在 Windows／SAP 上確認的事
+
+見 `docs/windows-test-checklist.md`、`docs/sap-test-checklist.md`。
+
+## 8. 最新狀況
+
+- 2026-12-17：規格完成，開發 agent 開始做第 1–8 項。
+- 2026-12-17：第 1 項後端修正完成並 commit；下一步第 2 項（驅動新方法）。
+- 2026-12-17 19:55（Claude 用量到上限，停止開發，交給下一位）：
+  - **已 commit**：第 0 項、第 1 項後端部分（d80098b）、第 2 項的驅動程式碼（本次 commit，標「進行中」）。
+  - **快速測試**：`tests/test_sap_driver.py tests/test_sap_driver_v03.py tests/test_web_driver_logic.py tests/test_gemini_fixes.py` 共 133 通過。**完整測試還沒跑**；網頁驅動的新方法沒有真瀏覽器測試，可能有錯。
+  - **建議接手順序**：
+    1. 跑 `uv run --project app --group ui pytest tests -q`，修好失敗的。
+    2. 做第 4 項測試場（ADR-0002 第 5 節 10 個情境），因為網頁驅動與端對端測試都靠它。
+    3. 補第 2 項網頁驅動的真瀏覽器測試。
+    4. 第 3 項引擎（spec 12.1–12.3，最大的一塊）。
+    5. 第 6 項整合（`PUT /api/flows/<id>`）。
+    6. 第 5 項前端（可編輯流程圖等）。
+    7. 第 7 項端對端。
+    8. 第 8 項文件。
+    9. 第 9 項另請一個 AI 驗收。
+  - Gemini 項目中還沒做的：P0-4（重跑規則，跟第 3 項）、P1-6（錄製漏事件，驅動已改成 start_watch 佇列，引擎還沒改用）、P1-7（攔截點擊，跟第 3 項）、#13 前端整串比對、#14 done 每列結果、#15 loop 列重跑按鈕（跟第 5 項）。
+  - 公司版 `company-ci.md` 還沒寫（不要放進 repo，寫好交給負責人）。
+- 2026-12-17（Milestone A，`f9e089c`）：完成靜態測試場 10 個情境（含 `?v=2`、預產檔案、`pages.yml`、`/demo/` 掛載與 iframe CSP）、修補 `WebDriver.table_slot`/`scroll_table` `_locate_any()` 並補齊 21 項真 Chrome 瀏覽器測試；全套測試 `513 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
+- 2026-12-17（Milestone B，`7d33f2d`）：完成第 3、6 項與第 1 項引擎修正（Model `validate_problems`/元素迴圈/@item/TableFill/args 驗證、Engine 兩種起點迴圈/攔截試做/SAP 截圖確認/回起點/表格逐列/重跑規則 P0-4/進階設定/單步重新指定、Server `PUT /api/flows/<id>` 與 `step` 入口）；全套測試 `529 passed, 1 skipped`、`ui_check.py --force` `15 passed`。
+- 2026-12-17（Milestone C.1，`36bbb1b`）：完成第 1、5 項（前端可編輯流程圖 `editor.js`、變數面板與改名同步、進階設定 args、單步「重新指定」入口、元素迴圈項目勾選、SAP 截圖確認紅框與大圖放大、`done` 每列執行結果 #14、`loop` 列隱藏重跑鈕 #15、整串正規與千分位數字驗證 #13，及 `scripts/dev_mock.py` 對應更新）；`pytest tests/test_dev_mock.py tests/ui/test_frontend.py -q` **26 passed**。
+- 2026-12-17（Milestone C.2，`18f8b0a`）：完成第 4 項收尾與第 7 項（修補 `WebDriver.locate` 依 `id`/`css` 定位純文字節點，更新 `app/examples/workspace/` 示範流程與字典並補齊 `demo-pdf-list`、`demo-keyin-table`，完成 `tests/test_e2e_backend.py` 情境 1／2／`?v=2` 修復／9／10 與 `tests/ui/test_e2e_ui.py` 真伺服器流程圖編輯器測試）；全套測試 **542 passed, 1 skipped**、`scripts/ui_check.py --force` **21 passed**。
+- 2026-12-17（Milestone C.3，`3fd9d3e`）：完成第 8 項（`app/pyproject.toml`＋`uv.lock` 升版 `0.3.0`、`CHANGELOG.md`、`README.md`、`docs/user-guide.md`、`scripts/build_manual.py` 重建 `app/*.html`、`scripts/build_release.py` ZIP 驗證 133 檔無誤，並於對話產出區獨立交付公司版 `company-ci.md`）；`uv lock --check` 與 `tests/test_paths.py` 通過。
+- 2026-12-17（Milestone C.4／v0.3.0 結案）：完成第 9 項獨立驗收與修補（`engine/run.py` `_safe_reset`/`_replay_range` 全面防護 replay/rescan 例外、`elements` 迴圈初始掃描與項目間修復狀態機與選項補齊、`_ask_repair_question` 與 `actions.find` `@item` 轉譯為「目前這一個項目」、`server.py` `run_screenshot` 排除 `_point` 遮蔽並替 `PUT /api/flows/<id>` 加上執行中 409 防護、`session.py` `RERUN_TO` 顯示人類可讀步驟、`editor.js` `flowSystem` 落回、`paste.py`/`util.py` 全形逗號與有限數字檢查，並補齊迴歸測試）。複審 **PASS**（0 Critical、0 Major）；全套測試 **546 passed, 1 skipped**（Windows 換版 PowerShell 測試於 Linux 環境略過）、`scripts/ui_check.py --force` **21 passed**、`uv lock --check` 與 `scripts/build_release.py` 驗證通過，準備開 PR `feat/relay-v0.3` → `feat/desktop-relay`。
+
+

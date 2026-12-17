@@ -50,12 +50,15 @@ export function FlowChart({ chart, statusById, loading, error }) {
     children ? h("div", { className: "chart-loop", "data-has-edge": loopEdges.length ? "" : undefined },
       h("div", { className: "chart-loop__rail", "aria-hidden": true },
         h("span", { className: "chart-loop__arrow" }, h(Icon, { name: "chevron-down", size: 10, stroke: 1.8 }))),
-      h("span", { className: "chart-loop__label" }, h(Icon, { name: "loop", size: 11 }), loopRule(node)),
+      h("span", { className: "chart-loop__label" }, h(Icon, { name: "loop", size: 11 }), loopRule(node, children, loopEdges)),
       h("ol", { className: "chart chart--inner" }, children.map((child) => h("li", { key: child.id, className: "chart__item" },
         h(ChartNode, { node: child, n: numbered(child), status: statusById[child.id] }))))) : null)));
 }
 
-function loopRule(node) {
+function loopRule(node, children, loopEdges) {
+  const firstId = children && children[0] && children[0].id;
+  const edge = (loopEdges || []).find((e) => e.to === node.id || (firstId && e.to === firstId));
+  if (edge && edge.label) return edge.label;
   if (node.value) return `對「${node.value}」的每一列重複`;
   return "對清單的每一列重複";
 }
@@ -63,6 +66,7 @@ function loopRule(node) {
 function ChartNode({ node, n, status }) {
   const manual = node.mode === "manual" || (node.badges || []).includes("manual");
   const badges = (node.badges || []).filter((b) => b !== "manual");
+  const elementLabel = node.element === "@item" ? "目前這一個項目" : node.element;
   return h("div", { className: "node", "data-status": status || undefined, "data-mode": node.mode },
     h("span", { className: "node__icon" }, h(SystemIcon, { system: node.system, size: 14 })),
     h("div", { className: "node__body" },
@@ -71,7 +75,7 @@ function ChartNode({ node, n, status }) {
         h("span", { className: "node__mode", "data-manual": manual ? "" : undefined }, manual ? "手動" : MODES[node.mode] || "自動")),
       h("div", { className: "node__meta" },
         h("span", null, ACTIONS[node.action] || "動作"),
-        node.element ? h("span", null, `「${node.element}」`) : null,
+        elementLabel ? h("span", null, `「${elementLabel}」`) : null,
         valueText(node) ? h("span", { className: "node__value" }, valueText(node)) : null),
       badges.length ? h(StepBadges, { badges }) : null),
     status ? h("span", { className: "node__status", title: STEP_STATUS[status] },
@@ -80,6 +84,8 @@ function ChartNode({ node, n, status }) {
 
 function valueText(node) {
   if (node.action === "loop") return "";
+  if (node.value_kind === "item") return VALUE_KINDS.item;
   const kind = node.value_kind && VALUE_KINDS[node.value_kind];
-  return kind ? `${kind}：${node.value}` : node.value;
+  if (kind && node.value && String(node.value).startsWith(kind)) return node.value;
+  return kind && node.value != null ? `${kind}：${node.value}` : node.value;
 }

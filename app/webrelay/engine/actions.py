@@ -7,12 +7,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..contracts.driver import DriverError, Match, Table, Unsupported
-from ..contracts.model import Element, Output, Step, Value
+from ..contracts.driver import Ambiguous, DriverError, Match, NotFound, Table, Unsupported
+from ..contracts.model import Cues, Element, ITEM, Output, Step, Value
 from ..logs import log
 from . import checks
 from . import text as T
-from .util import expand
+from .util import Stopped, expand
+
+
+def _filter_cues(cues: Cues, allowed: list[str] | None) -> Cues:
+    if not allowed:
+        return cues
+    keep = {k: getattr(cues, k) for k in ("id", "label", "type", "role", "text", "css", "near") if k in allowed}
+    return Cues(**keep)
 
 
 class ActionsMixin:
@@ -23,10 +30,22 @@ class ActionsMixin:
             raise DriverError("字典裡沒有這個元素")
         return dictionary[name]
 
-    def locate(self, name: str, timeout: float = 10) -> Match:
+    def locate(self, name: str, timeout: float = 10, allowed_cues: list[str] | None = None,
+               min_confidence: float | None = None) -> Match:
         element = self.element_of(name)
-        cues = self.overrides.get(name) or element.cues
-        return self.driver.locate(cues, element.context, timeout=timeout)
+        cues = _filter_cues(self.overrides.get(name) or element.cues, allowed_cues)
+        match = self.driver.locate(cues, element.context, timeout=timeout)
+        if min_confidence is not None and match.confidence < float(min_confidence):
+            raise NotFound(f"找到的「{name}」信心度不足")
+        return match
+
+    def locate_item_anchor(self, name: str, timeout: float = 10):
+        try:
+            return self.locate(name, timeout=timeout).element
+        except Ambiguous as exc:
+            if exc.candidates:
+                return exc.candidates[0]
+            raise
 
     def value_of(self, value: Value | None, values: dict) -> str:
         if value is None:
@@ -39,18 +58,86 @@ class ActionsMixin:
             return str(values.get(value.column, ""))
         if value.kind == "saved":
             return str(self.saved.get(value.name, values.get(value.name, "")))
+        if value.kind == "item":
+            cur = getattr(self, "current_item", None)
+            return str(cur.label or "") if cur is not None else ""
         return ""
 
     def all_values(self, values: dict) -> dict:
         return {**values, **self.saved}
 
-    def find(self, step: Step, mode: str, values: dict) -> Match:
+    def _find_table_slot(self, step: Step, values: dict) -> Match | None:
+        table = step.table
+        assert table is not None
+        args = step.args or {}
+        element = self.element_of(step.element)
+        cues = _filter_cues(self.overrides.get(step.element) or element.cues, args.get("cues"))
+        k = getattr(self, "_table_row_index", 0)
+        btn_done = getattr(self, "table_btn_done", None)
+        if table.every > 0 and k > 0 and k % table.every == 0 and table.button:
+            key = (k, table.button)
+            if btn_done is None or key not in btn_done:
+                self.driver.click(self.locate(table.button).element.ref)
+                if btn_done is not None:
+                    btn_done.add(key)
+        while True:
+            offset = getattr(self, "table_offset", 0)
+            row_idx = table.start_row + k - offset
+            slot = self.driver.table_slot(cues, row_idx)
+            if slot is not None:
+                return Match(element=slot, used="id", confidence=1.0)
+            if table.overflow == "scroll":
+                step_rows = max(1, row_idx - table.start_row)
+                self.driver.scroll_table(cues, step_rows)
+                self.table_offset = offset + step_rows
+                slot = self.driver.table_slot(cues, table.start_row + k - self.table_offset)
+                if slot is not None:
+                    return Match(element=slot, used="id", confidence=1.0)
+                raise NotFound("表格捲動後還是找不到下一列")
+            if table.overflow == "button" and table.button:
+                self.driver.click(self.locate(table.button).element.ref)
+                slot = self.driver.table_slot(cues, row_idx)
+                if slot is not None:
+                    return Match(element=slot, used="id", confidence=1.0)
+                alt = self.driver.table_slot(cues, table.start_row)
+                if alt is not None:
+                    self.table_offset = k
+                    return Match(element=alt, used="id", confidence=1.0)
+                raise NotFound("按了新增列按鈕後還是找不到下一列")
+            if table.overflow == "none":
+                reply = self.choose(T.TABLE_OVERFLOW_ASK, T.TABLE_OVERFLOW_OPTIONS, step=step.id)
+                if reply == T.STOP:
+                    raise Stopped()
+                if reply == T.SKIP:
+                    return None
+                continue
+            raise NotFound("表格已經沒有可以填的列")
+
+    def find(self, step: Step, mode: str, values: dict) -> Match | None:
         """找這一步的元素並畫標記；線索變了時依跑法處理（auto 記下、step 當場問）。"""
-        timeout = float(step.args.get("timeout", 10)) if step.action == "wait" else 10
-        match = self.locate(step.element, timeout=timeout)
+        if step.element == ITEM:
+            el = getattr(self, "current_item", None)
+            if el is None:
+                raise NotFound("目前沒有對應的迴圈項目")
+            item_name = el.label or "目前這一個項目"
+            text = f"{item_name} ← {self.value_of(step.value, values)}" if step.action == "input" else item_name
+            self._highlight(el, True)
+            self.mark_element(el, text=text)
+            return Match(element=el, used="id", confidence=1.0)
         label = step.element
         if step.action == "input":
             label = f"{step.element} ← {self.value_of(step.value, values)}"
+        if step.action == "input" and step.table is not None:
+            match = self._find_table_slot(step, values)
+            if match is None:
+                return None
+            self._highlight(match.element, True)
+            self.mark_element(match.element, text=label)
+            return match
+        args = step.args or {}
+        timeout = float(args.get("timeout", 10))
+        match = self.locate(step.element, timeout=timeout, allowed_cues=args.get("cues"),
+                            min_confidence=args.get("min_confidence"))
         self._highlight(match.element, True)
         self.mark_element(match.element, text=label)
         if match.confidence < 1 and match.drift is not None and mode != "build":
@@ -70,7 +157,7 @@ class ActionsMixin:
             self.say(T.PROPOSED.format(name=name), step=step.id)
             return match
         el = self.pick_element("any", step=step.id)
-        if el is None:
+        if el is None or isinstance(el, str):
             return match
         self.overrides[name] = el.cues
         self.engine.store.propose(name, el.cues, self.flow.id, step.id)
@@ -84,6 +171,8 @@ class ActionsMixin:
         ref = match.element.ref if match else None
         allv = self.all_values(values)
         action = step.action
+        args = step.args or {}
+        outcome = "done"
         if action == "open":
             self.open_start()
         elif action == "input":
@@ -91,29 +180,32 @@ class ActionsMixin:
         elif action == "click":
             driver.click(ref)
         elif action == "key":
-            driver.key(str(step.args.get("key", "Enter")))
+            driver.key(str(args.get("key", "Enter")))
         elif action == "read":
             self.saved[step.into or step.element] = driver.read(ref)
         elif action == "wait":
             if not match:
-                driver.wait_ready(timeout=float(step.args.get("timeout", 30)))
+                driver.wait_ready(timeout=float(args.get("timeout", 30)))
         elif action == "download":
-            name = expand(step.args.get("filename") or f"{self.flow.name}_{{date}}", allv)
-            path = driver.download(ref, self.engine.output_dir, name)
+            name = expand(args.get("filename") or f"{self.flow.name}_{{date}}", allv)
+            dl_timeout = float(args.get("timeout", 120))
+            path = driver.download(ref, self.engine.output_dir, name, timeout=dl_timeout)
             self._check_file(path)
         elif action == "copy_table":
-            return self._copy_table(step, ref, allv, mode)
+            outcome = self._copy_table(step, ref, allv, mode)
         elif action == "special":
-            args = {k: v for k, v in step.args.items() if k != "name"}
-            if "filename" in args:
-                args["filename"] = expand(args["filename"], allv)
-                args["folder"] = self.engine.output_dir
-            result = driver.special(step.args.get("name", ""), ref=ref, **args)
-            if isinstance(result, (str, Path)) and "filename" in args:
+            s_args = {k: v for k, v in args.items() if k != "name"}
+            if "filename" in s_args:
+                s_args["filename"] = expand(s_args["filename"], allv)
+                s_args["folder"] = self.engine.output_dir
+            result = driver.special(args.get("name", ""), ref=ref, **s_args)
+            if isinstance(result, (str, Path)) and "filename" in s_args:
                 self._check_file(Path(result))
         elif action in ("check", "manual", "loop"):
             pass
-        return "done"
+        if outcome == "done" and args.get("wait_ready") and action not in ("wait", "check", "manual", "loop"):
+            driver.wait_ready(timeout=float(args.get("timeout", 30)))
+        return outcome
 
     def open_start(self) -> None:
         """開到起點。SAP 開新連線時會等使用者登入：先提醒，並給比較長的逾時。"""

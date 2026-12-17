@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>存檔與過帳｜單據作業（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/06-save.js" defer></script>
+</head>
+<body data-system="單據作業">
+<main>
+  <h1>單據存檔與過帳</h1>
+  <form id="save-form" class="form">
+    <div class="row">
+      <label for="doc-no">單號</label>
+      <input id="doc-no" name="doc_no" type="text" placeholder="例如 DOC-001" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="remark">備註</label>
+      <input id="remark" name="remark" type="text" placeholder="選填" autocomplete="off">
+    </div>
+    <div id="save-actions" class="actions">
+      <button id="save-btn" type="button" class="primary">儲存</button>
+      <button id="post-btn" type="button" class="danger">過帳</button>
+    </div>
+  </form>
+  <p id="save-status" class="notice" hidden></p>
+</main>
+</body>
+</html>

@@ -80,7 +80,10 @@ def build_engine(store, base_url: str = "", shell=None):
     def drivers(system):
         return PlacedDriver(make_driver(system, output_dir=paths.OUTPUT), base_url, shell)
 
-    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user())
+    def read_rows(source):
+        return model.read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
+
+    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows)
 
 
 def wire(shell=None, base_url: str = ""):

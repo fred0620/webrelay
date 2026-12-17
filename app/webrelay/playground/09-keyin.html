@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>明細逐列輸入｜進銷存系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/09-keyin.js" defer></script>
+</head>
+<body data-system="進銷存系統">
+<main>
+  <h1>批次明細輸入</h1>
+  <form id="keyin-form" class="form">
+    <div class="row">
+      <label for="batch-date">過帳日期</label>
+      <input id="batch-date" name="batch_date" type="text" value="2026-12-17" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="batch-note">說明</label>
+      <input id="batch-note" name="batch_note" type="text" placeholder="批次說明" autocomplete="off">
+    </div>
+  </form>
+  <h2>明細列</h2>
+  <div id="keyin-top" class="toolbar"></div>
+  <div id="entry-scroll" class="scroll3">
+    <table id="entry-table" class="grid" aria-label="明細輸入">
+      <thead>
+        <tr>
+          <th>料號</th>
+          <th>數量</th>
+          <th>備註</th>
+        </tr>
+      </thead>
+      <tbody id="entry-body"></tbody>
+    </table>
+  </div>
+  <div id="keyin-bottom" class="toolbar bottom"></div>
+  <p id="keyin-summary" class="notice" hidden></p>
+  <table id="keyin-submitted" class="grid" aria-label="已送出明細" hidden>
+    <thead>
+      <tr>
+        <th>料號</th>
+        <th class="num">數量</th>
+        <th>備註</th>
+      </tr>
+    </thead>
+    <tbody id="keyin-submitted-body"></tbody>
+  </table>
+</main>
+</body>
+</html>

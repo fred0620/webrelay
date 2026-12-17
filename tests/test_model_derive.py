@@ -33,11 +33,18 @@ def test_form_spec_fields_and_paste_columns_in_order():
     assert spec.paste == {"source": "清單", "columns": ["客戶", "日期"]}
 
 
-def test_form_spec_without_paste_source():
+def test_form_spec_without_paste_source_still_offers_paste():
+    """Gemini #5：有變數、沒有 Excel 來源時也能貼多列（每列跑一次），欄名＝變數名稱，不是必貼。"""
     spec = form_spec(fake.demo_flow())
-    assert spec.paste is None
+    assert spec.paste == {"source": None, "columns": ["客戶"], "optional": True}
     assert spec.fields[0]["label"] == "客戶編號" and spec.fields[0]["pattern"] == "^C\\d{3}$"
-    assert "paste" not in spec.to_dict()
+
+
+def test_form_spec_no_variables_no_paste():
+    flow = fake.demo_flow()
+    flow.variables = []
+    flow.steps = flow.steps[:1]
+    assert form_spec(flow).paste is None
 
 
 def test_chart_nodes_values_badges_depth():
@@ -71,3 +78,24 @@ def test_step_states_match_chart():
     chart = chart_spec(flow)
     assert [(s.id, s.depth, s.badges) for s in states] == [(n.id, n.depth, n.badges) for n in chart.nodes]
     assert all(s.status == "pending" for s in states)
+
+
+def test_element_loop_and_item_value_in_chart():
+    flow = Flow.from_dict({
+        "id": "f-el", "name": "元素迴圈", "system": "web",
+        "steps": [
+            {"id": "s1", "action": "open", "title": "開清單"},
+            {"id": "s2", "action": "loop", "loop": "elements", "item": "結果表", "title": "逐項",
+             "steps": [
+                 {"id": "s3", "action": "input", "element": "客戶", "value": {"kind": "item"}},
+                 {"id": "s4", "action": "click", "element": "@item"},
+             ]},
+        ],
+    })
+    chart = chart_spec(flow, fake.demo_dictionary())
+    nodes = {n.id: n for n in chart.nodes}
+    assert nodes["s3"].value == "目前項目文字" and nodes["s3"].value_kind == "item"
+    assert nodes["s3"].badges == ["var"]
+    assert nodes["s4"].element == "@item"
+    loop_edge = next(e for e in chart.edges if e["kind"] == "loop")
+    assert "結果表" in loop_edge["label"] and "項目" in loop_edge["label"]

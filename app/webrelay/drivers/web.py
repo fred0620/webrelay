@@ -44,6 +44,7 @@ from ..contracts.driver import (
     UserAction,
 )
 from ..contracts.model import Context, Cues, Start
+from ..filenames import with_suffix_from
 from . import _web_logic as logic
 
 log = logging.getLogger("webrelay").getChild("web")
@@ -60,7 +61,7 @@ REPORT_BINDING = "__webrelayReport"
 _REF = re.compile(r"w\d{1,9}")
 _TOKEN = re.compile(r"[a-z0-9]{1,16}")
 POLL_MS = 200
-MAX_EVENTS = 20
+MAX_EVENTS = 200
 
 
 def _closed(exc: Exception) -> bool:
@@ -122,6 +123,7 @@ class WebDriver:
         self._ref_frames: dict[str, str] = {}   # ref → 所在 iframe 的選擇器
         self._events: list[tuple[Any, dict]] = []
         self._watching = False
+        self._intercept = False
 
     # ---------- 內部：瀏覽器與頁面 ----------
 
@@ -149,6 +151,7 @@ class WebDriver:
         context, self._context, self._page = self._context, None, None
         self._ref_frames.clear()
         self._events.clear()
+        self._watching = self._intercept = False
         if context is not None:
             try:
                 context.close()
@@ -251,10 +254,12 @@ class WebDriver:
             box=box, enabled=bool(item.get("enabled", True)), editable=bool(item.get("editable")),
             value=None if value is None else str(value))
 
-    def _scan(self, frame_sel: str | None, css: str | None = None, near: str | None = None):
+    def _scan(self, frame_sel: str | None, css: str | None = None, near: str | None = None,
+              elem_id: str | None = None):
         """掃描一次。回傳 (元素, 比對用候選, 相對位置標籤的位置)。"""
         frame, offset = self._frame(frame_sel)
-        result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css, "near": near})
+        result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css,
+                                          "near": near, "id": elem_id})
         self._next_ref = max(self._next_ref, int(result["next"]))
         metrics = logic.Metrics.from_js(result["metrics"]) if not frame_sel else self._metrics()
         url = logic.strip_url(frame.url)
@@ -358,7 +363,8 @@ class WebDriver:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             try:
-                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near)
+                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near,
+                                                         elem_id=logic.strip_id(cues.id) or None)
                 found = logic.match_cues(cues, candidates, anchors)
             except NotFound:
                 found = None     # iframe 還沒出現
@@ -465,31 +471,130 @@ class WebDriver:
         download = info.value
         if download.failure():
             raise DriverError("下載沒有完成")
+        name = with_suffix_from(name, download.suggested_filename)   # 沒有副檔名時沿用網站給的（Gemini #11）
         target = logic.unique_path(folder, name)
         download.save_as(target)
         log.info("下載完成 bytes=%d", target.stat().st_size)
         return target
 
+    def _set_intercept(self, on: bool) -> None:
+        """在目前分頁的每個框架設定錄製腳本要不要攔下點擊。"""
+        if self._context is None:
+            return
+        for page in [p for p in self._context.pages if not p.is_closed()]:
+            for frame in page.frames:
+                try:
+                    frame.evaluate(SCAN_JS, {"mode": "intercept", "on": bool(on)})
+                except PlaywrightError:
+                    pass   # 框架正在換頁
+
+    @_guarded("無法開始錄製")
+    def start_watch(self, intercept: bool = False) -> None:
+        """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。"""
+        self._events.clear()
+        self._intercept = bool(intercept)
+        self._watching = True
+        self._set_intercept(self._intercept)
+        log.info("開始錄製 intercept=%s", self._intercept)
+
+    def stop_watch(self) -> None:
+        """結束錄製，清空佇列。重複呼叫不會出錯。"""
+        was = self._watching
+        self._watching = False
+        self._events.clear()
+        if self._intercept:
+            self._intercept = False
+            try:
+                self._check_thread()
+                self._set_intercept(False)
+            except Exception:  # noqa: BLE001 瀏覽器已關也沒關係
+                pass
+        if was:
+            log.info("結束錄製")
+
     @_guarded("錄製操作時發生錯誤")
     def watch_user(self, timeout: float = 300) -> UserAction | None:
-        """等使用者在瀏覽器上點一下、改一個欄位或按特殊鍵。逾時回 None。"""
-        self._events.clear()
-        self._watching = True
+        """等使用者在瀏覽器上點一下、改一個欄位或按特殊鍵。逾時回 None（不寫日誌）。
+        在 start_watch 之後：從持續累積的佇列取下一個；沒有 start_watch 時自己開始、取一個、結束。"""
+        own = not self._watching
+        if own:
+            self.start_watch(False)
         deadline = time.monotonic() + max(0.0, timeout)
         try:
             while not self._events:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    log.info("錄製逾時")
                     return None
+                if self._intercept:
+                    self._set_intercept(True)   # 換頁後新頁面也要攔
                 self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
+            frame, payload = self._events.pop(0)
         finally:
-            self._watching = False
-        frame, payload = self._events.pop(0)
-        self._events.clear()
+            if own:
+                self.stop_watch()
         action = self._to_action(frame, payload)
-        log.info("錄到操作 kind=%s", action.kind)
+        log.info("錄到操作 kind=%s intercepted=%s", action.kind, action.intercepted)
         return action
+
+    # ---------- 元素迴圈、回上一頁、表格逐列 ----------
+
+    def _items_to_elements(self, ref: str, data: dict) -> list[ScannedElement]:
+        frame_sel = self._ref_frames.get(ref)
+        offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
+        metrics = self._metrics() if frame_sel else logic.Metrics.from_js(data["metrics"])
+        url = logic.strip_url(self._frame(frame_sel)[0].url)
+        self._next_ref = max(self._next_ref, int(data.get("next") or self._next_ref))
+        return [self._to_element(item, metrics, offset, frame_sel, url) for item in data["items"]]
+
+    @_guarded("找同一排的東西時發生錯誤")
+    def similar(self, ref: str) -> list[ScannedElement]:
+        """同一個表格同一欄、同一個清單同層、相同路徑樣式的元素（含 ref 自己），依畫面順序。
+        label 是辨認用的文字：項目自己的文字；同一排有重複的文字時，改用所在列第一個每列都不同的欄。"""
+        data = self._element_call(ref, "similar", next=self._next_ref)
+        elements = self._items_to_elements(ref, data)
+        keys = [str(item.get("key") or "") for item in data["items"]]
+        rows = [item.get("row") or [] for item in data["items"]]
+        labels = logic.item_labels(keys, rows)
+        for el, label in zip(elements, labels):
+            el.label = label
+        log.info("找到同一排 count=%d", len(elements))
+        return elements
+
+    @_guarded("無法回上一頁")
+    def back(self) -> None:
+        response = self.page.go_back(wait_until="load", timeout=30000)
+        if response is None and self.page.url in ("about:blank", ""):
+            raise DriverError("沒有上一頁可以回去")
+        self.wait_ready(10)
+
+    @_guarded("無法讀取頁面資訊")
+    def page_signature(self) -> dict:
+        return {"url": logic.strip_url(self.page.url), "title": self.page.title()}
+
+    def _locate_any(self, cues: Cues, timeout: float = 10) -> ScannedElement:
+        """找一個符合的元素（表格多列常共用相同 label，改版後分不出第幾列時取第一列即可）。"""
+        try:
+            return self.locate(cues, timeout=timeout).element
+        except Ambiguous as exc:
+            if exc.candidates:
+                return exc.candidates[0]
+            raise
+
+    @_guarded("找表格的格子時發生錯誤")
+    def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
+        base = self._locate_any(cues, timeout=10)
+        data = self._element_call(base.ref, "slot", row=int(row), next=self._next_ref)
+        if data.get("error"):
+            raise DriverError("這個元素不在表格裡，不能逐列填")
+        if not data.get("item"):
+            return None
+        return self._items_to_elements(base.ref, {**data, "items": [data["item"]]})[0]
+
+    @_guarded("無法捲動表格")
+    def scroll_table(self, cues: Cues, rows: int) -> None:
+        base = self._locate_any(cues, timeout=10)
+        self._element_call(base.ref, "scroll", rows=int(rows))
+        self.page.wait_for_timeout(100)
 
     def _to_action(self, frame: Any, payload: dict) -> UserAction:
         kind = payload.get("kind") if payload.get("kind") in ("click", "input", "key") else "click"
@@ -515,7 +620,8 @@ class WebDriver:
             if frame_sel:
                 element.box = None
         value = payload.get("value")
-        return UserAction(kind=kind, element=element, value=None if value is None else str(value)[:10000])
+        return UserAction(kind=kind, element=element, value=None if value is None else str(value)[:10000],
+                          intercepted=bool(payload.get("intercepted")))
 
     @_guarded("無法取得元素位置")
     def screen_box(self, ref: str) -> Box | None:

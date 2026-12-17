@@ -61,12 +61,16 @@ export function TextField({ id, label, ariaLabel, value, onChange, placeholder, 
 }
 
 export function SelectField({ id, label, value, onChange, options, error, hint, required }) {
+  const items = (options || []).map((opt) => (typeof opt === "object" && opt !== null
+    ? { value: opt.value ?? "", label: opt.label ?? String(opt.value ?? "") }
+    : { value: String(opt), label: String(opt) }));
+  const hasEmpty = items.some((opt) => opt.value === "");
+  const list = !value && !hasEmpty ? [{ value: "", label: "請選擇" }, ...items] : items;
   return h(FieldShell, { id, label, required, error, hint },
     h("select", {
       id, className: "field-input field-select", value: value ?? "", required: required || undefined,
       "aria-invalid": error ? true : undefined, onChange: (event) => onChange(event.target.value),
-    }, (value ? [] : [h("option", { key: "", value: "" }, "請選擇")]).concat(
-      options.map((opt) => h("option", { key: opt, value: opt }, opt)))),
+    }, list.map((opt, idx) => h("option", { key: `${opt.value}-${idx}`, value: opt.value }, opt.label))),
     h("span", { className: "field-chevron", "aria-hidden": true }, h(Icon, { name: "chevron-down", size: 12 })));
 }
 

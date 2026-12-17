@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from pathlib import Path
 from datetime import datetime
 
 from ..contracts.model import Variable
 from ..logs import log
+from ..contracts.errors import UserError
 
 MAX_ROWS = 5000
 MAX_CHARS = 5_000_000
@@ -89,8 +91,7 @@ def parse_paste(text: str, columns: list[str] | None = None,
 
 def _is_number(value: str) -> bool:
     try:
-        float(value.replace(",", ""))
-        return True
+        return math.isfinite(float(value.replace(",", "").replace("，", "")))
     except ValueError:
         return False
 
@@ -119,11 +120,14 @@ def validate_rows(rows: list[dict], variables: list[Variable]) -> list[dict]:
                 continue
             if var.type == "number" and not _is_number(value):
                 errors.append(_error(n, var.name, f"「{label}」要是數字"))
-            elif var.type == "date" and not _is_date(value):
+                continue
+            if var.type == "date" and not _is_date(value):
                 errors.append(_error(n, var.name, f"「{label}」要是日期，例如 2026-12-16"))
-            elif var.type == "choice" and var.options and value not in var.options:
+                continue
+            if var.type == "choice" and var.options and value not in var.options:
                 errors.append(_error(n, var.name, f"「{label}」要從選項裡選"))
-            elif var.pattern:
+                continue
+            if var.pattern:   # number／date 也檢查格式（Gemini #13）
                 try:
                     ok = re.fullmatch(var.pattern, value) is not None
                 except re.error:
@@ -145,16 +149,16 @@ def read_excel_rows(workspace: Path, relative: str, sheet: str | None = None, he
     base = Path(workspace).resolve()
     target = (base / str(relative or "").strip().replace("\\", "/")).resolve()
     if base not in target.parents or target.suffix.lower() not in (".xlsx", ".xlsm"):
-        raise ValueError("Excel 檔要放在 workspace 資料夾裡，而且是 .xlsx")
+        raise UserError("Excel 檔要放在 workspace 資料夾裡，而且是 .xlsx")
     if not target.is_file():
-        raise ValueError("找不到流程設定的 Excel 檔，請確認它還在 workspace 裡")
+        raise UserError("找不到流程設定的 Excel 檔，請確認它還在 workspace 裡")
     try:
         book = load_workbook(target, read_only=True, data_only=True)
     except Exception:  # noqa: BLE001 壞檔或被鎖住
-        raise ValueError("Excel 檔打不開，請確認檔案沒有損壞、也沒有被設密碼") from None
+        raise UserError("Excel 檔打不開，請確認檔案沒有損壞、也沒有被設密碼") from None
     try:
         if sheet and sheet not in book.sheetnames:
-            raise ValueError("Excel 檔裡找不到流程設定的工作表")
+            raise UserError("Excel 檔裡找不到流程設定的工作表")
         ws = book[sheet] if sheet else book.active
         header: list[str] = []
         rows: list[dict[str, str]] = []
@@ -168,7 +172,7 @@ def read_excel_rows(workspace: Path, relative: str, sheet: str | None = None, he
             if not any(cells):
                 continue
             if len(rows) >= limit:
-                raise ValueError(f"資料超過 {limit} 列，請分批執行")
+                raise UserError(f"資料超過 {limit} 列，請分批執行")
             rows.append({h: (cells[i] if i < len(cells) else "") for i, h in enumerate(header) if h})
         return rows
     finally:

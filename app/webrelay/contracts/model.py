@@ -26,7 +26,7 @@ Action = Literal[
     "loop",         # 對資料來源的每一列，執行 steps
     "special",      # 驅動專屬動作（args: name 與其他參數），例如 SAP 的 alv_export
 ]
-ValueKind = Literal["fixed", "var", "column", "saved"]
+ValueKind = Literal["fixed", "var", "column", "saved", "item"]   # item：元素迴圈目前項目的文字
 ElementKind = Literal["field", "button", "table", "tab", "menu", "link", "text", "other"]
 
 
@@ -206,10 +206,33 @@ class Output(Plain):
 
 
 @dataclass
+class TableFill(Plain):
+    """資料迴圈把每一列填到表格的下一列（SAP GuiTableControl、網頁 table）。"""
+    start_row: int = 0             # 第一列填在表格的第幾個可見列（0 起）
+    overflow: Literal["scroll", "button", "none"] = "scroll"   # 可見的列用完時：捲動／按按鈕／停下來問人
+    every: int = 0                 # overflow=button 時，每填幾列按一次（0＝可見列用完才按）
+    button: str | None = None      # overflow=button 時要按的元素名稱（例如「新增一列」）
+
+
+@dataclass
+class Anchor(Plain):
+    """迴圈起點頁的特徵：回到這裡時用來確認「回對地方了」。"""
+    url: str | None = None         # 網頁：網址（不含查詢參數；可用 * 萬用字元）
+    tcode: str | None = None       # SAP：交易代碼
+    title: str | None = None       # 視窗或頁面標題
+    marker: str | None = None      # 一定在這頁的元素名稱（通常就是 item 所在的清單或表格）
+
+
+ITEM = "@item"   # 元素迴圈裡「目前這一個項目」：Step.element 寫這個字串時，指的是迴圈這一輪的項目
+
+
+@dataclass
 class Step(Plain):
     id: str = ""                   # 流程內唯一，例如 s1、s2
     title: str = ""                # 給人看的一句話
     action: Action = "click"
+    # args 也放「進階設定」：timeout（秒）、retries（自動重試次數）、min_confidence（0–1）、
+    #   cues（允許的線索種類清單，例如 ["id","label"]）、wait_ready（bool）
     system: System | None = None   # 沒寫就用流程的 system
     element: str | None = None     # 元素字典的名稱
     value: Value | None = None     # input
@@ -221,8 +244,17 @@ class Step(Plain):
     output: Output | None = None   # copy_table
     safe_point: bool = False       # 出錯重開時可以從這裡開始
     saves_data: bool = False       # 會改資料（存檔、過帳）：一律停下來交給人按
-    over: str | None = None        # loop：資料來源名稱
+    over: str | None = None        # loop（rows）：資料來源名稱
     steps: list["Step"] = field(default_factory=list)  # loop 裡的步驟
+    # ---- 迴圈（action="loop"）----
+    loop: Literal["rows", "elements"] = "rows"     # rows：對清單每一列；elements：對畫面上的一排東西
+    item: str | None = None        # elements：代表項目的元素名稱（字典裡的線索指向其中一個項目）
+    pick: Literal["ask", "all"] = "ask"            # elements：每次列出來請人打勾（預設全勾）／全部自動
+    key: str | None = None         # elements：辨認項目用的文字來源（None＝項目自己的文字；或同一列的某欄標題）
+    back: Literal["auto", "back", "reopen", "replay"] = "auto"  # 做完一個怎麼回起點頁（auto＝上一頁→確認→重跑）
+    anchor: Anchor | None = None   # 迴圈起點頁的特徵
+    # ---- 資料迴圈填表格 ----
+    table: TableFill | None = None # input 步驟：每一列填到表格的下一列
 
 
 @dataclass

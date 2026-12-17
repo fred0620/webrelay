@@ -16,9 +16,22 @@ const mark = (target) => {
   return info ? { token, item: info.item, metrics: info.metrics, url: location.href } : null;
 };
 
-document.addEventListener("click", (event) => {
+// 指元素（point）時攔下點擊：在 capture 階段 preventDefault＋stopImmediatePropagation，頁面不會換頁，
+// 之後由工具自己點一次（試做）。手動錄製時不攔。驅動用 window.__webrelayIntercept 切換。
+const blockIfPointing = (event) => {
+  if (!window.__webrelayIntercept) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  return true;
+};
+for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclick", "auxclick", "submit"]) {
+  window.addEventListener(type, (event) => { blockIfPointing(event); }, true);
+}
+
+window.addEventListener("click", (event) => {
+  const intercepted = blockIfPointing(event);
   const info = mark(event.target);
-  if (info) send({ kind: "click", ...info });
+  if (info) send({ kind: "click", intercepted, ...info });
 }, true);
 
 document.addEventListener("change", (event) => {

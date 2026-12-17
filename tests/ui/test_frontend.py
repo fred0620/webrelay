@@ -269,3 +269,203 @@ def test_double_escape_sends_stop(open_page, mock):
     page.keyboard.press("Escape")
     wait_until(lambda: {"action": "stop"} in mock.controls, message="連按兩下 Esc 沒有送出停止")
     expect(page.get_by_role("button", name="回到流程清單")).to_be_visible()
+
+
+# ---------- v0.3 可編輯流程圖、變數、進階設定、Gemini #13/#14/#15、元素勾選與 SAP 截圖框 ----------
+
+def test_flow_editor_edit_reorder_unwrap_revert_save_and_repoint(open_page, mock):
+    page = open_page()
+    page.get_by_role("button", name="修改「SAP：未清訂單匯出」").click()
+    expect(page.get_by_role("region", name="步驟設定")).to_be_visible()
+
+    # 改標題、模式、進階設定，再按「復原」回到載入版本
+    page.get_by_label("步驟標題").fill("開啟 VA05 查詢")
+    page.get_by_role("radio", name="確認後做").click()
+    page.locator("summary", has_text="進階設定").click()
+    page.get_by_label("等待逾時（秒）").fill("15")
+    page.get_by_label("自動重試次數").fill("2")
+    page.get_by_role("button", name="復原").click()
+    expect(page.get_by_label("步驟標題")).to_have_value("進入 VA05")
+
+    # 拖曳 s2（迴圈）到 s1（進入 VA05）之前、s4 到 s3 之前，與按鈕移進/移出迴圈、解除迴圈保留子步驟
+    s1 = page.locator("[data-step-id='s1']")
+    s2 = page.locator("[data-step-id='s2']")
+    s2.drag_to(s1)
+    first_id = page.locator("[data-step-id]").first.get_attribute("data-step-id")
+    assert first_id == "s2"
+    page.locator("[data-step-id='s4']").drag_to(page.locator("[data-step-id='s3']"))
+    loop_children = page.locator(".chart-loop [data-step-id]").evaluate_all("els => els.map(e => e.dataset.stepId)")
+    assert loop_children == ["s4", "s3", "s5"]
+    s6 = page.locator("[data-step-id='s6']")
+    s6.click()
+    page.get_by_role("button", name="移進迴圈").click()
+    expect(page.locator(".chart-loop [data-step-id='s6']")).to_have_count(1)
+    page.get_by_role("button", name="移出迴圈").click()
+    expect(page.locator(".chart-loop [data-step-id='s6']")).to_have_count(0)
+    page.locator("[data-step-id='s2']").click()
+    page.get_by_role("button", name="刪除迴圈（保留子步驟）").click()
+    expect(page.locator("[data-step-id='s2']")).to_have_count(0)
+    expect(page.locator("[data-step-id='s3']")).to_have_count(1)
+
+    # 復原回原樣並實際儲存一次（帶上進階設定）
+    page.get_by_role("button", name="復原").click()
+    page.locator("[data-step-id='s1']").click()
+    page.get_by_label("步驟標題").fill("開啟 SAP VA05")
+    if not page.locator("details.editor-adv").evaluate("el => el.open"):
+        page.locator("summary", has_text="進階設定").click()
+    page.get_by_label("等待逾時（秒）").fill("18")
+    page.get_by_label("自動重試次數").fill("2")
+    page.get_by_role("button", name="儲存").click()
+    expect(page.get_by_text("已儲存")).to_be_visible()
+    assert mock.flows["sap-open-orders"].steps[0].title == "開啟 SAP VA05"
+    assert mock.flows["sap-open-orders"].steps[0].args["timeout"] == 18
+    assert mock.flows["sap-open-orders"].steps[0].args["retries"] == 2
+
+    # 乾淨狀態下點「重新指定」→ POST /api/session {kind:"build", flow, step}
+    page.locator("[data-step-id='s3']").click()
+    page.get_by_role("button", name="重新指定").click()
+    wait_until(lambda: mock.session is not None and mock.session.kind == "build")
+    assert mock.session.flow == "sap-open-orders" and mock.session.step == "s3"
+
+
+def test_flow_editor_validation_error_highlights_node(browser, mock_url):
+    context = browser.new_context(viewport={"width": 400, "height": 760}, device_scale_factor=2)
+    errors: list[str] = []
+    console_errors: list[str] = []
+    context.on("weberror", lambda err: errors.append(str(err.error)))
+    context.on("console", lambda msg: console_errors.append(msg.text)
+               if msg.type == "error" and "400" not in msg.text else None)
+    try:
+        page = context.new_page()
+        page.goto(mock_url)
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="修改「示範：查客戶訂單」").click()
+        page.locator("[data-step-id='s2']").click()
+        page.locator("summary", has_text="進階設定").click()
+        page.get_by_label("等待逾時（秒）").fill("-5")
+        page.get_by_role("button", name="儲存").click()
+        node = page.locator("[data-step-id='s2']")
+        expect(node).to_have_attribute("data-error", "")
+        expect(node).to_contain_text("等待逾時要填大於 0 的數字")
+    finally:
+        context.close()
+    assert not errors and not console_errors
+
+
+def test_flow_editor_variable_rename_propagates_all_references(open_page, mock):
+    page = open_page()
+    page.get_by_role("button", name="修改「示範：查客戶訂單」").click()
+    page.get_by_role("radio", name="變數 (1)").click()
+    expect(page.get_by_role("region", name="變數設定")).to_be_visible()
+    page.get_by_label("變數名稱").fill("客戶代碼")
+    page.get_by_role("button", name="儲存").click()
+    expect(page.get_by_text("已儲存")).to_be_visible()
+
+    saved = mock.flows["demo-orders"]
+    assert saved.variables[0].name == "客戶代碼"
+    assert saved.steps[1].value.name == "客戶代碼"
+    assert saved.steps[3].output.filename == "訂單_{客戶代碼}_{date}.xlsx"
+
+
+def test_gemini_13_full_string_pattern_and_comma_number(open_page, mock, mock_url):
+    page = open_page()
+    page.get_by_role("button", name="建立新流程").click()
+    wait_until(lambda: mock.session is not None and mock.session.waiting == "m2")
+    mock.session.script.clear()
+    mock.emit("message", {
+        "id": "g13", "role": "relay", "kind": "form", "text": "請填入測試欄位",
+        "fields": [
+            {"name": "code", "label": "代碼", "type": "text", "pattern": r"\d{4}", "required": True, "hint": "4 位數"},
+            {"name": "qty", "label": "數量", "type": "number", "required": True},
+        ],
+        "answered": False,
+    })
+    mock.session.waiting = "g13"
+
+    # Gemini #13: 子字串 ab1234cd 不應通過 \d{4}，整串 1234 才通過；千分位 1,200 應視為數字
+    page.get_by_label("代碼 *").fill("ab1234cd")
+    page.get_by_label("數量 *").fill("abc")
+    page.get_by_role("button", name="送出").click()
+    expect(page.get_by_text("格式不對：4 位數")).to_be_visible()
+    expect(page.get_by_text("請填數字")).to_be_visible()
+
+    page.get_by_label("代碼 *").fill("1234")
+    page.get_by_label("數量 *").fill("1,200")
+    expect(page.get_by_text("請填數字")).to_have_count(0)
+    page.get_by_role("button", name="送出").click()
+    wait_until(lambda: mock.answers and mock.answers[-1]["message"] == "g13")
+    assert mock.answers[-1]["values"] == {"code": "1234", "qty": "1,200"}
+
+
+def test_gemini_14_15_item_picker_and_sap_boxed_screenshot(open_page, mock, mock_url):
+    page = open_page()
+    page.get_by_role("button", name="建立新流程").click()
+    wait_until(lambda: mock.session is not None and mock.session.waiting == "m2")
+    mock.session.script.clear()
+
+    # 1. multi with payload.items + defaults（元素迴圈勾選）
+    mock.emit("message", {
+        "id": "m_pick", "role": "relay", "kind": "multi", "text": "要對哪幾個項目做？",
+        "payload": {"items": [{"id": "i1", "label": "文件 A"}, {"id": "i2", "label": "文件 B"}],
+                    "defaults": ["i1", "i2"]},
+        "answered": False,
+    })
+    mock.session.waiting = "m_pick"
+    expect(page.get_by_text("已選 2／2")).to_be_visible()
+    page.get_by_text("文件 B").click()
+    page.get_by_role("button", name="確定").click()
+    wait_until(lambda: mock.answers and mock.answers[-1]["message"] == "m_pick")
+    assert mock.answers[-1]["values"] == {"i1": True}
+
+    # 2. SAP screenshot box confirmation（payload.screenshot + payload.box）
+    mock.emit("message", {
+        "id": "m_sap", "role": "relay", "kind": "choices", "text": "是這個欄位嗎？",
+        "options": [{"id": "yes", "label": "對", "tone": "primary"}],
+        "payload": {"screenshot": "/api/runs/x1/point-1.png", "box": [48, 30, 96, 60]},
+        "answered": False,
+    })
+    mock.session.waiting = "m_sap"
+    box = page.locator(".shot-thumb--boxed .shot-box")
+    expect(box).to_be_visible()
+    style = box.get_attribute("style") or ""
+    assert "left: 10%" in style and "top: 10%" in style and "width: 20%" in style and "height: 20%" in style
+    page.get_by_role("button", name="放大點選前的畫面").click()
+    expect(page.get_by_role("dialog", name="點選前的畫面").locator(".shot-box")).to_be_visible()
+    page.keyboard.press("Escape")
+
+    # 3. Gemini #15: loop row 不顯示「重跑到這一步」
+    mock.emit("steps", [
+        {"id": "l1", "title": "對一排項目重複", "system": "web", "action": "loop", "mode": "auto", "status": "running", "depth": 0},
+        {"id": "c1", "title": "下載 PDF", "system": "web", "action": "download", "mode": "auto", "status": "failed", "depth": 1},
+    ])
+    mock.emit("message", {
+        "id": "m_err", "role": "relay", "kind": "error", "text": "找不到「下載」",
+        "options": [{"id": "rerun_to", "label": "重跑到別的步驟"}],
+        "answered": False,
+    })
+    mock.session.waiting = "m_err"
+    page.get_by_role("tab", name="步驟").click()
+    items = page.get_by_role("list", name="步驟").get_by_role("listitem")
+    expect(items.nth(0).locator(".step__rerun")).to_have_count(0)
+    expect(items.nth(1).locator(".step__rerun")).to_have_count(1)
+
+    # 4. Gemini #14: done 卡片顯示每列執行結果
+    page.get_by_role("tab", name="對話").click()
+    mock.emit("message", {
+        "id": "m_done", "role": "relay", "kind": "done", "text": "完成。",
+        "payload": {
+            "outputs": ["out.xlsx"],
+            "rows": [
+                {"row": 1, "status": "done"},
+                {"row": 2, "status": "skipped"},
+                {"row": 3, "status": "check_failed"},
+            ],
+        },
+        "answered": False,
+    })
+    results = page.get_by_role("list", name="各列執行結果")
+    expect(results).to_contain_text("第 1 筆")
+    expect(results).to_contain_text("完成")
+    expect(results).to_contain_text("略過")
+    expect(results).to_contain_text("檢查沒過")
+

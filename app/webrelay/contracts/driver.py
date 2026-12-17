@@ -76,6 +76,8 @@ class UserAction:
     kind: Literal["click", "input", "key"]
     element: ScannedElement | None
     value: str | None = None       # input 的內容、key 的按鍵
+    intercepted: bool = False      # 這一下點擊被攔下來了（頁面沒有反應，需要工具自己再做一次）
+    before: str | None = None      # SAP：點之前的截圖路徑（攔不住時用它請人確認）
 
 
 @dataclass
@@ -130,7 +132,32 @@ class Driver(Protocol):
         """點 ref 觸發下載並存到 folder/filename（SAP 會處理存檔對話框）。回傳實際存檔的路徑。"""
 
     def watch_user(self, timeout: float = 300) -> UserAction | None:
-        """等使用者在目標系統上做一個操作（錄製、「指給我看」）。逾時回 None。"""
+        """等使用者在目標系統上做一個操作（錄製、「指給我看」）。逾時回 None。
+        在 start_watch 之後呼叫時，從持續累積的佇列取下一個（不漏事件）；沒有 start_watch 時自己開始、取一個、結束。"""
+
+    def start_watch(self, intercept: bool = False) -> None:
+        """開始持續錄製使用者操作，事件累積在佇列直到 stop_watch。
+        intercept=True（指元素）：網頁在 capture 階段攔下點擊，不讓頁面換頁；SAP 攔不住，改為先截圖並掃描，
+        之後 watch_user 回的 UserAction.before 帶著點之前的截圖路徑，element 用點之前的掃描結果認出。"""
+
+    def stop_watch(self) -> None:
+        """結束錄製，清空佇列。重複呼叫不會出錯。"""
+
+    def similar(self, ref: str) -> list[ScannedElement]:
+        """找和 ref 同一排的相似元素（同一表格同一欄、同一清單同層、相同結構），依畫面順序，包含 ref 自己。
+        回傳的每個元素 label 是辨認用的文字。"""
+
+    def back(self) -> None:
+        """回上一頁：網頁 history.back 並等就緒；SAP F3（VKey 3）並等就緒。"""
+
+    def page_signature(self) -> dict:
+        """目前頁面的特徵：{"url"|"tcode", "title"}，用來比對 Anchor。"""
+
+    def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
+        """cues 指向表格某一欄的一個格子；回傳同一欄第 row 個**可見**列的格子（0 起），超出可見範圍回 None。"""
+
+    def scroll_table(self, cues: Cues, rows: int) -> None:
+        """把 cues 所在的表格往下捲 rows 列（SAP VerticalScrollbar.Position；網頁捲動）。"""
 
     def screen_box(self, ref: str) -> Box | None:
         """元素目前在螢幕上的位置；看不見時 None。"""

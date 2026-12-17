@@ -80,7 +80,39 @@ export const BADGES = {
 
 export const SYSTEMS = { web: "網頁", sap: "SAP" };
 
-export const VALUE_KINDS = { fixed: "固定值", var: "執行前填寫", column: "清單欄位", saved: "前面讀到的值" };
+export const VALUE_KINDS = {
+  fixed: "固定值",
+  var: "執行前填寫",
+  column: "清單欄位",
+  saved: "前面讀到的值",
+  item: "目前項目文字",
+};
+
+export const ROW_STATUS = {
+  done: ["完成", "success"],
+  skipped: ["略過", "neutral"],
+  check_failed: ["檢查沒過", "danger"],
+};
+
+export const LOOP_BACKS = {
+  auto: "自動（上一頁→確認→重跑）",
+  back: "上一頁",
+  reopen: "重開起點頁",
+  replay: "重跑迴圈前步驟",
+};
+
+export const OVERFLOWS = {
+  scroll: "自動捲動",
+  button: "按按鈕新增列",
+  none: "停下來問我",
+};
+
+export const VAR_TYPES = {
+  text: "文字",
+  number: "數字",
+  date: "日期",
+  choice: "下拉選單",
+};
 
 export const ELEMENT_KINDS = {
   field: "欄位", button: "按鈕", table: "表格", tab: "分頁", menu: "選單", link: "連結", text: "文字", other: "其他",

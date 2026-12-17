@@ -31,11 +31,14 @@ def form_spec(flow: Flow) -> FormSpec:
             if v and v.kind == "column" and v.source == source.name and v.column and v.column not in columns:
                 columns.append(v.column)
         paste = {"source": source.name, "columns": columns}
+    elif flow.variables and not any(s.kind == "excel" for s in flow.sources):
+        # 沒有迴圈的流程也能貼多列：每一列跑一次（Gemini #5）。欄名＝變數名稱，非必貼
+        paste = {"source": None, "columns": [v.name for v in flow.variables], "optional": True}
     return FormSpec(fields=fields, paste=paste)
 
 
 def value_text(value: Value | None) -> str | None:
-    """給人看的值說明：固定值「ABC」、變數 {客戶}、來源 清單.客戶、讀值 {訂單號}。"""
+    """給人看的值說明：固定值「ABC」、變數 {客戶}、來源 清單.客戶、讀值 {訂單號}、目前項目文字。"""
     if value is None:
         return None
     if value.kind == "fixed":
@@ -46,12 +49,14 @@ def value_text(value: Value | None) -> str | None:
         return f"來源 {value.source or ''}.{value.column or ''}"
     if value.kind == "saved":
         return f"讀值 {{{value.name or ''}}}"
+    if value.kind == "item":
+        return "目前項目文字"
     return None
 
 
 def badges(step: Step) -> list[str]:
     out = []
-    if step.value is not None and step.value.kind in ("var", "column"):
+    if step.value is not None and step.value.kind in ("var", "column", "item"):
         out.append("var")
     if step.action == "loop":
         out.append("loop")
@@ -101,8 +106,9 @@ def chart_spec(flow: Flow, dictionary: dict[str, Element] | None = None) -> Char
             edges.append({"from": step.id, "to": children[0].id, "kind": "next"})
             for a, b in zip(children, children[1:]):
                 edges.append({"from": a.id, "to": b.id, "kind": "next"})
-            edges.append({"from": children[-1].id, "to": step.id, "kind": "loop",
-                          "label": f"對「{step.over or ''}」的每一列重複"})
+            loop_label = (f"對「{step.item or ''}」同一排每個項目重複"
+                          if step.loop == "elements" else f"對「{step.over or ''}」的每一列重複")
+            edges.append({"from": children[-1].id, "to": step.id, "kind": "loop", "label": loop_label})
         prev = step.id
     return ChartSpec(nodes=nodes, edges=edges)
 

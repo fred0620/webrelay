@@ -11,9 +11,10 @@ function makeClientId() {
 
 /** 錯誤訊息一律是給人看的話；伺服器回 {"error": "..."} 時直接用它。 */
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, problems = null) {
     super(message);
     this.status = status;
+    this.problems = Array.isArray(problems) ? problems : [];
   }
 }
 
@@ -31,7 +32,7 @@ async function request(method, path, body) {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError((data && data.error) || "請求無法處理，請再試一次", response.status);
+    throw new ApiError((data && data.error) || "請求無法處理，請再試一次", response.status, data && data.problems);
   }
   return data;
 }
@@ -39,6 +40,7 @@ async function request(method, path, body) {
 export const api = {
   get: (path) => request("GET", path),
   post: (path, body = {}) => request("POST", path, body),
+  put: (path, body = {}) => request("PUT", path, body),
   del: (path) => request("DELETE", path),
 };
 
@@ -47,6 +49,7 @@ const enc = encodeURIComponent;
 export const flows = {
   list: () => api.get("/api/flows"),
   get: (id) => api.get(`/api/flows/${enc(id)}`),
+  save: (id, flow) => api.put(`/api/flows/${enc(id)}`, flow),
   parse: (id, text) => api.post(`/api/flows/${enc(id)}/parse`, { text }),
 };
 
@@ -56,7 +59,8 @@ export const dictionary = {
 };
 
 export const session = {
-  build: (flow) => api.post("/api/session", flow ? { kind: "build", flow } : { kind: "build" }),
+  build: (flow, step) => api.post("/api/session",
+    flow ? (step ? { kind: "build", flow, step } : { kind: "build", flow }) : { kind: "build" }),
   run: (flow, rows, mode) => api.post("/api/session", { kind: "run", flow, rows, mode }),
   answer: (answer) => api.post("/api/session/answer", answer),
   stop: () => api.post("/api/session/control", { action: "stop" }),

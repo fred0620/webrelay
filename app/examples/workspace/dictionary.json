@@ -60,5 +60,103 @@
     "context": {
       "url": "/demo/*"
     }
+  },
+  "文件連結": {
+    "system": "web",
+    "kind": "link",
+    "cues": {
+      "role": "link",
+      "text": "客戶訂單彙總表",
+      "css": "#doc-list tbody tr:first-child a.doc-link"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "下載 PDF": {
+    "system": "web",
+    "kind": "button",
+    "cues": {
+      "id": "dl-pdf",
+      "label": "下載 PDF",
+      "role": "button",
+      "text": "下載 PDF"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "料號": {
+    "system": "web",
+    "kind": "field",
+    "cues": {
+      "label": "料號",
+      "role": "textbox",
+      "css": "#entry-table tbody tr:first-child input.cell-code"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "數量": {
+    "system": "web",
+    "kind": "field",
+    "cues": {
+      "label": "數量",
+      "role": "textbox",
+      "css": "#entry-table tbody tr:first-child input.cell-qty"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "備註": {
+    "system": "web",
+    "kind": "field",
+    "cues": {
+      "label": "備註",
+      "role": "textbox",
+      "css": "#entry-table tbody tr:first-child input.cell-note"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "新增一列": {
+    "system": "web",
+    "kind": "button",
+    "cues": {
+      "id": "add-row",
+      "label": "新增一列",
+      "role": "button",
+      "text": "新增一列"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "送出明細": {
+    "system": "web",
+    "kind": "button",
+    "cues": {
+      "id": "submit-keyin",
+      "label": "送出明細",
+      "role": "button",
+      "text": "送出明細"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
+  },
+  "明細結果": {
+    "system": "web",
+    "kind": "text",
+    "cues": {
+      "id": "keyin-summary",
+      "css": "#keyin-summary"
+    },
+    "context": {
+      "url": "/demo/*"
+    }
   }
 }

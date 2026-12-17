@@ -42,7 +42,7 @@ export function StepsPanel({ steps, errorMessage, sending }) {
         h("span", { className: "step__sys" }, h(SystemIcon, { system: st.system, size: 12 })),
         h("span", null, `${ACTIONS[st.action] || "動作"} · ${MODES[st.mode] || "自動"}`),
         h(StepBadges, { badges: st.badges }),
-        canRerun ? h(Btn, {
+        canRerun && st.action !== "loop" ? h(Btn, {
           size: "small", variant: st.status === "failed" ? "secondary" : "ghost", icon: "rerun", className: "step__rerun",
           disabled: sending === errorMessage.id,
           "aria-label": `重跑到第 ${i + 1} 步：${st.title}`,

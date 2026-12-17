@@ -16,6 +16,13 @@
 | 假驅動、記憶體倉庫、假輸出、示範流程 | `contracts/fake.py` | 0 | 各部分的測試 |
 | 前端假資料 | `contracts/fixtures/` | 0 | 6 前端開發與測試 |
 
+## 1.1 v0.3 新增（ADR-0002）
+
+- `model.py`：`Step.loop`（rows／elements）、`item`、`pick`、`key`、`back`、`anchor`（`Anchor`）、`table`（`TableFill`）；`ITEM = "@item"`；`Value.kind="item"`；`Step.args` 的進階設定鍵。
+- `driver.py`：`start_watch(intercept)`、`stop_watch()`、`similar(ref)`、`back()`、`page_signature()`、`table_slot(cues, row)`、`scroll_table(cues, rows)`；`UserAction.intercepted`、`UserAction.before`。
+- 執行中選項目：multi 訊息，`payload.items: [{id, label}]`、`payload.defaults`。
+- SAP 點擊確認：choices 訊息，`payload.screenshot`（點之前的截圖網址）＋`payload.box`（截圖上的 `[x, y, w, h]`，以截圖像素為單位）。
+
 ## 2. 不能違反的規則
 
 - 引擎只認 `Driver` Protocol，不 import `playwright`、`win32com`、`webview`。
@@ -93,11 +100,12 @@
 |---|---|---|---|
 | GET | `/api/flows` | — | `[{id, name, system, steps, updated_at, updated_by, last_run: {status, ended_at} \| null}]` |
 | GET | `/api/flows/<id>` | — | `{flow, form: FormSpec, chart: ChartSpec}` |
+| PUT | `/api/flows/<id>` | 完整流程 JSON（流程圖編輯器） | `{flow, form, chart}`；驗證失敗 400 `{error, problems: [{step, message}]}` |
 | DELETE | `/api/flows/<id>` | — | `{ok}` |
 | POST | `/api/flows/<id>/parse` | `{text}`（從 Excel 貼上的 TSV） | `{columns, rows, errors: [{row, column, message}]}` |
 | GET | `/api/dictionary` | — | `{elements: {名稱: Element}, pending: [PendingUpdate], usage: {名稱: [flow id]}}` |
 | POST | `/api/dictionary/pending/<id>` | `{approve: bool}` | `{ok}` |
-| POST | `/api/session` | `{kind: "build", flow?}` 或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
+| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素） 或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
 | POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |
