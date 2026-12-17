@@ -1,25 +1,20 @@
 <!doctype html>
+<!-- WebRelay 的唯一頁面：側邊欄、浮動對話框、標記層三種外觀共用，依網址 ?view= 決定（見 js/main.js）。
+     只載入本機檔案；CSP 是 script-src 'self'，所以這裡沒有任何 inline script。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WebRelay</title>
-<link rel="stylesheet" href="/web/style.css">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/vendor/stageshow/bundle.css">
+<link rel="stylesheet" href="/web/css/app.css">
+<script src="/web/vendor/react.production.min.js"></script>
+<script src="/web/vendor/react-dom.production.min.js"></script>
+<script src="/web/vendor/stageshow/bundle.js"></script>
+<script type="module" src="/web/js/main.js"></script>
 </head>
-<body>
-<header class="bar">
-  <h1>WebRelay <span id="version" class="version"></span></h1>
-  <a class="manual-link" href="/manual" target="_blank" rel="noopener">使用手冊</a>
-</header>
-<main class="content">
-  <p class="hint">這是範例畫面。把這裡換成工具的功能；資料只在這台電腦處理。</p>
-  <form id="exampleForm" class="row">
-    <input id="exampleInput" type="text" placeholder="輸入文字試試看" maxlength="1000">
-    <button type="submit">送出</button>
-  </form>
-  <p id="result" class="result" role="status"></p>
-</main>
-<div id="toast" class="toast" role="alert" hidden></div>
-<script src="/web/app.js"></script>
+<body class="ss-stage">
+<div id="root"></div>
 </body>
 </html>

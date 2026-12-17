@@ -1,0 +1,671 @@
+"""網頁驅動：用 Playwright（同步 API）操作電腦上已有的 Edge 或 Chrome，實作 contracts.driver.Driver。
+
+- 開瀏覽器：依序試指定的執行檔（browser 參數）、環境變數 WEBRELAY_BROWSER、Edge、Chrome；不下載瀏覽器。
+- 每次 open／reset 開新的 browser context（下載允許、錄製腳本只在這個 context 有效），reset 關掉舊的。
+- 掃描與操作頁面用 _web_scan.js（經 evaluate 傳入，不是頁面 inline script，不受網站 CSP 影響）。
+  掃描時在元素上設 data-webrelay-ref；ref 在同一個驅動裡不會重複使用，頁面換了就找不到，丟 NotFound。
+- 座標換算（螢幕實體像素）、線索比對、按鍵名稱、檔名去重在 _web_logic.py（純函式）。
+
+執行緒限制：Playwright 同步 API 綁定建立它的執行緒。這個驅動第一次開瀏覽器之後，所有方法都必須從
+同一個執行緒呼叫（引擎用一個工作執行緒保證這件事），從別的執行緒呼叫會丟 DriverError。
+會等待的方法（locate、watch_user、download）用 page.wait_for_timeout 小段輪詢，讓 Playwright 在等待
+期間照常處理事件（錄製的回報、下載、新分頁），不用 time.sleep。
+
+錯誤一律轉成 contracts.driver 的例外，訊息是給人看的白話，不含輸入值、網址或檔名；
+日誌只記動作名稱、數量與錯誤種類。
+"""
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+from playwright.sync_api import sync_playwright
+
+from ..contracts.driver import (
+    Ambiguous,
+    Box,
+    Capabilities,
+    DriverError,
+    DriverTimeout,
+    Match,
+    NotFound,
+    ScannedElement,
+    Table,
+    Unsupported,
+    UserAction,
+)
+from ..contracts.model import Context, Cues, Start
+from ..filenames import with_suffix_from
+from . import _web_logic as logic
+
+log = logging.getLogger("webrelay").getChild("web")
+
+_HERE = Path(__file__).resolve().parent
+SCAN_JS = (_HERE / "_web_scan.js").read_text(encoding="utf-8").strip().rstrip(";")
+RECORD_JS = (_HERE / "_web_record.js").read_text(encoding="utf-8")
+# 對單一元素執行 _web_scan.js 的某個模式（Playwright 的 handle.evaluate 會把元素當第一個參數傳入）
+ELEMENT_JS = f"(element, arg) => ({SCAN_JS})(Object.assign({{}}, arg, {{ element }}))"
+DESCRIBE_JS = f"(element) => ({SCAN_JS})({{ mode: 'describe', target: element }})"
+RECORD_SCRIPT = f"(() => {{\nconst __webrelayScan = {SCAN_JS};\n{RECORD_JS}\n}})();"
+REPORT_BINDING = "__webrelayReport"
+
+_REF = re.compile(r"w\d{1,9}")
+_TOKEN = re.compile(r"[a-z0-9]{1,16}")
+POLL_MS = 200
+MAX_EVENTS = 200
+
+
+def _closed(exc: Exception) -> bool:
+    text = str(exc)
+    return "has been closed" in text or "Target closed" in text or "Browser closed" in text
+
+
+def _guarded(message: str):
+    """把 Playwright 的例外轉成驅動例外；檢查是不是在同一個執行緒呼叫。"""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(self: WebDriver, *args, **kwargs):
+            self._check_thread()
+            try:
+                return fn(self, *args, **kwargs)
+            except DriverError:
+                raise
+            except PlaywrightTimeout:
+                log.info("網頁驅動逾時 action=%s", fn.__name__)
+                raise DriverTimeout(f"{message}：等太久沒有回應") from None
+            except PlaywrightError as exc:
+                if _closed(exc):
+                    log.info("瀏覽器已關閉 action=%s", fn.__name__)
+                    raise DriverError("瀏覽器已經關閉，請重新開始") from None
+                log.warning("網頁驅動錯誤 action=%s", fn.__name__)
+                raise DriverError(message) from None
+        return inner
+    return wrap
+
+
+class WebDriver:
+    """網頁驅動。
+
+    output_dir：download 的 folder 是相對路徑時的基準（預設 workspace/output）。
+    headless：測試用；正式使用開有畫面的瀏覽器。
+    browser：瀏覽器執行檔路徑；或（測試用）一個已經開好的 Playwright Browser，驅動共用它、不負責關閉。
+    """
+
+    system = "web"
+
+    def __init__(self, output_dir: Path | None = None, headless: bool = False, browser: Any = None):
+        if output_dir is None:
+            from .. import paths
+            output_dir = paths.OUTPUT
+        self.output_dir = Path(output_dir)
+        self.headless = headless
+        self._browser_path: str | None = None
+        self._browser: Any = None
+        self._owns_browser = True
+        if browser is not None and not isinstance(browser, (str, os.PathLike)):
+            self._browser, self._owns_browser = browser, False
+        elif browser is not None:
+            self._browser_path = str(browser)
+        self._pw: Any = None
+        self._context: Any = None
+        self._page: Any = None
+        self._thread: int | None = None
+        self._next_ref = 1
+        self._ref_frames: dict[str, str] = {}   # ref → 所在 iframe 的選擇器
+        self._events: list[tuple[Any, dict]] = []
+        self._watching = False
+        self._intercept = False
+
+    # ---------- 內部：瀏覽器與頁面 ----------
+
+    def _check_thread(self) -> None:
+        if self._thread is not None and self._thread != threading.get_ident():
+            raise DriverError("網頁驅動只能在同一個工作執行緒使用")
+
+    def _ensure_browser(self) -> Any:
+        if self._browser is not None and self._browser.is_connected():
+            return self._browser
+        if not self._owns_browser:
+            raise DriverError("瀏覽器已經關閉，請重新開始")
+        if self._pw is None:
+            try:
+                self._pw = sync_playwright().start()
+            except Exception:  # noqa: BLE001 例如在 asyncio 事件迴圈裡呼叫
+                log.warning("無法啟動 Playwright")
+                raise DriverError("無法啟動瀏覽器控制元件") from None
+        attempts = logic.launch_attempts(self._browser_path, dict(os.environ))
+        self._browser = logic.launch_first(self._pw.chromium.launch, attempts, headless=self.headless)
+        log.info("瀏覽器已開啟 attempts=%d", len(attempts))
+        return self._browser
+
+    def _close_context(self) -> None:
+        context, self._context, self._page = self._context, None, None
+        self._ref_frames.clear()
+        self._events.clear()
+        self._watching = self._intercept = False
+        if context is not None:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001 已經關掉了
+                pass
+
+    def _new_context(self) -> None:
+        self._close_context()
+        browser = self._ensure_browser()
+        self._thread = threading.get_ident()
+        options: dict[str, Any] = {"accept_downloads": True}
+        if not self.headless:
+            options["no_viewport"] = True   # 網頁跟著視窗大小走，move_window 之後才排得好
+        context = browser.new_context(**options)
+        context.expose_binding(REPORT_BINDING, self._on_report)
+        context.add_init_script(script=RECORD_SCRIPT)
+        context.on("page", self._on_page)
+        self._context = context
+        self._page = context.new_page()
+
+    def _on_page(self, page: Any) -> None:
+        self._page = page   # 網站開了新分頁時，之後的操作跟著新分頁
+
+    def _on_report(self, source: dict, payload: Any) -> None:
+        if not self._watching or not isinstance(payload, dict) or len(self._events) >= MAX_EVENTS:
+            return
+        self._events.append((source.get("frame"), payload))
+
+    @property
+    def page(self) -> Any:
+        if self._context is None:
+            raise DriverError("瀏覽器還沒開啟，請先開啟起點網頁")
+        if self._page is None or self._page.is_closed():
+            pages = [p for p in self._context.pages if not p.is_closed()]
+            if not pages:
+                raise DriverError("瀏覽器視窗已經關閉，請重新開始")
+            self._page = pages[-1]
+        return self._page
+
+    def _goto(self, start: Start, timeout: float) -> None:
+        url = (start.url or "").strip()
+        if not url:
+            raise DriverError("起點沒有網址")
+        if urlsplit(url).scheme.lower() not in ("http", "https"):
+            raise DriverError("只能開啟 http 或 https 網址")
+        try:
+            self.page.goto(url, wait_until="load", timeout=max(1.0, timeout) * 1000)
+        except PlaywrightTimeout:
+            raise DriverTimeout("網頁載入逾時，請確認網路連線") from None
+        except PlaywrightError as exc:
+            if _closed(exc):
+                raise DriverError("瀏覽器已經關閉，請重新開始") from None
+            raise DriverError("打不開這個網址，請確認網址與網路連線") from None
+
+    def _metrics(self) -> logic.Metrics:
+        return logic.Metrics.from_js(self.page.evaluate(SCAN_JS, {"mode": "metrics"}))
+
+    def _frame(self, selector: str | None) -> tuple[Any, tuple[float, float]]:
+        """回傳 (frame, 這個 frame 內容區在主頁面裡的位移)。"""
+        if not selector:
+            return self.page.main_frame, (0.0, 0.0)
+        try:
+            handle = self.page.query_selector(selector)
+        except PlaywrightError:
+            handle = None
+        frame = handle.content_frame() if handle else None
+        if frame is None:
+            raise NotFound("找不到指定的內嵌框架")
+        box = handle.bounding_box() or {"x": 0.0, "y": 0.0}
+        return frame, (float(box["x"]), float(box["y"]))
+
+    def _frame_selector(self, frame: Any) -> str | None:
+        """錄製回報來自 iframe 時，找出這個 iframe 的選擇器。"""
+        if frame is None or frame.parent_frame is None:
+            return None
+        try:
+            info = frame.frame_element().evaluate(DESCRIBE_JS)
+            return info["item"]["css"] if info else None
+        except PlaywrightError:
+            return None
+
+    def _to_element(self, item: dict, metrics: logic.Metrics, offset: tuple[float, float],
+                    frame_sel: str | None, url: str) -> ScannedElement:
+        x, y, w, h = (float(v) for v in item.get("rect") or (0, 0, 0, 0))
+        rect = (x + offset[0], y + offset[1], w, h)
+        box = logic.to_screen_box(rect, metrics) if item.get("visible") and logic.in_viewport(rect, metrics) else None
+        label = item.get("label") or ""
+        cues = Cues(id=item.get("id") or item.get("testid") or None, label=label or None,
+                    type=item.get("tag") or None, role=item.get("role") or None,
+                    text=item.get("text") or None, css=item.get("css") or None)
+        value = item.get("value")
+        ref = item.get("ref") or ""
+        if ref and frame_sel:
+            self._ref_frames[ref] = frame_sel
+        return ScannedElement(
+            ref=ref,
+            kind=logic.kind_of(item.get("tag", ""), item.get("type", ""), item.get("role", ""),
+                               bool(item.get("contenteditable"))),
+            cues=cues, context=Context(url=url or None, frame=frame_sel), label=label or item.get("text") or "",
+            box=box, enabled=bool(item.get("enabled", True)), editable=bool(item.get("editable")),
+            value=None if value is None else str(value))
+
+    def _scan(self, frame_sel: str | None, css: str | None = None, near: str | None = None,
+              elem_id: str | None = None):
+        """掃描一次。回傳 (元素, 比對用候選, 相對位置標籤的位置)。"""
+        frame, offset = self._frame(frame_sel)
+        result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css,
+                                          "near": near, "id": elem_id})
+        self._next_ref = max(self._next_ref, int(result["next"]))
+        metrics = logic.Metrics.from_js(result["metrics"]) if not frame_sel else self._metrics()
+        url = logic.strip_url(frame.url)
+        elements, candidates = [], []
+        for item in result["items"]:
+            el = self._to_element(item, metrics, offset, frame_sel, url)
+            elements.append(el)
+            x, y, w, h = (float(v) for v in item["rect"])
+            candidates.append(logic.Candidate(
+                ref=el.ref, id=item.get("id", ""), testid=item.get("testid", ""), label=item.get("label", ""),
+                role=item.get("role", ""), tag=item.get("tag", ""), text=item.get("text", ""),
+                rect=(x, y, w, h), css_hit=bool(item.get("cssHit"))))
+        anchors = [tuple(float(v) for v in a) for a in result.get("anchors") or []]
+        return elements, candidates, anchors
+
+    def _handle(self, ref: str) -> Any:
+        """ref → 頁面上的元素。ref 失效（頁面換了）丟 NotFound，讓上層重新 locate。"""
+        if not isinstance(ref, str) or not _REF.fullmatch(ref):
+            raise NotFound("這個元素代號已經失效，請重新找元素")
+        frame_sel = self._ref_frames.get(ref)
+        try:
+            frame = self._frame(frame_sel)[0]
+            handle = frame.query_selector(f'[data-webrelay-ref="{ref}"]')
+        except PlaywrightError as exc:
+            if _closed(exc):
+                raise
+            handle = None
+        if handle is None:
+            raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
+        return handle
+
+    def _element_call(self, ref: str, mode: str, **arg: Any) -> Any:
+        return self._handle(ref).evaluate(ELEMENT_JS, {"mode": mode, **arg})
+
+    # ---------- Driver ----------
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(system="web", record=True, screen_boxes=True, specials=[], notes=[
+            "框的位置依瀏覽器所在螢幕的縮放比例換算；多螢幕且各螢幕縮放比例不同時，框可能會偏。",
+            "網頁縮放不是 100% 時（Ctrl＋滾輪），框可能會偏。",
+            "內嵌框架（iframe）裡的元素，位置以框架的外框估算。",
+        ])
+
+    @_guarded("打不開起點網頁")
+    def open(self, start: Start, timeout: float = 30) -> None:
+        self._new_context()
+        self._goto(start, timeout)
+        log.info("網頁已開啟")
+
+    @_guarded("無法回到起點網頁")
+    def reset(self, start: Start, timeout: float = 30) -> None:
+        self._new_context()   # 會先關掉舊的 context
+        self._goto(start, timeout)
+        log.info("網頁已重開")
+
+    def close(self) -> None:
+        """關掉 context、自己開的瀏覽器與 Playwright。重複呼叫不會出錯。"""
+        self._close_context()
+        if self._owns_browser and self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._browser = None
+        if self._pw is not None:
+            try:
+                self._pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._pw = None
+
+    @_guarded("等待網頁時發生錯誤")
+    def wait_ready(self, timeout: float = 30) -> None:
+        """等 load 與網路閒置；逾時就當作已經就緒（有些網站一直有背景連線）。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        page = self.page
+        try:
+            page.wait_for_load_state("load", timeout=max(1.0, timeout) * 1000)
+            remaining = max(0.5, deadline - time.monotonic())
+            page.wait_for_load_state("networkidle", timeout=remaining * 1000)
+        except PlaywrightTimeout:
+            log.info("等待網頁逾時，視為就緒")
+
+    @_guarded("掃描畫面時發生錯誤")
+    def scan(self, window: str | None = None) -> list[ScannedElement]:
+        """列出畫面上看得見的可操作元素。window 給 iframe 的選擇器時掃那個框架。"""
+        try:
+            elements = self._scan(window)[0]
+        except PlaywrightError as exc:
+            if _closed(exc):
+                raise
+            self.page.wait_for_timeout(300)   # 正好在換頁，等一下再掃一次
+            elements = self._scan(window)[0]
+        log.info("掃描完成 count=%d", len(elements))
+        return elements
+
+    @_guarded("找元素時發生錯誤")
+    def locate(self, cues: Cues, context: Context | None = None, timeout: float = 10) -> Match:
+        frame_sel = context.frame if context else None
+        near = cues.near.label if cues.near and cues.near.label else None
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near,
+                                                         elem_id=logic.strip_id(cues.id) or None)
+                found = logic.match_cues(cues, candidates, anchors)
+            except NotFound:
+                found = None     # iframe 還沒出現
+            except PlaywrightError as exc:
+                if _closed(exc):
+                    raise
+                found = None     # 頁面正在換頁，等一下再掃
+            if found:
+                used, hits = found
+                by_ref = {e.ref: e for e in elements}
+                if len(hits) > 1:
+                    log.info("locate 分不出來 used=%s candidates=%d", used, len(hits))
+                    raise Ambiguous("畫面上有不只一個符合的元素，請指給我看是哪一個",
+                                    [by_ref[h.ref] for h in hits])
+                element = by_ref[hits[0].ref]
+                drift = None
+                if used != "id" and cues.id:
+                    new = element.cues
+                    drift = Cues(id=new.id, label=new.label, type=new.type, role=new.role, text=new.text,
+                                 css=new.css, near=cues.near)
+                log.info("locate used=%s", used)
+                return Match(element=element, used=used, confidence=logic.CONFIDENCE[used], drift=drift)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.info("locate 找不到")
+                raise NotFound("依線索找不到這個元素，畫面可能改版了")
+            self.page.wait_for_timeout(min(250, max(10, remaining * 1000)))
+
+    @_guarded("無法標示元素")
+    def highlight(self, ref: str, on: bool = True) -> None:
+        handle = self._handle(ref)
+        if on:
+            try:
+                handle.scroll_into_view_if_needed(timeout=3000)
+            except PlaywrightError:
+                pass
+        handle.evaluate(ELEMENT_JS, {"mode": "highlight", "on": bool(on)})
+
+    @_guarded("無法輸入")
+    def input(self, ref: str, value: str) -> None:
+        handle = self._handle(ref)
+        info = handle.evaluate(ELEMENT_JS, {"mode": "options"})
+        value = "" if value is None else str(value)
+        if info["tag"] == "select":
+            options = info["options"]
+            if any(o["label"] == value for o in options):
+                handle.select_option(label=value, timeout=5000)
+            elif any(o["value"] == value for o in options):
+                handle.select_option(value=value, timeout=5000)
+            else:
+                raise DriverError("下拉選單裡沒有這個選項")
+        elif info["type"] in ("checkbox", "radio"):
+            handle.set_checked(value.strip().lower() in ("true", "1", "on", "yes", "y", "是", "v"), timeout=5000)
+        else:
+            handle.fill(value, timeout=10000)
+        log.info("輸入完成 length=%d", len(value))
+
+    @_guarded("無法點擊")
+    def click(self, ref: str) -> None:
+        self._handle(ref).click(timeout=10000)
+
+    @_guarded("無法按鍵")
+    def key(self, name: str) -> None:
+        self.page.keyboard.press(logic.playwright_key(name))
+
+    @_guarded("無法讀取")
+    def read(self, ref: str) -> str:
+        return str(self._element_call(ref, "read") or "")
+
+    @_guarded("無法讀取表格")
+    def read_table(self, ref: str, columns: list[str] | None = None, max_rows: int = 100_000) -> Table:
+        data = self._element_call(ref, "table", maxRows=max(0, int(max_rows)))
+        cols: list[str] = list(data["columns"])
+        width = max([len(cols), *(len(r) for r in data["rows"])], default=0)
+        cols += [f"欄{i + 1}" for i in range(len(cols), width)]
+        rows = [list(r) + [""] * (width - len(r)) for r in data["rows"]]
+        total = data.get("total")
+        if columns:
+            keys = [logic.normalize(c) for c in cols]
+            index = []
+            for want in columns:
+                key = logic.normalize(want)
+                if key not in keys:
+                    raise DriverError("表格裡找不到指定的欄位")
+                index.append(keys.index(key))
+            cols = list(columns)
+            rows = [[r[i] for i in index] for r in rows]
+        log.info("讀取表格 rows=%d columns=%d", len(rows), len(cols))
+        return Table(columns=cols, rows=rows, total_rows=int(total) if total is not None else None)
+
+    @_guarded("下載時發生錯誤")
+    def download(self, ref: str, folder: Path, filename: str, timeout: float = 120) -> Path:
+        handle = self._handle(ref)
+        folder = Path(folder)
+        if not folder.is_absolute():
+            folder = self.output_dir / folder
+        folder.mkdir(parents=True, exist_ok=True)
+        name = logic.safe_filename(filename)
+        try:
+            with self.page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
+                handle.click(timeout=10000)
+        except PlaywrightTimeout:
+            raise DriverTimeout("等不到下載開始，請確認按的是下載按鈕") from None
+        download = info.value
+        if download.failure():
+            raise DriverError("下載沒有完成")
+        name = with_suffix_from(name, download.suggested_filename)   # 沒有副檔名時沿用網站給的（Gemini #11）
+        target = logic.unique_path(folder, name)
+        download.save_as(target)
+        log.info("下載完成 bytes=%d", target.stat().st_size)
+        return target
+
+    def _set_intercept(self, on: bool) -> None:
+        """在目前分頁的每個框架設定錄製腳本要不要攔下點擊。"""
+        if self._context is None:
+            return
+        for page in [p for p in self._context.pages if not p.is_closed()]:
+            for frame in page.frames:
+                try:
+                    frame.evaluate(SCAN_JS, {"mode": "intercept", "on": bool(on)})
+                except PlaywrightError:
+                    pass   # 框架正在換頁
+
+    @_guarded("無法開始錄製")
+    def start_watch(self, intercept: bool = False) -> None:
+        """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。"""
+        self._events.clear()
+        self._intercept = bool(intercept)
+        self._watching = True
+        self._set_intercept(self._intercept)
+        log.info("開始錄製 intercept=%s", self._intercept)
+
+    def stop_watch(self) -> None:
+        """結束錄製，清空佇列。重複呼叫不會出錯。"""
+        was = self._watching
+        self._watching = False
+        self._events.clear()
+        if self._intercept:
+            self._intercept = False
+            try:
+                self._check_thread()
+                self._set_intercept(False)
+            except Exception:  # noqa: BLE001 瀏覽器已關也沒關係
+                pass
+        if was:
+            log.info("結束錄製")
+
+    @_guarded("錄製操作時發生錯誤")
+    def watch_user(self, timeout: float = 300) -> UserAction | None:
+        """等使用者在瀏覽器上點一下、改一個欄位或按特殊鍵。逾時回 None（不寫日誌）。
+        在 start_watch 之後：從持續累積的佇列取下一個；沒有 start_watch 時自己開始、取一個、結束。"""
+        own = not self._watching
+        if own:
+            self.start_watch(False)
+        deadline = time.monotonic() + max(0.0, timeout)
+        try:
+            while not self._events:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                if self._intercept:
+                    self._set_intercept(True)   # 換頁後新頁面也要攔
+                self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
+            frame, payload = self._events.pop(0)
+        finally:
+            if own:
+                self.stop_watch()
+        action = self._to_action(frame, payload)
+        log.info("錄到操作 kind=%s intercepted=%s", action.kind, action.intercepted)
+        return action
+
+    # ---------- 元素迴圈、回上一頁、表格逐列 ----------
+
+    def _items_to_elements(self, ref: str, data: dict) -> list[ScannedElement]:
+        frame_sel = self._ref_frames.get(ref)
+        offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
+        metrics = self._metrics() if frame_sel else logic.Metrics.from_js(data["metrics"])
+        url = logic.strip_url(self._frame(frame_sel)[0].url)
+        self._next_ref = max(self._next_ref, int(data.get("next") or self._next_ref))
+        return [self._to_element(item, metrics, offset, frame_sel, url) for item in data["items"]]
+
+    @_guarded("找同一排的東西時發生錯誤")
+    def similar(self, ref: str) -> list[ScannedElement]:
+        """同一個表格同一欄、同一個清單同層、相同路徑樣式的元素（含 ref 自己），依畫面順序。
+        label 是辨認用的文字：項目自己的文字；同一排有重複的文字時，改用所在列第一個每列都不同的欄。"""
+        data = self._element_call(ref, "similar", next=self._next_ref)
+        elements = self._items_to_elements(ref, data)
+        keys = [str(item.get("key") or "") for item in data["items"]]
+        rows = [item.get("row") or [] for item in data["items"]]
+        labels = logic.item_labels(keys, rows)
+        for el, label in zip(elements, labels):
+            el.label = label
+        log.info("找到同一排 count=%d", len(elements))
+        return elements
+
+    @_guarded("無法回上一頁")
+    def back(self) -> None:
+        response = self.page.go_back(wait_until="load", timeout=30000)
+        if response is None and self.page.url in ("about:blank", ""):
+            raise DriverError("沒有上一頁可以回去")
+        self.wait_ready(10)
+
+    @_guarded("無法讀取頁面資訊")
+    def page_signature(self) -> dict:
+        return {"url": logic.strip_url(self.page.url), "title": self.page.title()}
+
+    def _locate_any(self, cues: Cues, timeout: float = 10) -> ScannedElement:
+        """找一個符合的元素（表格多列常共用相同 label，改版後分不出第幾列時取第一列即可）。"""
+        try:
+            return self.locate(cues, timeout=timeout).element
+        except Ambiguous as exc:
+            if exc.candidates:
+                return exc.candidates[0]
+            raise
+
+    @_guarded("找表格的格子時發生錯誤")
+    def table_slot(self, cues: Cues, row: int) -> ScannedElement | None:
+        base = self._locate_any(cues, timeout=10)
+        data = self._element_call(base.ref, "slot", row=int(row), next=self._next_ref)
+        if data.get("error"):
+            raise DriverError("這個元素不在表格裡，不能逐列填")
+        if not data.get("item"):
+            return None
+        return self._items_to_elements(base.ref, {**data, "items": [data["item"]]})[0]
+
+    @_guarded("無法捲動表格")
+    def scroll_table(self, cues: Cues, rows: int) -> None:
+        base = self._locate_any(cues, timeout=10)
+        self._element_call(base.ref, "scroll", rows=int(rows))
+        self.page.wait_for_timeout(100)
+
+    def _to_action(self, frame: Any, payload: dict) -> UserAction:
+        kind = payload.get("kind") if payload.get("kind") in ("click", "input", "key") else "click"
+        frame_sel = self._frame_selector(frame)
+        element = None
+        token = payload.get("token")
+        if frame is not None and isinstance(token, str) and _TOKEN.fullmatch(token):
+            try:
+                picked = frame.evaluate(SCAN_JS, {"mode": "pick", "token": token, "next": self._next_ref})
+            except PlaywrightError:
+                picked = None   # 點了之後換頁了
+            if picked:
+                self._next_ref = max(self._next_ref, int(picked["next"]))
+                offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
+                metrics = self._metrics() if frame_sel else logic.Metrics.from_js(picked["metrics"])
+                element = self._to_element(picked["item"], metrics, offset, frame_sel,
+                                           logic.strip_url(frame.url))
+        if element is None and isinstance(payload.get("item"), dict):
+            item = dict(payload["item"], ref="")   # 元素已經不在畫面上：只留線索，不給 ref
+            metrics = logic.Metrics.from_js(payload.get("metrics") or {})
+            url = logic.strip_url(str(payload.get("url") or (frame.url if frame is not None else "")))
+            element = self._to_element(item, metrics, (0.0, 0.0), frame_sel, url)
+            if frame_sel:
+                element.box = None
+        value = payload.get("value")
+        return UserAction(kind=kind, element=element, value=None if value is None else str(value)[:10000],
+                          intercepted=bool(payload.get("intercepted")))
+
+    @_guarded("無法取得元素位置")
+    def screen_box(self, ref: str) -> Box | None:
+        try:
+            handle = self._handle(ref)
+        except NotFound:
+            return None
+        data = handle.evaluate(ELEMENT_JS, {"mode": "rect"})
+        frame_sel = self._ref_frames.get(ref)
+        offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
+        x, y, w, h = (float(v) for v in data["rect"])
+        rect = (x + offset[0], y + offset[1], w, h)
+        metrics = self._metrics()
+        if not data["visible"] or not logic.in_viewport(rect, metrics):
+            return None
+        return logic.to_screen_box(rect, metrics)
+
+    @_guarded("無法取得視窗位置")
+    def window_box(self) -> Box | None:
+        return logic.window_box_from(self._metrics())
+
+    def move_window(self, box: Box) -> None:
+        """用 CDP 搬動瀏覽器視窗。做不到（例如瀏覽器不支援）就略過。"""
+        try:
+            self._check_thread()
+            page = self.page
+            dpr = self._metrics().dpr
+            session = self._context.new_cdp_session(page)
+            try:
+                window_id = session.send("Browser.getWindowForTarget")["windowId"]
+                session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}})
+                session.send("Browser.setWindowBounds",
+                             {"windowId": window_id, "bounds": logic.to_window_bounds(box, dpr)})
+            finally:
+                session.detach()
+        except Exception:  # noqa: BLE001 搬不動不影響流程
+            log.info("無法移動瀏覽器視窗")
+
+    @_guarded("無法擷取畫面")
+    def screenshot(self, path: Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.page.screenshot(path=str(path))
+        return path
+
+    def special(self, name: str, **args: Any) -> Any:
+        raise Unsupported("網頁驅動不支援這個動作")

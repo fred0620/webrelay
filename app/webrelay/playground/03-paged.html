@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分頁清單｜資料查詢系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/03-paged.js" defer></script>
+</head>
+<body data-system="資料查詢系統">
+<main>
+  <h1>分頁清單</h1>
+  <div id="pager-top" class="pager" hidden></div>
+  <table id="paged-table" class="grid" aria-label="分頁資料">
+    <thead>
+      <tr>
+        <th>編號</th>
+        <th>品名</th>
+        <th>類別</th>
+        <th class="num">庫存</th>
+      </tr>
+    </thead>
+    <tbody id="paged-body"></tbody>
+  </table>
+  <div id="pager-bottom" class="pager"></div>
+</main>
+</body>
+</html>

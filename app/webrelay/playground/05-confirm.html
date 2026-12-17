@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>確認對話框｜批次作業系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/05-confirm.js" defer></script>
+</head>
+<body data-system="批次作業系統">
+<main>
+  <h1>批次結算確認</h1>
+  <p class="lead">按下「執行批次作業」會跳出網頁內確認視窗，按下確定後才更新執行結果。</p>
+  <div id="confirm-bar" class="toolbar">
+    <button id="trigger-btn" type="button" class="primary">執行批次作業</button>
+  </div>
+  <p id="confirm-result" class="notice" hidden></p>
+</main>
+<div id="confirm-modal" class="modal-back" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title">確認執行</h2>
+    <p>確定要執行批次結算嗎？</p>
+    <div id="modal-actions" class="actions">
+      <button id="confirm-cancel" type="button">取消</button>
+      <button id="confirm-ok" type="button" class="primary">確定執行</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

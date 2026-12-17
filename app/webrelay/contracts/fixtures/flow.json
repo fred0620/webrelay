@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "id": "demo-orders",
+  "name": "示範：查客戶訂單",
+  "system": "web",
+  "start": {
+    "system": "web",
+    "url": "http://127.0.0.1/demo/query"
+  },
+  "variables": [
+    {
+      "name": "客戶",
+      "label": "客戶編號",
+      "type": "text",
+      "default": "C001",
+      "pattern": "^C\\d{3}$",
+      "required": true
+    }
+  ],
+  "steps": [
+    {
+      "id": "s1",
+      "title": "開啟查詢頁",
+      "action": "open",
+      "mode": "auto",
+      "safe_point": true,
+      "saves_data": false
+    },
+    {
+      "id": "s2",
+      "title": "輸入客戶",
+      "action": "input",
+      "element": "客戶",
+      "value": {
+        "kind": "var",
+        "name": "客戶"
+      },
+      "mode": "auto",
+      "safe_point": false,
+      "saves_data": false
+    },
+    {
+      "id": "s3",
+      "title": "按執行",
+      "action": "click",
+      "element": "執行",
+      "mode": "auto",
+      "check": {
+        "rules": [
+          {
+            "kind": "count",
+            "element": "結果表",
+            "op": ">=",
+            "value": "1",
+            "label": "至少一筆"
+          }
+        ],
+        "show": [
+          "結果表"
+        ],
+        "on_fail": "ask"
+      },
+      "safe_point": false,
+      "saves_data": false
+    },
+    {
+      "id": "s4",
+      "title": "複製結果到 Excel",
+      "action": "copy_table",
+      "element": "結果表",
+      "mode": "auto",
+      "output": {
+        "kind": "new_file",
+        "filename": "訂單_{客戶}_{date}.xlsx",
+        "write": "append",
+        "confirm_clear": true,
+        "header": true
+      },
+      "safe_point": false,
+      "saves_data": false
+    },
+    {
+      "id": "s5",
+      "title": "匯出",
+      "action": "download",
+      "element": "匯出",
+      "mode": "auto",
+      "args": {
+        "filename": "export.csv"
+      },
+      "safe_point": false,
+      "saves_data": false
+    }
+  ]
+}

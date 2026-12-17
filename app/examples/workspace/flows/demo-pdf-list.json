@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "id": "demo-pdf-list",
+  "name": "示範：下載一排 PDF",
+  "description": "在測試場的文件清單挑要下載的文件，逐一點進明細下載 PDF 再回清單頁。用來練習元素迴圈。",
+  "system": "web",
+  "start": {
+    "system": "web",
+    "url": "/demo/02-list.html"
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "title": "開啟文件清單",
+      "action": "open",
+      "mode": "auto",
+      "safe_point": true,
+      "saves_data": false
+    },
+    {
+      "id": "s2",
+      "title": "對每個文件下載 PDF",
+      "action": "loop",
+      "loop": "elements",
+      "item": "文件連結",
+      "pick": "ask",
+      "back": "auto",
+      "anchor": {
+        "url": "/demo/02-list.html",
+        "marker": "文件連結"
+      },
+      "mode": "auto",
+      "safe_point": false,
+      "saves_data": false,
+      "steps": [
+        {
+          "id": "s3",
+          "title": "開啟目前文件",
+          "action": "click",
+          "element": "@item",
+          "mode": "auto",
+          "args": {
+            "wait_ready": true
+          },
+          "safe_point": false,
+          "saves_data": false
+        },
+        {
+          "id": "s4",
+          "title": "下載 PDF",
+          "action": "download",
+          "element": "下載 PDF",
+          "mode": "auto",
+          "args": {
+            "filename": "文件_{date}.pdf"
+          },
+          "safe_point": false,
+          "saves_data": false
+        }
+      ]
+    }
+  ],
+  "updated_by": "WebRelay"
+}

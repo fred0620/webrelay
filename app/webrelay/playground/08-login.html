@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登入測試｜內部系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/08-login.js" defer></script>
+</head>
+<body data-system="內部系統">
+<main>
+  <h1>系統登入（假登入）</h1>
+  <form id="login-form" class="form">
+    <div class="row">
+      <label for="login-user">帳號</label>
+      <input id="login-user" name="user" type="text" placeholder="任意測試帳號，例如 user01" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="login-pass">密碼</label>
+      <input id="login-pass" name="pass" type="password" placeholder="任意密碼" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button id="login-btn" type="button" class="primary">登入</button>
+    </div>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+  <div id="logged-in" hidden>
+    <p id="welcome-user" class="notice"></p>
+    <p>今日作業碼：<span id="secret-code" class="copybox">OP-9942</span></p>
+    <div class="toolbar">
+      <button id="logout-btn" type="button">登出</button>
+    </div>
+  </div>
+</main>
+</body>
+</html>

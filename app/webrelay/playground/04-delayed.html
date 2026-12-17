@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>延遲載入｜報表系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/04-delayed.js" defer></script>
+</head>
+<body data-system="報表系統">
+<main>
+  <h1>延遲載入報表</h1>
+  <p id="loading" class="loading">載入中…</p>
+  <div id="loaded-area" hidden>
+    <div id="delayed-top" class="toolbar"></div>
+    <table id="delayed-table" class="grid" aria-label="部門報表">
+      <thead>
+        <tr>
+          <th>部門</th>
+          <th>項目</th>
+          <th class="num">數量</th>
+          <th class="num">金額</th>
+        </tr>
+      </thead>
+      <tbody id="delayed-body"></tbody>
+    </table>
+    <div id="delayed-bottom" class="toolbar bottom" hidden></div>
+  </div>
+</main>
+</body>
+</html>

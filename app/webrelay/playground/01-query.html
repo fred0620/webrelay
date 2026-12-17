@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>訂單查詢｜訂單查詢系統（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/01-query.js" defer></script>
+</head>
+<body data-system="訂單查詢系統">
+<main>
+  <h1>訂單查詢</h1>
+  <form id="query-form" class="form" method="get" action="01-result.html" data-keep novalidate>
+    <div class="row">
+      <label for="customer">客戶</label>
+      <input id="customer" name="customer" type="text" placeholder="例如 C001" autocomplete="off" maxlength="10">
+      <span id="customer-error" class="error" role="alert"></span>
+    </div>
+    <div class="row">
+      <label for="date_from">日期起</label>
+      <input id="date_from" name="date_from" type="text" placeholder="YYYY-MM-DD" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="date_to">日期迄</label>
+      <input id="date_to" name="date_to" type="text" placeholder="YYYY-MM-DD" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="status">狀態</label>
+      <select id="status" name="status">
+        <option value="all">全部</option>
+        <option value="open">未出貨</option>
+        <option value="shipped">已出貨</option>
+        <option value="cancelled">已取消</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button id="run" type="submit" class="primary">執行</button>
+    </div>
+  </form>
+  <p class="hint">提示：客戶 C001 有 30 筆資料，C002、C003 也有資料，C999 沒有資料。</p>
+</main>
+</body>
+</html>

@@ -23,10 +23,12 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 from . import __version__, logs, paths
 from .logs import clean as log_text
 from .logs import log
+from .contracts.errors import UserError
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_CLIENTS = 50
@@ -47,6 +49,15 @@ HOME_ID = hashlib.sha256(str(paths.HOME).encode("utf-8")).hexdigest()[:16]  # �
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
 
+
+def _register_demo() -> None:
+    """示範網站（/demo）：沒有 SAP 或真的網頁系統時也能練習建立與執行。受同樣的 Host 檢查與 CSP 保護。"""
+    from .demo import bp as demo_bp
+    app.register_blueprint(demo_bp)
+
+
+_register_demo()
+
 _clients: dict[str, float] = {}
 _live: dict[str, int] = {}        # 保持連線中的頁面 → 連線數
 _clients_lock = threading.Lock()
@@ -64,7 +75,7 @@ def _error(message: str, code: int = 400):
 def _json_body() -> dict:
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        raise ValueError("請求內容格式不正確")
+        raise UserError("請求內容格式不正確")
     return body
 
 
@@ -97,13 +108,16 @@ def _guard():
 
 @app.after_request
 def _headers(response):
+    demo = request.path.startswith("/demo/")
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN" if demo else "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     if response.mimetype == "text/html":
-        response.headers["Content-Security-Policy"] = CSP
+        response.headers["Content-Security-Policy"] = (
+            CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") if demo else CSP
+        )
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"  # 資料不留在瀏覽器快取
     return response
@@ -114,10 +128,18 @@ def _missing(exc):
     return _error(str(exc), 404)
 
 
-@app.errorhandler(ValueError)
-def _bad_value(exc):
+@app.errorhandler(UserError)
+def _user_error(exc):
+    """只有 UserError 的訊息會回給前端與寫進日誌（訊息本來就是給人看的白話，不含資料）。"""
     log.info("輸入不正確 path=%s：%s", log_text(request.path), log_text(exc, 300))
     return _error(str(exc))
+
+
+@app.errorhandler(ValueError)
+def _bad_value(exc):
+    """其他 ValueError（例如套件丟的）可能帶著輸入內容或路徑：只記種類、回一般訊息。"""
+    log.info("輸入不正確 path=%s err=%s", log_text(request.path), type(exc).__name__)
+    return _error("輸入的內容不正確")
 
 
 @app.errorhandler(HTTPException)
@@ -173,7 +195,7 @@ def status():
 def heartbeat():
     client = request.args.get("client", "")
     if not re.fullmatch(r"[\w\-]{1,64}", client):
-        raise ValueError("連線代號不正確")
+        raise UserError("連線代號不正確")
     with _clients_lock:
         if client not in _clients and len(_clients) >= MAX_CLIENTS:
             return _error("開啟的頁面太多，請關閉一些分頁", 429)
@@ -190,7 +212,7 @@ def live():
     連線不會，所以不靠 heartbeat 判斷。"""
     client = request.args.get("client", "")
     if not re.fullmatch(r"[\w\-]{1,64}", client):
-        raise ValueError("連線代號不正確")
+        raise UserError("連線代號不正確")
     with _clients_lock:
         if client not in _clients and len(_clients) >= MAX_CLIENTS:
             return _error("開啟的頁面太多，請關閉一些分頁", 429)
@@ -225,25 +247,360 @@ def bye():
 
 
 # ---------- 功能：在這裡加上這個工具自己的 API ----------
+# 介面見 docs/contracts.md 第 6 節。各部分由 configure() 接上（啟動時用真的，測試時可換成假的）。
 
-@app.post("/api/example")
-def example():
-    """範例：回傳收到的文字。實作時換成真正的功能，日誌只記數量和代號，不記內容。"""
+SESSION_EVENT_PING_SECONDS = 15
+RUN_ID = re.compile(r"[\w-]{1,100}")
+SHOT_NAME = re.compile(r"[\w-]{1,80}\.png")
+
+
+class Services:
+    store = None      # contracts.ports.FlowStore
+    engine = None     # contracts.ports.Engine
+    hub = None        # webrelay.hub.Hub
+    derive = None     # 模組：form_spec、chart_spec、parse_paste
+
+
+services = Services()
+
+
+def configure(store, engine, hub, derive) -> None:
+    services.store, services.engine, services.hub, services.derive = store, engine, hub, derive
+
+
+def _need(name: str):
+    value = getattr(services, name)
+    if value is None:
+        raise Missing("工具還在啟動，請稍後再試")
+    return value
+
+
+def _flow_summary(flow) -> dict:
+    store = _need("store")
+    runs = store.runs(flow.id, limit=1)
+    last = runs[0] if runs else None
+    return {"id": flow.id, "name": flow.name, "system": flow.system, "steps": _count_steps(flow.steps),
+            "updated_at": flow.updated_at, "updated_by": flow.updated_by,
+            "last_run": {"status": last.status, "ended_at": last.ended_at or last.started_at} if last else None}
+
+
+def _count_steps(steps) -> int:
+    return sum(1 + _count_steps(s.steps) for s in steps)
+
+
+def _get_flow(flow_id: str):
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", flow_id):
+        raise Missing("找不到這個流程")
+    try:
+        return _need("store").get_flow(flow_id)
+    except KeyError:
+        raise Missing("找不到這個流程") from None
+
+
+@app.get("/api/flows")
+def flows():
+    items = sorted(_need("store").list_flows(), key=lambda f: f.updated_at or "", reverse=True)
+    return jsonify([_flow_summary(f) for f in items])
+
+
+@app.get("/api/flows/<flow_id>")
+def flow_detail(flow_id):
+    flow = _get_flow(flow_id)
+    derive = _need("derive")
+    dictionary = _need("store").dictionary()
+    return jsonify({"flow": flow.to_dict(), "form": derive.form_spec(flow).to_dict(),
+                    "chart": derive.chart_spec(flow, dictionary).to_dict()})
+
+
+@app.put("/api/flows/<flow_id>")
+def flow_update(flow_id):
+    from .contracts.model import Flow
+
+    if services.hub is not None and services.hub.session() is not None:
+        return _error("有流程正在進行，請先停止再修改", 409)
+    existing = _get_flow(flow_id)
     body = _json_body()
-    text = str(body.get("text", ""))[:1000]
-    log.info("範例請求 length=%d", len(text))
-    return jsonify({"echo": text})
+    if not body.get("id"):
+        body["id"] = existing.id
+    elif body.get("id") != existing.id:
+        return jsonify({"error": "流程代號不能修改", "problems": [{"step": None, "message": "流程代號不能修改"}]}), 400
+    try:
+        flow = Flow.from_dict(body)
+    except (ValueError, TypeError):
+        return jsonify({"error": "流程資料格式不正確", "problems": [{"step": None, "message": "流程資料格式不正確"}]}), 400
+    if not flow.updated_by:
+        flow.updated_by = existing.updated_by
+    store = _need("store")
+    derive = _need("derive")
+    dictionary = store.dictionary()
+    validator = getattr(derive, "validate_problems", None)
+    if validator is None:
+        from .model.validate import validate_problems as validator
+    problems = validator(flow, dictionary)
+    if problems:
+        return jsonify({"error": "；".join(p["message"] for p in problems), "problems": problems}), 400
+    try:
+        saved = store.save_flow(flow)
+    except UserError as exc:
+        return jsonify({"error": str(exc), "problems": [{"step": None, "message": str(exc)}]}), 400
+    except ValueError:
+        return jsonify({"error": "流程資料不正確", "problems": [{"step": None, "message": "流程資料不正確"}]}), 400
+    log.info("更新流程 %s", log_text(saved.id))
+    return jsonify({"flow": saved.to_dict(), "form": derive.form_spec(saved).to_dict(),
+                    "chart": derive.chart_spec(saved, dictionary).to_dict()})
+
+
+@app.delete("/api/flows/<flow_id>")
+def flow_delete(flow_id):
+    flow = _get_flow(flow_id)
+    _need("store").delete_flow(flow.id)
+    log.info("刪除流程 %s", log_text(flow.id))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/flows/<flow_id>/parse")
+def flow_parse(flow_id):
+    flow = _get_flow(flow_id)
+    text = str(_json_body().get("text", ""))
+    if len(text) > 5_000_000:
+        raise UserError("貼上的內容太大")
+    form = _need("derive").form_spec(flow)
+    columns = (form.paste or {}).get("columns") or [f["name"] for f in form.fields] or None
+    result = _need("derive").parse_paste(text, columns=columns, variables=flow.variables)
+    log.info("解析貼上 rows=%d errors=%d", len(result.get("rows", [])), len(result.get("errors", [])))
+    return jsonify(result)
+
+
+@app.get("/api/dictionary")
+def dictionary():
+    store = _need("store")
+    return jsonify({"elements": {k: v.to_dict() for k, v in store.dictionary().items()},
+                    "pending": [u.to_dict() for u in store.pending()],
+                    "usage": store.usage()})
+
+
+@app.post("/api/dictionary/pending/<update_id>")
+def dictionary_decide(update_id):
+    if not re.fullmatch(r"[\w-]{1,64}", update_id):
+        raise Missing("找不到這筆更新")
+    approve = bool(_json_body().get("approve"))
+    try:
+        _need("store").decide(update_id, approve)
+    except KeyError:
+        raise Missing("找不到這筆更新") from None
+    log.info("字典更新 %s approve=%s", log_text(update_id), approve)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/session")
+def session_get():
+    hub = _need("hub")
+    session = hub.session()
+    return jsonify(session.snapshot() if session is not None else None)
+
+
+@app.post("/api/session")
+def session_start():
+    body = _json_body()
+    engine, hub = _need("engine"), _need("hub")
+    kind = body.get("kind")
+    try:
+        if kind == "build":
+            flow_id = body.get("flow")
+            if flow_id is not None:
+                flow_id = _get_flow(str(flow_id)).id
+            step_id = body.get("step")
+            if step_id is not None:
+                step_id = str(step_id)
+                if not re.fullmatch(r"[\w-]{1,64}", step_id):
+                    raise UserError("步驟代號不正確")
+                if flow_id is None:
+                    raise UserError("重新指定元素要提供流程代號")
+                session = engine.start_build(hub.emit, flow_id, step_id=step_id)
+            else:
+                session = engine.start_build(hub.emit, flow_id)
+        elif kind == "run":
+            flow = _get_flow(str(body.get("flow", "")))
+            rows = body.get("rows") or [{}]
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or len(rows) > 5000:
+                raise UserError("輸入資料格式不正確")
+            rows = [{str(k)[:100]: ("" if v is None else str(v)[:2000]) for k, v in r.items()} for r in rows]
+            rows = _rows_from_excel_sources(flow, rows)
+            mode = body.get("mode", "auto")
+            if mode not in ("auto", "step"):
+                raise UserError("跑法只能是全自動或逐步確認")
+            session = engine.start_run(hub.emit, flow.id, rows, mode)
+        else:
+            raise UserError("不知道要建立還是執行")
+    except RuntimeError:
+        return _error("已經有一個流程在進行，請先停止", 409)
+    log.info("開始 session kind=%s", log_text(kind))
+    return jsonify({"id": session.id})
+
+
+def _rows_from_excel_sources(flow, rows: list[dict]) -> list[dict]:
+    """流程的迴圈資料來源是 workspace 裡的 Excel 檔時，執行前讀出每一列（表單填的值套到每一列）。"""
+    sources = [s for s in flow.sources if s.kind == "excel" and s.path]
+    if not sources:
+        return rows
+    source = sources[0]
+    excel_rows = _need("derive").read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
+    if not excel_rows:
+        raise UserError("Excel 檔裡沒有資料列")
+    form_values = rows[0] if rows else {}
+    log.info("讀取 Excel 資料來源 rows=%d", len(excel_rows))
+    return [{**form_values, **row} for row in excel_rows]
+
+
+@app.post("/api/session/answer")
+def session_answer():
+    from .contracts.messages import Answer
+
+    session = _need("hub").session()
+    if session is None:
+        raise Missing("目前沒有進行中的流程")
+    answer = Answer.from_dict(_json_body())
+    if not answer.message:
+        raise UserError("回答缺少對應的訊息")
+    session.answer(answer)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/session/control")
+def session_control():
+    body = _json_body()
+    hub = _need("hub")
+    action = body.get("action")
+    if action == "stop":
+        hub.stop()
+    elif action == "view":
+        hub.set_view(str(body.get("view", "")))
+    elif action == "width":
+        hub.set_width(body.get("width"))
+    else:
+        raise UserError("不認得的控制")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/session/events")
+def session_events():
+    """SSE：側邊欄、浮動對話框、標記層都連這條。也算是頁面保持連線（取代 /api/live）。"""
+    client = request.args.get("client", "")
+    if not re.fullmatch(r"[\w\-]{1,64}", client):
+        raise UserError("連線代號不正確")
+    hub = _need("hub")
+    with _clients_lock:
+        if client not in _clients and len(_clients) >= MAX_CLIENTS:
+            return _error("開啟的頁面太多，請關閉一些分頁", 429)
+        _clients[client] = time.time()
+        _live[client] = _live.get(client, 0) + 1
+    try:
+        q, replay = hub.open_stream()
+    except Exception:
+        _release_live(client)      # 沒進到 stream 的 finally，計數要自己扣回（Gemini #9）
+        raise
+
+    def stream():
+        import queue as queue_module
+        try:
+            yield "retry: 2000\n\n"
+            for name, data in replay:
+                payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: {name}\ndata: {payload}\n\n"
+            while True:
+                try:
+                    name, data = q.get(timeout=SESSION_EVENT_PING_SECONDS)
+                except queue_module.Empty:
+                    yield ": ping\n\n"
+                else:
+                    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                    yield f"event: {name}\ndata: {payload}\n\n"
+                with _clients_lock:
+                    _clients[client] = time.time()
+        finally:
+            hub.unsubscribe(q)
+            _release_live(client)
+
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _release_live(client: str) -> None:
+    with _clients_lock:
+        if client in _live:
+            _live[client] -= 1
+            if _live[client] <= 0:
+                del _live[client]
+                _clients.pop(client, None)
+
+
+@app.get("/api/runs/<run_id>/<name>")
+def run_screenshot(run_id, name):
+    """出錯截圖。只開放目前 session 或最近一次執行的資料夾（spec 第 10 節），檔名只允許固定格式。"""
+    if not RUN_ID.fullmatch(run_id) or not SHOT_NAME.fullmatch(name):
+        raise Missing("找不到這張截圖")
+    folder = paths.RUNS / run_id
+    allowed = set(sorted((p.name for p in paths.RUNS.iterdir()
+                          if p.is_dir() and not p.name.startswith("_")), reverse=True)[:1]) \
+        if paths.RUNS.is_dir() else set()
+    session = services.hub.session() if services.hub is not None else None
+    if session is not None and getattr(session, "id", None):
+        allowed.add(session.id)
+    record = getattr(session, "record", None)
+    if record is not None:
+        allowed.add(record.id)
+    if run_id not in allowed or not (folder / name).is_file():
+        raise Missing("找不到這張截圖")
+    return send_from_directory(folder, name, mimetype="image/png")
+
+
+@app.post("/api/output/open")
+def output_open():
+    """用檔案總管開產出資料夾。只開這個固定的資料夾。"""
+    import subprocess
+    import sys
+
+    paths.OUTPUT.mkdir(parents=True, exist_ok=True)
+    target = str(paths.OUTPUT)
+    if sys.platform == "win32":
+        os.startfile(target)  # noqa: S606 固定的本機資料夾
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", target])  # noqa: S603,S607
+    else:
+        subprocess.Popen(["xdg-open", target])  # noqa: S603,S607
+    return jsonify({"ok": True})
+
+
+@app.get("/api/shell")
+def shell_info():
+    hub = services.hub
+    if hub is None:
+        return jsonify({"available": False, "view": "sidebar", "scale": 1, "screen": [0, 0, 0, 0]})
+    return jsonify(hub.shell_info())
 
 
 # ---------- 啟動與自動結束 ----------
 
 def _busy() -> bool:
-    return any(not job.get("finished", True) for job in _jobs.values())
+    """有背景工作或正在自動執行的流程時不自動結束（Gemini #8）。
+    流程停下來等人回答時不算：頁面都關了就沒人能回答，結束前 _shutdown 會先收好它。"""
+    if any(not job.get("finished", True) for job in _jobs.values()):
+        return True
+    try:
+        session = services.hub.session() if services.hub is not None else None
+        return session is not None and session.state.status == "running"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _shutdown(reason: str) -> None:
     print(f"\n  {reason}，工具已關閉。\n", flush=True)
     log.info("關閉：%s", reason)
+    if services.hub is not None:
+        try:
+            services.hub.shutdown()   # 停止流程、存草稿、關掉它開的瀏覽器，執行紀錄標成停止
+        except Exception:  # noqa: BLE001
+            log.exception("結束時收尾失敗")
     shutil.rmtree(paths.UPLOADS, ignore_errors=True)
     os._exit(0)  # 結束整個行程，連接埠、檔案和記憶體都由系統回收
 
@@ -310,7 +667,12 @@ def _pick_port(start: int) -> tuple[int, bool]:
     raise OSError(f"連接埠 {start} 到 {start + PORT_RANGE - 1} 都被其他程式佔用")
 
 
-def serve(port: int = 8765, open_browser: bool = True) -> None:
+def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> None:
+    """啟動本機服務。
+
+    desktop=True 且能開桌面視窗時：服務在背景執行緒，主執行緒交給外殼（pywebview 一定要在主執行緒），
+    側邊欄關掉就結束整個工具。不能開桌面視窗時退回原本的做法：開瀏覽器，頁面全部關閉後自動結束。
+    """
     paths.prepare()
     logs.setup(paths.LOGS)
     for attempt in range(3):
@@ -323,14 +685,47 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
             return
         if attempt == 0:
             shutil.rmtree(paths.UPLOADS, ignore_errors=True)  # 清掉上次異常結束留下的暫存
-        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉瀏覽器頁面，或關閉這個視窗。\n", flush=True)
-        log.info("啟動 version=%s port=%d", __version__, chosen)
+        shell = _make_shell(desktop and open_browser)
+        _wire(shell, url)
+        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉工具視窗，或關閉這個視窗。\n", flush=True)
+        log.info("啟動 version=%s port=%d desktop=%s", __version__, chosen, bool(shell and shell.available))
+        if shell is not None and shell.available:
+            try:
+                server = make_server("127.0.0.1", chosen, app, threaded=True)
+            except OSError:  # 兩次啟動幾乎同時發生，等一下再判斷
+                time.sleep(1)
+                continue
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                shell.start(url)
+            finally:
+                _shutdown("工具視窗已關閉")   # 會先 hub.shutdown()
+            return
         if open_browser:
             threading.Timer(0.8, webbrowser.open, args=(url,)).start()
             threading.Thread(target=_watch_clients, daemon=True).start()
         try:
-            app.run(host="127.0.0.1", port=chosen, threaded=True)
+            try:
+                app.run(host="127.0.0.1", port=chosen, threaded=True)
+            finally:
+                if services.hub is not None:
+                    services.hub.shutdown()
             return
         except (OSError, SystemExit):  # 兩次啟動幾乎同時發生，等一下再判斷
             time.sleep(1)
     raise SystemExit("無法啟動工具，請關閉其他視窗後再試一次。")
+
+
+def _make_shell(prefer: bool):
+    """能開桌面視窗就回 DesktopShell，否則回 BrowserShell（只提供狀態，不負責開瀏覽器）。"""
+    try:
+        from .shell import make_shell
+        return make_shell(prefer=prefer)
+    except Exception:  # noqa: BLE001 外殼壞掉時一樣可以用瀏覽器
+        log.exception("外殼無法建立，改用瀏覽器")
+        return None
+
+
+def _wire(shell, url: str) -> None:
+    from .wiring import wire
+    wire(shell, url)

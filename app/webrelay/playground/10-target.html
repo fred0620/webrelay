@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>貼上驗證｜跨頁傳值（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/10-target.js" defer></script>
+</head>
+<body data-system="憑證系統">
+<main>
+  <h1>步驟二：貼上並驗證憑證</h1>
+  <form id="paste-form" class="form">
+    <div class="row">
+      <label for="paste-code">憑證編號</label>
+      <input id="paste-code" name="code" type="text" placeholder="請貼上剛剛讀到的編號" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button id="verify-code" type="button" class="primary">驗證</button>
+    </div>
+  </form>
+  <p id="verify-result" class="notice" hidden></p>
+</main>
+</body>
+</html>
