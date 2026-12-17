@@ -452,7 +452,7 @@ export function FlowEditor({ flow, onBack }) {
           ? h("ol", { className: "chart editor-chart", "aria-label": "可編輯流程圖" },
             groups.map(({ step, num, children }) => h("li", { key: step.id, className: "chart__item" },
               h(EditableNode, {
-                step, num, selected: selectedId === step.id,
+                step, num, flowSystem: draft.system, selected: selectedId === step.id,
                 errors: problemsByStep.get(step.id) || [],
                 dragging: dragId === step.id,
                 onSelect: () => setSelectedId(step.id),
@@ -466,7 +466,7 @@ export function FlowEditor({ flow, onBack }) {
                 h("span", { className: "chart-loop__label" }, h(Icon, { name: "loop", size: 11 }), editorLoopLabel(step)),
                 h("ol", { className: "chart chart--inner" }, (children || []).map((c) => h("li", { key: c.step.id, className: "chart__item" },
                   h(EditableNode, {
-                    step: c.step, num: c.num, selected: selectedId === c.step.id,
+                    step: c.step, num: c.num, flowSystem: draft.system, selected: selectedId === c.step.id,
                     errors: problemsByStep.get(c.step.id) || [],
                     dragging: dragId === c.step.id,
                     onSelect: () => setSelectedId(c.step.id),
@@ -508,7 +508,7 @@ export function FlowEditor({ flow, onBack }) {
         }) : null));
 }
 
-function EditableNode({ step, num, selected, errors, dragging, onSelect, onDragStart, onDragEnd, onDrop }) {
+function EditableNode({ step, num, flowSystem, selected, errors, dragging, onSelect, onDragStart, onDragEnd, onDrop }) {
   const badges = stepBadges(step);
   const manual = step.mode === "manual" || step.action === "manual";
   const elementLabel = step.element === "@item" ? "目前這一個項目" : step.element;
@@ -541,7 +541,7 @@ function EditableNode({ step, num, selected, errors, dragging, onSelect, onDragS
       onDrop(e.dataTransfer?.getData("text/plain"));
     },
   },
-    h("span", { className: "node__grip", "aria-hidden": true }, h(Icon, { name: "grip", size: 12 }), h(SystemIcon, { system: step.system || "web", size: 14 })),
+    h("span", { className: "node__grip", "aria-hidden": true }, h(Icon, { name: "grip", size: 12 }), h(SystemIcon, { system: step.system || flowSystem || "web", size: 14 })),
     h("div", { className: "node__body" },
       h("div", { className: "node__head" },
         h("span", { className: "node__title" }, h("span", { className: "node__num" }, `${num}`), step.title || ACTIONS[step.action] || "步驟"),

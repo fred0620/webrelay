@@ -20,7 +20,7 @@ from ..contracts.driver import Driver, ScannedElement, UserAction
 from ..contracts.messages import Answer, FormField, Mark, Message, Option, SessionState
 from ..logs import log
 from . import text as T
-from .util import Stopped, now_iso, safe_fullmatch
+from .util import Stopped, find_step, now_iso, safe_fullmatch, step_number
 
 NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
 _session_ids = itertools.count(1)
@@ -367,7 +367,16 @@ class SessionBase:
                      if ans.values.get(f.name) not in (None, "", False)]
             return "；".join(parts) or "（用預設值）"
         if ans.option == T.RERUN_TO:
-            return f"{labels.get(ans.option, '')}：{(ans.values or {}).get('step', '')}"
+            sid = (ans.values or {}).get("step", "")
+            step_label = sid
+            flow = getattr(self, "flow", None)
+            if flow is not None and sid:
+                hit = find_step(flow.steps, sid)
+                if hit is not None:
+                    n = step_number(flow, sid)
+                    title = hit[0][hit[1]].title
+                    step_label = f"第 {n} 步（{title}）" if n and title else (title or f"第 {n} 步")
+            return f"{labels.get(ans.option, '')}：{step_label}"
         return labels.get(ans.option or "", ans.option or "")
 
     # 常用的問法

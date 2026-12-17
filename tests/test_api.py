@@ -292,3 +292,17 @@ def test_session_build_with_step_and_build_screenshots(wired):
     shot.parent.mkdir(parents=True)
     shot.write_bytes(b"\x89PNG\r\n\x1a\n")
     assert wired.client.get(f"/api/runs/{session.id}/point-1.png").status_code == 200
+
+
+def test_point_dir_does_not_shadow_latest_run_and_put_rejects_active_session(wired):
+    # Major #1: runs/_point 資料夾存在時，最近一次執行（2026...）的截圖依然能讀取
+    (server.paths.RUNS / "_point").mkdir(parents=True, exist_ok=True)
+    latest = server.paths.RUNS / "20261216-170000-demo-orders"
+    latest.mkdir(parents=True, exist_ok=True)
+    (latest / "s5.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert wired.client.get("/api/runs/20261216-170000-demo-orders/s5.png").status_code == 200
+
+    # Minor #6: 有 session 在進行時，PUT /api/flows/<id> 回 409 避免兩邊同時修改
+    assert wired.client.post("/api/session", json={"kind": "build", "flow": "demo-orders"}).status_code == 200
+    flow = wired.store.get_flow("demo-orders").to_dict()
+    assert wired.client.put("/api/flows/demo-orders", json=flow).status_code == 409

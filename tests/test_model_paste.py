@@ -90,3 +90,13 @@ def test_read_excel_rows_inside_workspace_only(tmp_path):
         read_excel_rows(tmp_path, "a.xlsx", "不存在")
     with pytest.raises(ValueError):
         read_excel_rows(tmp_path, "missing.xlsx")
+
+
+def test_number_validation_fullwidth_comma_and_nonfinite():
+    from webrelay.engine.util import parse_number
+
+    num_var = [Variable(name="金額", type="number")]
+    assert validate_rows([{"金額": "1，200.5"}], num_var) == []
+    assert validate_rows([{"金額": "nan"}], num_var)
+    assert validate_rows([{"金額": "inf"}], num_var)
+    assert parse_number("nan") is None and parse_number("-inf") is None

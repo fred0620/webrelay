@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fnmatch
+import math
 import re
 from datetime import datetime
 from typing import Iterable, Iterator
@@ -100,7 +101,8 @@ def parse_number(text: object) -> float | None:
     if not raw:
         return None
     try:
-        return float(raw)
+        val = float(raw)
+        return val if math.isfinite(val) else None
     except ValueError:
         return None
 

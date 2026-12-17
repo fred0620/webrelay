@@ -313,7 +313,11 @@ class RunMixin:
                 if outcome == "rerun_row":
                     target_id = self.flow.steps[0].id if self.flow.steps else step.id
                     self._clear_status_from(target_id)
-                    j = self._reset_and_mark_open()
+                    start_j = self._safe_reset(step)
+                    if start_j is None:
+                        j += 1
+                        continue
+                    j = start_j
                     replay_until = 0
                     self.emit_steps()
                     continue
@@ -398,28 +402,66 @@ class RunMixin:
             return Start.from_dict({**self.flow.start.to_dict(), "tcode": loop.anchor.tcode})
         return self.flow.start
 
-    def _replay_pre_loop(self, top_i: int, base: dict) -> int | None:
-        """reset 回起點後依序自動重跑迴圈前的步驟（top_i 之前）。若使用者要求重跑到更前面則回傳 top index。"""
-        start_top = self._reset_and_mark_open()
+    def _safe_reset(self, step: Step) -> int | None:
+        step_ids = self._all_step_ids()
+        while True:
+            try:
+                return self._reset_and_mark_open()
+            except RECOVERABLE as exc:
+                log.info("重開失敗 session=%s err=%s", self.id, type(exc).__name__)
+                self.say(T.RESET_FAILED.format(detail=human_detail(exc)), step=step.id)
+                ans = self._ask_repair_question(step, exc, step_ids)
+                if ans.option == T.STOP:
+                    raise Stopped()
+                if ans.option == T.SKIP:
+                    self._resume(self.mode)
+                    return None
+                if ans.option == T.SELF:
+                    self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+                    self._resume("step")
+                    return 0
+                self._resume("step" if ans.option in (T.RERUN, T.RERUN_TO, T.POINT) else self.mode)
+
+    def _replay_range(self, start_top: int, end_top: int, base: dict) -> int | None:
+        """依序自動重跑 [start_top, end_top) 之間非迴圈的頂層步驟；出錯時進入修復。"""
         k = start_top
-        while k < top_i:
+        while k < end_top:
             self.check_stop()
             s = self.flow.steps[k]
             if s.action == "loop":
                 k += 1
                 continue
             try:
-                self._run_step_with_retries(s, base, "auto", None)
+                outcome = self._run_step_with_retries(s, base, "auto", None)
+                if outcome == "rerun_row":
+                    self._clear_status_from(self.flow.steps[0].id if self.flow.steps else s.id)
+                    next_start = self._safe_reset(s)
+                    if next_start is None:
+                        k += 1
+                        continue
+                    self.emit_steps()
+                    k = next_start
+                    continue
                 k += 1
             except RECOVERABLE as exc:
-                res = self._repair_top_step(k, exc, base)
-                if res[0] == "jump":
-                    k = res[1]
-                    continue
-                if res[0] == "advance":
+                kind, next_top = self._repair_top_step(k, exc, base)
+                if kind == "jump":
+                    if next_top < end_top:
+                        k = next_top
+                        continue
+                    return next_top
+                if kind == "advance":
                     k += 1
-        self._saved_before_loop[top_i] = dict(self.saved)
         return None
+
+    def _replay_pre_loop(self, top_i: int, base: dict) -> int | None:
+        """reset 回起點後依序自動重跑迴圈前的步驟（top_i 之前）。若使用者要求重跑到其他位置則回傳 top index。"""
+        start_top = self._safe_reset(self.flow.steps[top_i])
+        if start_top is None:
+            return None
+        jumped = self._replay_range(start_top, top_i, base)
+        self._saved_before_loop[top_i] = dict(self.saved)
+        return jumped
 
     def _return_to_anchor(self, loop: Step, top_i: int, base: dict) -> None:
         if self._at_anchor(loop.anchor):
@@ -458,9 +500,14 @@ class RunMixin:
                     continue
                 if outcome == "rerun_row":
                     self._clear_status_from(step.id)
-                    start_top = self._reset_and_mark_open()
-                    for k in range(start_top, top_i):
-                        self._run_step_with_retries(self.flow.steps[k], base, "auto", row_pos)
+                    start_top = self._safe_reset(step)
+                    if start_top is None:
+                        top_i += 1
+                        continue
+                    self.emit_steps()
+                    jumped = self._replay_range(start_top, top_i, base)
+                    if jumped is not None:
+                        top_i = jumped
                     continue
                 top_i += 1
                 continue
@@ -509,11 +556,8 @@ class RunMixin:
                 self.mode = "step"
                 self.set_state(status="running", mode="step")
                 self.emit_steps()
-                for k in range(start_top, target_top):
-                    s = self.flow.steps[k]
-                    if s.action != "loop":
-                        self._run_step_with_retries(s, base, "auto", None)
-                return ("jump", target_top)
+                jumped = self._replay_range(start_top, target_top, base)
+                return ("jump", jumped if jumped is not None else target_top)
 
     def _run_rows_loop(self, top_i: int, loop: Step, base: dict) -> int | None:
         self._saved_before_loop[top_i] = dict(self.saved)
@@ -589,26 +633,23 @@ class RunMixin:
                                 self.mode = "step"
                                 self.set_state(status="running", mode="step")
                                 self.emit_steps()
-                                for k in range(start_top, target_top):
-                                    s = self.flow.steps[k]
-                                    if s.action != "loop":
-                                        self._run_step_with_retries(s, base, "auto", None)
-                                return target_top
+                                jumped = self._replay_range(start_top, target_top, base)
+                                return jumped if jumped is not None else target_top
                             try:
                                 start_top = self._reset_and_mark_open()
                             except RECOVERABLE as again:
                                 self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=child.id)
                                 continue
                             self._clear_status_from(target_id)
-                            self.emit_steps()
-                            for k in range(start_top, top_i):
-                                s = self.flow.steps[k]
-                                if s.action != "loop":
-                                    self._run_step_with_retries(s, base, "auto", None)
-                            self._saved_before_loop[top_i] = dict(self.saved)
-                            self.saved = dict(self._saved_before_loop[top_i])
+                            self.status[loop.id] = "running"
                             self.mode = "step"
                             self.set_state(status="running", mode="step", row=r + 1, rows=len(self.rows))
+                            self.emit_steps()
+                            jumped = self._replay_range(start_top, top_i, base)
+                            if jumped is not None and jumped != top_i:
+                                return jumped
+                            self._saved_before_loop[top_i] = dict(self.saved)
+                            self.saved = dict(self._saved_before_loop[top_i])
                             replay_until = in_loop
                             j = 0
                             outcome = "_replayed"
@@ -623,11 +664,14 @@ class RunMixin:
                 if outcome == "rerun_row":
                     target_id = loop.steps[0].id
                     self._clear_status_from(target_id)
-                    start_top = self._reset_and_mark_open()
-                    for k in range(start_top, top_i):
-                        s = self.flow.steps[k]
-                        if s.action != "loop":
-                            self._run_step_with_retries(s, base, "auto", None)
+                    start_top = self._safe_reset(child)
+                    if start_top is None:
+                        j += 1
+                        continue
+                    self.emit_steps()
+                    jumped = self._replay_range(start_top, top_i, base)
+                    if jumped is not None and jumped != top_i:
+                        return jumped
                     self._saved_before_loop[top_i] = dict(self.saved)
                     self.saved = dict(self._saved_before_loop[top_i])
                     self.emit_steps()
@@ -651,6 +695,7 @@ class RunMixin:
         self.status[loop.id] = "running"
         self.emit_steps()
         step_ids = self._all_step_ids()
+        in_loop_ids = {s.id for s in loop.steps}
 
         while True:
             try:
@@ -660,36 +705,51 @@ class RunMixin:
                 ans = self._ask_repair_question(loop, exc, step_ids)
                 if ans.option == T.STOP:
                     raise Stopped()
+                if ans.option == T.RETRY:
+                    self.set_status(loop.id, "running")
+                    self._resume(self.mode)
+                    continue
                 if ans.option == T.SKIP:
                     self.set_status(loop.id, "skipped")
+                    self._resume(self.mode)
                     return None
                 if ans.option == T.SELF:
                     self.choose(T.ASK_SELF.format(title=loop.title), T.MANUAL_OPTIONS, step=loop.id)
                     self.set_status(loop.id, "done")
+                    self._resume("step")
                     return None
                 if ans.option == T.POINT:
                     el = self.pick_element("any", step=loop.id)
+                    self.set_status(loop.id, "running")
                     if el is not None and not isinstance(el, str):
                         if self.choose(T.ASK_PROPOSE, T.PROPOSE_OPTIONS, step=loop.id) == T.YES:
                             self.engine.store.propose(loop.item, el.cues, self.flow.id, loop.id)
                         self.overrides[loop.item] = el.cues
+                        self._resume("step")
+                    else:
+                        self._resume(self.mode)
+                    continue
                 if ans.option in (T.RERUN, T.RERUN_TO):
                     target_id = loop.id if ans.option == T.RERUN else self._resolve_target_step_id(ans.values["step"])
-                    target_top = next((idx for idx, s in enumerate(self.flow.steps) if s.id == target_id), top_i)
                     try:
                         start_top = self._reset_and_mark_open()
                     except RECOVERABLE as again:
                         self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=loop.id)
                         continue
                     self._clear_status_from(target_id)
-                    self.mode = "step"
-                    self.set_state(status="running", mode="step")
-                    for k in range(start_top, min(target_top, top_i)):
-                        s = self.flow.steps[k]
-                        if s.action != "loop":
-                            self._run_step_with_retries(s, base, "auto", None)
-                    if target_top < top_i:
-                        return target_top
+                    self._resume("step")
+                    self.emit_steps()
+                    if target_id == loop.id or target_id in in_loop_ids:
+                        self.status[loop.id] = "running"
+                        self.emit_steps()
+                        jumped = self._replay_range(start_top, top_i, base)
+                        if jumped is not None and jumped != top_i:
+                            return jumped
+                        self._saved_before_loop[top_i] = dict(self.saved)
+                        continue
+                    target_top = next((idx for idx, s in enumerate(self.flow.steps) if s.id == target_id), top_i)
+                    jumped = self._replay_range(start_top, target_top, base)
+                    return jumped if jumped is not None else target_top
 
         if not scanned:
             self.say(T.NO_LOOP_ITEMS, step=loop.id)
@@ -700,7 +760,7 @@ class RunMixin:
         if loop.pick == "ask":
             options = [Option(id=f"i{idx}", label=disp) for idx, (_, disp, _) in enumerate(scanned, start=1)]
             payload = {"items": [{"id": o.id, "label": o.label} for o in options],
-                       "defaults": [o.id for o in options]}
+                       "defaults": [o.id for o, (k, _, _) in zip(options, scanned) if k not in done_items]}
             chosen = self.ask_multi(T.ASK_PICK_ITEMS.format(n=len(scanned)), options, step=loop.id, payload=payload)
             selected_keys = [scanned[int(cid[1:]) - 1][0] for cid in chosen]
         else:
@@ -723,21 +783,85 @@ class RunMixin:
                 continue
             self.check_stop()
             if idx > 0:
-                try:
-                    self._return_to_anchor(loop, top_i, base)
-                    scanned_map = {key: el for key, _, el in self._scan_loop_items(loop)}
-                except RECOVERABLE as exc:
-                    # 回起點頁或掃描失敗：用迴圈第一步進入修復
-                    first = loop.steps[0] if loop.steps else loop
-                    ans = self._ask_repair_question(first, exc, step_ids)
-                    if ans.option == T.STOP:
-                        raise Stopped()
-                    if ans.option == T.SKIP:
-                        self.row_flags[idx] = "skipped"
-                        done_items.add(target_key)
-                        continue
-                    self._replay_pre_loop(top_i, base)
-                    scanned_map = {key: el for key, _, el in self._scan_loop_items(loop)}
+                skip_this_item = False
+                while True:
+                    try:
+                        self._return_to_anchor(loop, top_i, base)
+                        scanned_map = {key: el for key, _, el in self._scan_loop_items(loop)}
+                        break
+                    except RECOVERABLE as exc:
+                        # 回起點頁或掃描失敗：用迴圈進入修復（含「指給我看」）
+                        ans = self._ask_repair_question(loop, exc, step_ids)
+                        if ans.option == T.STOP:
+                            raise Stopped()
+                        if ans.option == T.RETRY:
+                            self.set_status(loop.id, "running")
+                            self._resume(self.mode)
+                            continue
+                        if ans.option == T.SKIP:
+                            self.row_flags[idx] = "skipped"
+                            done_items.add(target_key)
+                            self.set_status(loop.id, "running")
+                            self._resume(self.mode)
+                            skip_this_item = True
+                            break
+                        if ans.option == T.SELF:
+                            self.choose(T.ASK_SELF.format(title=loop.title), T.MANUAL_OPTIONS, step=loop.id)
+                            done_items.add(target_key)
+                            self.set_status(loop.id, "running")
+                            self._resume("step")
+                            skip_this_item = True
+                            break
+                        if ans.option == T.POINT:
+                            el = self.pick_element("any", step=loop.id)
+                            self.set_status(loop.id, "running")
+                            if el is not None and not isinstance(el, str):
+                                if self.choose(T.ASK_PROPOSE, T.PROPOSE_OPTIONS, step=loop.id) == T.YES:
+                                    self.engine.store.propose(loop.item, el.cues, self.flow.id, loop.id)
+                                self.overrides[loop.item] = el.cues
+                                self._resume("step")
+                            else:
+                                self._resume(self.mode)
+                            continue
+                        if ans.option in (T.RERUN, T.RERUN_TO):
+                            first_child_id = loop.steps[0].id if loop.steps else loop.id
+                            target_id = (first_child_id if ans.option == T.RERUN
+                                         else self._resolve_target_step_id(ans.values["step"]))
+                            in_loop = next((k for k, s in enumerate(loop.steps) if s.id == target_id), None)
+                            if in_loop is None:
+                                target_top = next((k for k, s in enumerate(self.flow.steps) if s.id == target_id), 0)
+                                try:
+                                    start_top = self._reset_and_mark_open()
+                                except RECOVERABLE as again:
+                                    self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=loop.id)
+                                    continue
+                                self._clear_status_from(target_id)
+                                self.current_item = None
+                                self._resume("step")
+                                self.emit_steps()
+                                jumped = self._replay_range(start_top, target_top, base)
+                                return jumped if jumped is not None else target_top
+                            try:
+                                start_top = self._reset_and_mark_open()
+                            except RECOVERABLE as again:
+                                self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=loop.id)
+                                continue
+                            self._clear_status_from(target_id)
+                            self.status[loop.id] = "running"
+                            self._resume("step")
+                            self.emit_steps()
+                            jumped = self._replay_range(start_top, top_i, base)
+                            if jumped is not None and jumped != top_i:
+                                return jumped
+                            self._saved_before_loop[top_i] = dict(self.saved)
+                            self.saved = dict(self._saved_before_loop[top_i])
+                            try:
+                                scanned_map = {key: it for key, _, it in self._scan_loop_items(loop)}
+                                break
+                            except RECOVERABLE:
+                                continue
+                if skip_this_item:
+                    continue
 
             el = scanned_map.get(target_key)
             if el is None:
@@ -809,25 +933,29 @@ class RunMixin:
                                 self.current_item = None
                                 self.mode = "step"
                                 self.set_state(status="running", mode="step")
-                                for k in range(start_top, target_top):
-                                    s = self.flow.steps[k]
-                                    if s.action != "loop":
-                                        self._run_step_with_retries(s, base, "auto", None)
-                                return target_top
+                                self.emit_steps()
+                                jumped = self._replay_range(start_top, target_top, base)
+                                return jumped if jumped is not None else target_top
                             try:
                                 start_top = self._reset_and_mark_open()
                             except RECOVERABLE as again:
                                 self.say(T.RESET_FAILED.format(detail=human_detail(again)), step=child.id)
                                 continue
                             self._clear_status_from(target_id)
+                            self.status[loop.id] = "running"
+                            self.mode = "step"
+                            self.set_state(status="running", mode="step", row=idx + 1, rows=total_items)
                             self.emit_steps()
-                            for k in range(start_top, top_i):
-                                s = self.flow.steps[k]
-                                if s.action != "loop":
-                                    self._run_step_with_retries(s, base, "auto", None)
+                            jumped = self._replay_range(start_top, top_i, base)
+                            if jumped is not None and jumped != top_i:
+                                return jumped
                             self._saved_before_loop[top_i] = dict(self.saved)
                             self.saved = dict(self._saved_before_loop[top_i])
-                            fresh_map = {key: it for key, _, it in self._scan_loop_items(loop)}
+                            try:
+                                fresh_map = {key: it for key, _, it in self._scan_loop_items(loop)}
+                            except RECOVERABLE as scan_exc:
+                                self.say(T.RESET_FAILED.format(detail=human_detail(scan_exc)), step=child.id)
+                                continue
                             fresh_el = fresh_map.get(target_key)
                             if fresh_el is None:
                                 self.say(T.ITEM_MISSING.format(label=target_key), step=loop.id)
@@ -838,8 +966,6 @@ class RunMixin:
                                 outcome = "_abort"
                                 break
                             self.current_item = fresh_el
-                            self.mode = "step"
-                            self.set_state(status="running", mode="step", row=idx + 1, rows=total_items)
                             replay_until = in_loop
                             j = 0
                             outcome = "_replayed"
@@ -856,14 +982,20 @@ class RunMixin:
                 if outcome == "rerun_row":
                     target_id = loop.steps[0].id
                     self._clear_status_from(target_id)
-                    start_top = self._reset_and_mark_open()
-                    for k in range(start_top, top_i):
-                        s = self.flow.steps[k]
-                        if s.action != "loop":
-                            self._run_step_with_retries(s, base, "auto", None)
+                    start_top = self._safe_reset(child)
+                    if start_top is None:
+                        j += 1
+                        continue
+                    self.emit_steps()
+                    jumped = self._replay_range(start_top, top_i, base)
+                    if jumped is not None and jumped != top_i:
+                        return jumped
                     self._saved_before_loop[top_i] = dict(self.saved)
                     self.saved = dict(self._saved_before_loop[top_i])
-                    fresh_map = {key: it for key, _, it in self._scan_loop_items(loop)}
+                    try:
+                        fresh_map = {key: it for key, _, it in self._scan_loop_items(loop)}
+                    except RECOVERABLE:
+                        fresh_map = {}
                     self.current_item = fresh_map.get(target_key) or el
                     self.emit_steps()
                     j = 0
@@ -915,7 +1047,8 @@ class RunMixin:
         self.engine.store.save_run(self.record)
         self._send("view", {"view": "sidebar"})
         self.set_state(status="failed", mode="repair", view="sidebar")
-        text = T.ERROR_TEXT[reason].format(name=step.element or step.title, title=step.title, detail=detail)
+        display_name = "目前這一個項目" if step.element == ITEM else (step.element or step.title)
+        text = T.ERROR_TEXT[reason].format(name=display_name, title=step.title, detail=detail)
         n = step_number(self.flow, step.id)
         options = [T.opt(T.RERUN, T.RERUN_LABEL.format(n=n), "primary")]
         can_point = bool(step.element and step.element != ITEM) or (step.action == "loop" and step.loop == "elements")

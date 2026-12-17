@@ -316,6 +316,8 @@ def flow_detail(flow_id):
 def flow_update(flow_id):
     from .contracts.model import Flow
 
+    if services.hub is not None and services.hub.session() is not None:
+        return _error("有流程正在進行，請先停止再修改", 409)
     existing = _get_flow(flow_id)
     body = _json_body()
     if not body.get("id"):
@@ -538,7 +540,8 @@ def run_screenshot(run_id, name):
     if not RUN_ID.fullmatch(run_id) or not SHOT_NAME.fullmatch(name):
         raise Missing("找不到這張截圖")
     folder = paths.RUNS / run_id
-    allowed = set(sorted((p.name for p in paths.RUNS.iterdir() if p.is_dir()), reverse=True)[:1]) \
+    allowed = set(sorted((p.name for p in paths.RUNS.iterdir()
+                          if p.is_dir() and not p.name.startswith("_")), reverse=True)[:1]) \
         if paths.RUNS.is_dir() else set()
     session = services.hub.session() if services.hub is not None else None
     if session is not None and getattr(session, "id", None):

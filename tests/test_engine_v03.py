@@ -568,3 +568,119 @@ def test_rerun_p0_4_elements_loop_replays_only_current_item(tmp_path):
     h.reply("下載", option="do")
     assert h.end() == "done"
     assert [c[1] for c in drv.calls if c[0] == "click"] == ["doc-1", "doc-2", "doc-2", "doc-3"]
+
+
+def test_elements_loop_initial_and_between_items_repair_resume_and_replay_recoverable(tmp_path):
+    """獨立驗收迴歸（Critical #1 & #2）：初始掃描失敗 RETRY 恢復 running、項目間回頁失敗 RETRY 恢復，且 replay 中途失敗進修復不當掉。"""
+    class FlakyReplayDriver(ElementsSiteDriver):
+        def __init__(self):
+            self.pre_calls = 0
+            self.fail_initial_scan = True
+            self.fail_between = True
+            self.fail_pre_on_replay = True
+            self.fail_dl = True
+            super().__init__(back_works=True)
+
+        def _build_list_screen(self, items=None):
+            super()._build_list_screen(items)
+            self.screens["list"].append(_el("pre-btn", "button", "準備", (10, 10, 60, 24), role="button", text="準備"))
+
+        def similar(self, ref):
+            if self.fail_initial_scan:
+                self.fail_initial_scan = False
+                raise NotFound("清單還在載入")
+            return super().similar(ref)
+
+        def back(self):
+            if self.fail_between:
+                self.fail_between = False
+                raise DriverError("上一頁失敗")
+            super().back()
+
+        def click(self, ref):
+            if ref == "pre-btn":
+                self.pre_calls += 1
+                if self.pre_calls == 2 and self.fail_pre_on_replay:
+                    self.fail_pre_on_replay = False
+                    raise NotFound("重跑迴圈前步驟失敗")
+            super().click(ref)
+
+        def download(self, ref, folder, filename, timeout=120):
+            if self.fail_dl and ("click", "doc-2") in self.calls:
+                self.fail_dl = False
+                raise NotFound("下載一時失敗")
+            return super().download(ref, folder, filename, timeout=timeout)
+
+    d = _el_dict()
+    d["準備鈕"] = fake.Element(system="web", kind="button", cues=Cues(id="pre-btn", label="準備"))
+    flow = Flow.from_dict({
+        "id": "el-dl", "name": "下載PDF", "system": "web",
+        "start": {"system": "web", "url": "http://127.0.0.1/demo/list"},
+        "steps": [
+            {"id": "s1", "title": "開清單", "action": "open", "safe_point": True},
+            {"id": "s1b", "title": "點準備", "action": "click", "element": "準備鈕"},
+            {"id": "s2", "title": "對項目重複", "action": "loop", "loop": "elements",
+             "item": "項目連結", "pick": "all", "back": "back",
+             "anchor": {"url": "http://127.0.0.1:*/demo/list", "marker": "項目連結"},
+             "steps": [
+                 {"id": "s3", "title": "開內頁", "action": "click", "element": "@item"},
+                 {"id": "s4", "title": "下載", "action": "download", "element": "下載", "args": {"filename": "doc.csv"}},
+             ]},
+        ],
+    })
+    drv = FlakyReplayDriver()
+    h = Harness(tmp_path, flows=[flow], driver=drv, dictionary=d)
+    h.run("el-dl")
+
+    # 1. 初始掃描失敗 → RETRY → 必須恢復 running（若仍 failed，後續狀態與修復流程會錯）
+    err_init = h.wait("對項目重複", kind="error")
+    assert h.session.state.status == "failed"
+    h.session.answer(Answer(message=err_init.id, option="retry"))
+
+    # 2. 第 1 項完成後，回清單前 back() 失敗 → 進入 repair → RETRY 後繼續執行第 2 項
+    err_between = h.wait("上一頁失敗", kind="error", changed_from=err_init.id)
+    h.session.answer(Answer(message=err_between.id, option="retry"))
+
+    # 3. 第 2 項下載失敗 → RERUN_TO s3 → 重跑 s1b 時再度失敗（以前沒 catch 會當掉！）→ RETRY 後接續到 s3 逐步完成
+    err_dl = h.wait("下載", kind="error", changed_from=err_between.id)
+    h.session.answer(Answer(message=err_dl.id, option="rerun_to", values={"step": "s3"}))
+    err_replay = h.wait("準備鈕", kind="error", changed_from=err_dl.id)
+    assert any("重跑到別的步驟：第 4 步（開內頁）" in t for t in h.emit.texts())
+    assert all("重跑到別的步驟：s3" not in t for t in h.emit.texts())
+    h.session.answer(Answer(message=err_replay.id, option="retry"))
+    h.reply("開內頁", option="do")
+    h.reply("下載", option="do")
+    h.reply("開內頁", option="do")
+    h.reply("下載", option="do")
+    assert h.end() == "done"
+
+
+def test_item_element_never_exposes_raw_token_in_marks_or_error(tmp_path):
+    """獨立驗收迴歸（Major #2）：@item 輸入標記與出錯文字都不得出現 @item 字串。"""
+    class FailItemInputDriver(ElementsSiteDriver):
+        def input(self, ref, value):
+            raise NotFound("格子不能輸入")
+
+    drv = FailItemInputDriver()
+    flow = Flow.from_dict({
+        "id": "el-in", "name": "輸入項目", "system": "web",
+        "start": {"system": "web", "url": "http://127.0.0.1/demo/list"},
+        "steps": [
+            {"id": "s1", "title": "開清單", "action": "open", "safe_point": True},
+            {"id": "s2", "title": "對項目重複", "action": "loop", "loop": "elements",
+             "item": "項目連結", "pick": "all",
+             "steps": [
+                 {"id": "s3", "title": "填入目前項目", "action": "input", "element": "@item",
+                  "value": {"kind": "item"}},
+             ]},
+        ],
+    })
+    h = Harness(tmp_path, flows=[flow], driver=drv, dictionary=_el_dict())
+    h.run("el-in")
+    err = h.wait(kind="error")
+    marks_texts = [m["text"] for batch in h.emit.of("marks") for m in batch if m.get("text")]
+    assert any("訂單彙總 ← 訂單彙總" in t for t in marks_texts), marks_texts
+    assert all("@item" not in t for t in marks_texts), marks_texts
+    assert "@item" not in err.text and "目前這一個項目" in err.text
+    h.session.answer(Answer(message=err.id, option="stop"))
+    assert h.end() == "stopped"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from pathlib import Path
 from datetime import datetime
@@ -90,8 +91,7 @@ def parse_paste(text: str, columns: list[str] | None = None,
 
 def _is_number(value: str) -> bool:
     try:
-        float(value.replace(",", ""))
-        return True
+        return math.isfinite(float(value.replace(",", "").replace("，", "")))
     except ValueError:
         return False
 

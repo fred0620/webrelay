@@ -115,16 +115,18 @@ class ActionsMixin:
 
     def find(self, step: Step, mode: str, values: dict) -> Match | None:
         """找這一步的元素並畫標記；線索變了時依跑法處理（auto 記下、step 當場問）。"""
-        label = step.element
-        if step.action == "input":
-            label = f"{step.element} ← {self.value_of(step.value, values)}"
         if step.element == ITEM:
             el = getattr(self, "current_item", None)
             if el is None:
                 raise NotFound("目前沒有對應的迴圈項目")
+            item_name = el.label or "目前這一個項目"
+            text = f"{item_name} ← {self.value_of(step.value, values)}" if step.action == "input" else item_name
             self._highlight(el, True)
-            self.mark_element(el, text=(el.label or "項目") if step.action != "input" else label)
+            self.mark_element(el, text=text)
             return Match(element=el, used="id", confidence=1.0)
+        label = step.element
+        if step.action == "input":
+            label = f"{step.element} ← {self.value_of(step.value, values)}"
         if step.action == "input" and step.table is not None:
             match = self._find_table_slot(step, values)
             if match is None:
