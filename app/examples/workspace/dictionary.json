@@ -1,0 +1,64 @@
+{
+  "客戶": {
+    "system": "web",
+    "kind": "field",
+    "cues": {
+      "id": "customer",
+      "label": "客戶",
+      "role": "textbox"
+    },
+    "context": {
+      "url": "http://127.0.0.1:8765/demo/*"
+    }
+  },
+  "日期起": {
+    "system": "web",
+    "kind": "field",
+    "cues": {
+      "id": "date_from",
+      "label": "日期起",
+      "role": "textbox"
+    },
+    "context": {
+      "url": "http://127.0.0.1:8765/demo/*"
+    }
+  },
+  "執行": {
+    "system": "web",
+    "kind": "button",
+    "cues": {
+      "id": "run",
+      "label": "執行",
+      "role": "button",
+      "text": "執行"
+    },
+    "context": {
+      "url": "http://127.0.0.1:8765/demo/*"
+    }
+  },
+  "結果表": {
+    "system": "web",
+    "kind": "table",
+    "cues": {
+      "id": "result",
+      "label": "結果",
+      "role": "table"
+    },
+    "context": {
+      "url": "http://127.0.0.1:8765/demo/*"
+    }
+  },
+  "匯出": {
+    "system": "web",
+    "kind": "button",
+    "cues": {
+      "id": "export",
+      "label": "匯出",
+      "role": "button",
+      "text": "匯出"
+    },
+    "context": {
+      "url": "http://127.0.0.1:8765/demo/*"
+    }
+  }
+}

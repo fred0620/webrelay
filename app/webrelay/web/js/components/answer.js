@@ -59,7 +59,7 @@ function Options({ options, busy, answer, extra }) {
 }
 
 function MultiAnswer({ message, busy, answer }) {
-  const preset = new Set((message.payload && message.payload.selected) || []);
+  const preset = new Set((message.payload && (message.payload.selected || message.payload.defaults)) || []);
   const [checked, setChecked] = useState(() => Object.fromEntries((message.options || []).map((o) => [o.id, preset.has(o.id)])));
   const submit = () => {
     const values = {};
@@ -77,7 +77,7 @@ function MultiAnswer({ message, busy, answer }) {
 }
 
 function TextAnswer({ message, busy, answer }) {
-  const [text, setText] = useState((message.payload && message.payload.value) || "");
+  const [text, setText] = useState((message.payload && (message.payload.value || message.payload.default)) || "");
   const ref = useRef(null);
   useEffect(() => { ref.current?.focus(); }, []);
   const submit = () => {

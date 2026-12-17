@@ -23,6 +23,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 from . import __version__, logs, paths
 from .logs import clean as log_text
@@ -46,6 +47,15 @@ HOME_ID = hashlib.sha256(str(paths.HOME).encode("utf-8")).hexdigest()[:16]  # �
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
+
+
+def _register_demo() -> None:
+    """示範網站（/demo）：沒有 SAP 或真的網頁系統時也能練習建立與執行。受同樣的 Host 檢查與 CSP 保護。"""
+    from .demo import bp as demo_bp
+    app.register_blueprint(demo_bp)
+
+
+_register_demo()
 
 _clients: dict[str, float] = {}
 _live: dict[str, int] = {}        # 保持連線中的頁面 → 連線數
@@ -225,14 +235,257 @@ def bye():
 
 
 # ---------- 功能：在這裡加上這個工具自己的 API ----------
+# 介面見 docs/contracts.md 第 6 節。各部分由 configure() 接上（啟動時用真的，測試時可換成假的）。
 
-@app.post("/api/example")
-def example():
-    """範例：回傳收到的文字。實作時換成真正的功能，日誌只記數量和代號，不記內容。"""
+SESSION_EVENT_PING_SECONDS = 15
+RUN_ID = re.compile(r"[\w-]{1,100}")
+SHOT_NAME = re.compile(r"[\w-]{1,80}\.png")
+RECENT_RUNS = 20
+
+
+class Services:
+    store = None      # contracts.ports.FlowStore
+    engine = None     # contracts.ports.Engine
+    hub = None        # webrelay.hub.Hub
+    derive = None     # 模組：form_spec、chart_spec、parse_paste
+
+
+services = Services()
+
+
+def configure(store, engine, hub, derive) -> None:
+    services.store, services.engine, services.hub, services.derive = store, engine, hub, derive
+
+
+def _need(name: str):
+    value = getattr(services, name)
+    if value is None:
+        raise Missing("工具還在啟動，請稍後再試")
+    return value
+
+
+def _flow_summary(flow) -> dict:
+    store = _need("store")
+    runs = store.runs(flow.id, limit=1)
+    last = runs[0] if runs else None
+    return {"id": flow.id, "name": flow.name, "system": flow.system, "steps": _count_steps(flow.steps),
+            "updated_at": flow.updated_at, "updated_by": flow.updated_by,
+            "last_run": {"status": last.status, "ended_at": last.ended_at or last.started_at} if last else None}
+
+
+def _count_steps(steps) -> int:
+    return sum(1 + _count_steps(s.steps) for s in steps)
+
+
+def _get_flow(flow_id: str):
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", flow_id):
+        raise Missing("找不到這個流程")
+    try:
+        return _need("store").get_flow(flow_id)
+    except KeyError:
+        raise Missing("找不到這個流程") from None
+
+
+@app.get("/api/flows")
+def flows():
+    items = sorted(_need("store").list_flows(), key=lambda f: f.updated_at or "", reverse=True)
+    return jsonify([_flow_summary(f) for f in items])
+
+
+@app.get("/api/flows/<flow_id>")
+def flow_detail(flow_id):
+    flow = _get_flow(flow_id)
+    derive = _need("derive")
+    dictionary = _need("store").dictionary()
+    return jsonify({"flow": flow.to_dict(), "form": derive.form_spec(flow).to_dict(),
+                    "chart": derive.chart_spec(flow, dictionary).to_dict()})
+
+
+@app.delete("/api/flows/<flow_id>")
+def flow_delete(flow_id):
+    flow = _get_flow(flow_id)
+    _need("store").delete_flow(flow.id)
+    log.info("刪除流程 %s", log_text(flow.id))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/flows/<flow_id>/parse")
+def flow_parse(flow_id):
+    flow = _get_flow(flow_id)
+    text = str(_json_body().get("text", ""))
+    if len(text) > 5_000_000:
+        raise ValueError("貼上的內容太大")
+    form = _need("derive").form_spec(flow)
+    columns = (form.paste or {}).get("columns") or [f["name"] for f in form.fields] or None
+    result = _need("derive").parse_paste(text, columns=columns, variables=flow.variables)
+    log.info("解析貼上 rows=%d errors=%d", len(result.get("rows", [])), len(result.get("errors", [])))
+    return jsonify(result)
+
+
+@app.get("/api/dictionary")
+def dictionary():
+    store = _need("store")
+    return jsonify({"elements": {k: v.to_dict() for k, v in store.dictionary().items()},
+                    "pending": [u.to_dict() for u in store.pending()],
+                    "usage": store.usage()})
+
+
+@app.post("/api/dictionary/pending/<update_id>")
+def dictionary_decide(update_id):
+    if not re.fullmatch(r"[\w-]{1,64}", update_id):
+        raise Missing("找不到這筆更新")
+    approve = bool(_json_body().get("approve"))
+    try:
+        _need("store").decide(update_id, approve)
+    except KeyError:
+        raise Missing("找不到這筆更新") from None
+    log.info("字典更新 %s approve=%s", log_text(update_id), approve)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/session")
+def session_get():
+    hub = _need("hub")
+    session = hub.session()
+    return jsonify(session.snapshot() if session is not None else None)
+
+
+@app.post("/api/session")
+def session_start():
     body = _json_body()
-    text = str(body.get("text", ""))[:1000]
-    log.info("範例請求 length=%d", len(text))
-    return jsonify({"echo": text})
+    engine, hub = _need("engine"), _need("hub")
+    kind = body.get("kind")
+    try:
+        if kind == "build":
+            flow_id = body.get("flow")
+            if flow_id is not None:
+                flow_id = _get_flow(str(flow_id)).id
+            session = engine.start_build(hub.emit, flow_id)
+        elif kind == "run":
+            flow = _get_flow(str(body.get("flow", "")))
+            rows = body.get("rows") or [{}]
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or len(rows) > 5000:
+                raise ValueError("輸入資料格式不正確")
+            rows = [{str(k)[:100]: str(v)[:2000] for k, v in r.items()} for r in rows]
+            mode = body.get("mode", "auto")
+            if mode not in ("auto", "step"):
+                raise ValueError("跑法只能是全自動或逐步確認")
+            session = engine.start_run(hub.emit, flow.id, rows, mode)
+        else:
+            raise ValueError("不知道要建立還是執行")
+    except RuntimeError:
+        return _error("已經有一個流程在進行，請先停止", 409)
+    log.info("開始 session kind=%s", log_text(kind))
+    return jsonify({"id": session.id})
+
+
+@app.post("/api/session/answer")
+def session_answer():
+    from .contracts.messages import Answer
+
+    session = _need("hub").session()
+    if session is None:
+        raise Missing("目前沒有進行中的流程")
+    answer = Answer.from_dict(_json_body())
+    if not answer.message:
+        raise ValueError("回答缺少對應的訊息")
+    session.answer(answer)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/session/control")
+def session_control():
+    body = _json_body()
+    hub = _need("hub")
+    action = body.get("action")
+    if action == "stop":
+        hub.stop()
+    elif action == "view":
+        hub.set_view(str(body.get("view", "")))
+    elif action == "width":
+        hub.set_width(body.get("width"))
+    else:
+        raise ValueError("不認得的控制")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/session/events")
+def session_events():
+    """SSE：側邊欄、浮動對話框、標記層都連這條。也算是頁面保持連線（取代 /api/live）。"""
+    client = request.args.get("client", "")
+    if not re.fullmatch(r"[\w\-]{1,64}", client):
+        raise ValueError("連線代號不正確")
+    hub = _need("hub")
+    with _clients_lock:
+        if client not in _clients and len(_clients) >= MAX_CLIENTS:
+            return _error("開啟的頁面太多，請關閉一些分頁", 429)
+        _clients[client] = time.time()
+        _live[client] = _live.get(client, 0) + 1
+    q = hub.subscribe()
+
+    def stream():
+        import queue as queue_module
+        try:
+            yield "retry: 2000\n\n"
+            while True:
+                try:
+                    name, data = q.get(timeout=SESSION_EVENT_PING_SECONDS)
+                except queue_module.Empty:
+                    yield ": ping\n\n"
+                else:
+                    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                    yield f"event: {name}\ndata: {payload}\n\n"
+                with _clients_lock:
+                    _clients[client] = time.time()
+        finally:
+            hub.unsubscribe(q)
+            with _clients_lock:
+                if client in _live:
+                    _live[client] -= 1
+                    if _live[client] <= 0:
+                        del _live[client]
+                        _clients.pop(client, None)
+
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/runs/<run_id>/<name>")
+def run_screenshot(run_id, name):
+    """出錯截圖。只開放最近幾次執行的資料夾，檔名只允許固定格式。"""
+    if not RUN_ID.fullmatch(run_id) or not SHOT_NAME.fullmatch(name):
+        raise Missing("找不到這張截圖")
+    folder = paths.RUNS / run_id
+    recent = sorted((p.name for p in paths.RUNS.iterdir() if p.is_dir()), reverse=True)[:RECENT_RUNS] \
+        if paths.RUNS.is_dir() else []
+    if run_id not in recent or not (folder / name).is_file():
+        raise Missing("找不到這張截圖")
+    return send_from_directory(folder, name, mimetype="image/png")
+
+
+@app.post("/api/output/open")
+def output_open():
+    """用檔案總管開產出資料夾。只開這個固定的資料夾。"""
+    import subprocess
+    import sys
+
+    paths.OUTPUT.mkdir(parents=True, exist_ok=True)
+    target = str(paths.OUTPUT)
+    if sys.platform == "win32":
+        os.startfile(target)  # noqa: S606 固定的本機資料夾
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", target])  # noqa: S603,S607
+    else:
+        subprocess.Popen(["xdg-open", target])  # noqa: S603,S607
+    return jsonify({"ok": True})
+
+
+@app.get("/api/shell")
+def shell_info():
+    hub = services.hub
+    if hub is None:
+        return jsonify({"available": False, "view": "sidebar", "scale": 1, "screen": [0, 0, 0, 0]})
+    return jsonify(hub.shell_info())
 
 
 # ---------- 啟動與自動結束 ----------
@@ -310,7 +563,12 @@ def _pick_port(start: int) -> tuple[int, bool]:
     raise OSError(f"連接埠 {start} 到 {start + PORT_RANGE - 1} 都被其他程式佔用")
 
 
-def serve(port: int = 8765, open_browser: bool = True) -> None:
+def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> None:
+    """啟動本機服務。
+
+    desktop=True 且能開桌面視窗時：服務在背景執行緒，主執行緒交給外殼（pywebview 一定要在主執行緒），
+    側邊欄關掉就結束整個工具。不能開桌面視窗時退回原本的做法：開瀏覽器，頁面全部關閉後自動結束。
+    """
     paths.prepare()
     logs.setup(paths.LOGS)
     for attempt in range(3):
@@ -323,8 +581,25 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
             return
         if attempt == 0:
             shutil.rmtree(paths.UPLOADS, ignore_errors=True)  # 清掉上次異常結束留下的暫存
-        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉瀏覽器頁面，或關閉這個視窗。\n", flush=True)
-        log.info("啟動 version=%s port=%d", __version__, chosen)
+        shell = _make_shell(desktop and open_browser)
+        _wire(shell)
+        print(f"\n  WebRelay {__version__} 已啟動：{url}\n  使用完畢後關閉工具視窗，或關閉這個視窗。\n", flush=True)
+        log.info("啟動 version=%s port=%d desktop=%s", __version__, chosen, bool(shell and shell.available))
+        if shell is not None and shell.available:
+            try:
+                server = make_server("127.0.0.1", chosen, app, threaded=True)
+            except OSError:  # 兩次啟動幾乎同時發生，等一下再判斷
+                time.sleep(1)
+                continue
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                shell.start(url)
+            finally:
+                if services.hub is not None:
+                    services.hub.stop()  # 關掉流程與它開的瀏覽器，再結束
+                    time.sleep(0.5)
+                _shutdown("工具視窗已關閉")
+            return
         if open_browser:
             threading.Timer(0.8, webbrowser.open, args=(url,)).start()
             threading.Thread(target=_watch_clients, daemon=True).start()
@@ -334,3 +609,18 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         except (OSError, SystemExit):  # 兩次啟動幾乎同時發生，等一下再判斷
             time.sleep(1)
     raise SystemExit("無法啟動工具，請關閉其他視窗後再試一次。")
+
+
+def _make_shell(prefer: bool):
+    """能開桌面視窗就回 DesktopShell，否則回 BrowserShell（只提供狀態，不負責開瀏覽器）。"""
+    try:
+        from .shell import make_shell
+        return make_shell(prefer=prefer)
+    except Exception:  # noqa: BLE001 外殼壞掉時一樣可以用瀏覽器
+        log.exception("外殼無法建立，改用瀏覽器")
+        return None
+
+
+def _wire(shell) -> None:
+    from .wiring import wire
+    wire(shell)

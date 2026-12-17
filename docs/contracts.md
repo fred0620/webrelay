@@ -60,6 +60,25 @@
 - 選項 id 是固定字串，前端不解讀意思；只有 `tone` 影響外觀。
 - 前端可另外送的控制（不是回答訊息）：`POST /api/session/control`，`{"action": "stop" | "view", "view": ...}`；重跑到某步用回答 error 訊息的方式（`option: "rerun_to"`, `values: {"step": "s3"}`），步驟分頁的按鈕也走這條。
 
+### 訊息 payload 慣例（第 2、6 部分實作後確定）
+
+| 訊息 | payload |
+|---|---|
+| text | `default`：預設文字（前端也接受 `value`） |
+| multi | `defaults`：預設勾選的選項 id（前端也接受 `selected`） |
+| point | `waiting: true` |
+| progress | `step`、`row`、`rows` |
+| check | `rules: [{label, ok, actual}]`、`ok`、`table: {columns, rows}` |
+| error | `step`、`reason`（not_found／ambiguous／timeout／error）、`screenshot`（可直接放進 img 的網址） |
+| done | `outputs`（檔名清單）、`rows` |
+
+選項 id 的完整對照在 `engine/text.py`。前端不解讀選項 id，只依 `tone` 決定外觀；唯一的例外是步驟分頁的「重跑到這一步」，送 `option: "rerun_to"`、`values: {step}`。
+
+### 外觀切換不會來回打轉
+
+- 引擎要求切換（例如出錯）→ 發 `view` 事件 → 整合層叫外殼切視窗，側邊欄頁面收到後回送一次 control view。
+- 頁面送 control view → 整合層叫外殼切視窗、引擎更新 state；**不再發 `view` 事件**，只發 `state`。
+
 ## 5. SSE 事件
 
 `GET /api/session/events?client=<代號>`（同時算是頁面保持連線，取代 `/api/live` 的作用）。一連上就重播 `snapshot()`：依序送 `state`、全部 `message`、`steps`、`marks`。之後每個事件一行 `event: <名稱>`＋`data: <JSON>`。事件清單見 `contracts/messages.py` 檔尾。
@@ -79,11 +98,11 @@
 | POST | `/api/session` | `{kind: "build", flow?}` 或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
-| POST | `/api/session/control` | `{action: "stop"}` 或 `{action: "view", view}` | `{ok}` |
+| POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |
 | GET | `/api/session/events` | `?client=` | SSE |
 | GET | `/api/runs/<run id>/<檔名>.png` | — | 截圖（只限目前或最近一次 session 的資料夾、檔名只允許 `[\w-]+\.png`） |
 | POST | `/api/output/open` | — | 用檔案總管開 `workspace/output`（只開這個固定資料夾） |
-| GET | `/api/shell` | — | `Shell.info()`；沒有外殼時 `{available: false, view, scale: 1, ...}` |
+| GET | `/api/shell` | — | `Shell.info()`，另有 `escape: "global"\|"window"`（window 時前端自己聽連按兩下 Esc）；沒有外殼時 `{available: false, view, scale: 1, screen: [0,0,0,0], ...}` |
 | — | `/demo/...` | — | 示範網站（第 3 部分提供 Flask Blueprint，第 7 部分註冊） |
 
 ## 7. 頁面
