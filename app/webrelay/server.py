@@ -312,6 +312,42 @@ def flow_detail(flow_id):
                     "chart": derive.chart_spec(flow, dictionary).to_dict()})
 
 
+@app.put("/api/flows/<flow_id>")
+def flow_update(flow_id):
+    from .contracts.model import Flow
+
+    existing = _get_flow(flow_id)
+    body = _json_body()
+    if not body.get("id"):
+        body["id"] = existing.id
+    elif body.get("id") != existing.id:
+        return jsonify({"error": "流程代號不能修改", "problems": [{"step": None, "message": "流程代號不能修改"}]}), 400
+    try:
+        flow = Flow.from_dict(body)
+    except (ValueError, TypeError):
+        return jsonify({"error": "流程資料格式不正確", "problems": [{"step": None, "message": "流程資料格式不正確"}]}), 400
+    if not flow.updated_by:
+        flow.updated_by = existing.updated_by
+    store = _need("store")
+    derive = _need("derive")
+    dictionary = store.dictionary()
+    validator = getattr(derive, "validate_problems", None)
+    if validator is None:
+        from .model.validate import validate_problems as validator
+    problems = validator(flow, dictionary)
+    if problems:
+        return jsonify({"error": "；".join(p["message"] for p in problems), "problems": problems}), 400
+    try:
+        saved = store.save_flow(flow)
+    except UserError as exc:
+        return jsonify({"error": str(exc), "problems": [{"step": None, "message": str(exc)}]}), 400
+    except ValueError:
+        return jsonify({"error": "流程資料不正確", "problems": [{"step": None, "message": "流程資料不正確"}]}), 400
+    log.info("更新流程 %s", log_text(saved.id))
+    return jsonify({"flow": saved.to_dict(), "form": derive.form_spec(saved).to_dict(),
+                    "chart": derive.chart_spec(saved, dictionary).to_dict()})
+
+
 @app.delete("/api/flows/<flow_id>")
 def flow_delete(flow_id):
     flow = _get_flow(flow_id)
@@ -371,7 +407,16 @@ def session_start():
             flow_id = body.get("flow")
             if flow_id is not None:
                 flow_id = _get_flow(str(flow_id)).id
-            session = engine.start_build(hub.emit, flow_id)
+            step_id = body.get("step")
+            if step_id is not None:
+                step_id = str(step_id)
+                if not re.fullmatch(r"[\w-]{1,64}", step_id):
+                    raise UserError("步驟代號不正確")
+                if flow_id is None:
+                    raise UserError("重新指定元素要提供流程代號")
+                session = engine.start_build(hub.emit, flow_id, step_id=step_id)
+            else:
+                session = engine.start_build(hub.emit, flow_id)
         elif kind == "run":
             flow = _get_flow(str(body.get("flow", "")))
             rows = body.get("rows") or [{}]
@@ -496,6 +541,8 @@ def run_screenshot(run_id, name):
     allowed = set(sorted((p.name for p in paths.RUNS.iterdir() if p.is_dir()), reverse=True)[:1]) \
         if paths.RUNS.is_dir() else set()
     session = services.hub.session() if services.hub is not None else None
+    if session is not None and getattr(session, "id", None):
+        allowed.add(session.id)
     record = getattr(session, "record", None)
     if record is not None:
         allowed.add(record.id)

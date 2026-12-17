@@ -10,7 +10,7 @@ from .derive import chart_spec, form_spec, step_states
 from .ids import new_flow_id, new_step_id
 from .paste import parse_paste, read_excel_rows, validate_rows
 from .store import FileStore
-from .validate import validate
+from .validate import validate, validate_problems
 
 __all__ = ["FileStore", "chart_spec", "form_spec", "new_flow_id", "new_step_id", "parse_paste",
-           "read_excel_rows", "step_states", "validate", "validate_rows"]
+           "read_excel_rows", "step_states", "validate", "validate_problems", "validate_rows"]

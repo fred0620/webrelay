@@ -4,12 +4,14 @@
 """
 from __future__ import annotations
 
+import fnmatch
 import re
 from datetime import datetime
 from typing import Iterable, Iterator
+from urllib.parse import urlsplit
 
 from ..contracts.messages import StepState
-from ..contracts.model import Cues, Flow, Step
+from ..contracts.model import Anchor, Cues, Flow, ITEM, Step
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
@@ -138,7 +140,7 @@ def looks_like_save(*texts: str | None) -> bool:
 
 def badges(step: Step) -> list[str]:
     out = []
-    if step.value and step.value.kind in ("var", "column"):
+    if step.value and step.value.kind in ("var", "column", "item"):
         out.append("var")
     if step.action == "loop":
         out.append("loop")
@@ -161,6 +163,39 @@ def step_states(flow: Flow, status: dict[str, str]) -> list[StepState]:
     return out
 
 
+# ---------- 錨點比對 ----------
+
+_LOCAL_PORT = re.compile(r"^(https?://(?:127\.0\.0\.1|localhost))(?::(?:\d+|\*))?(?=/|$)", re.IGNORECASE)
+
+
+def normalize_url(url: str) -> str:
+    raw = (url or "").split("#", 1)[0].split("?", 1)[0]
+    return _LOCAL_PORT.sub(r"\1", raw)
+
+
+def anchor_matches(anchor: Anchor | None, sig: dict | None) -> bool:
+    """比對目前頁面特徵是否符合迴圈起點頁的 Anchor（只比 URL／交易代碼／標題；marker 由呼叫端定位）。"""
+    if anchor is None or sig is None:
+        return True
+    if anchor.url:
+        sig_url = (sig.get("url") or "").split("#", 1)[0].split("?", 1)[0]
+        a_clean = anchor.url.split("#", 1)[0].split("?", 1)[0]
+        if a_clean.startswith("/"):
+            if not fnmatch.fnmatch(urlsplit(sig_url).path, a_clean):
+                return False
+        elif not (fnmatch.fnmatch(normalize_url(sig_url), normalize_url(a_clean))
+                  or fnmatch.fnmatch(sig_url, a_clean)):
+            return False
+    if anchor.tcode:
+        if (sig.get("tcode") or "").strip().casefold() != anchor.tcode.strip().casefold():
+            return False
+    if not anchor.url and not anchor.tcode and anchor.title:
+        sig_title = (sig.get("title") or "").strip()
+        if sig_title and anchor.title.strip() not in sig_title and not fnmatch.fnmatch(sig_title, anchor.title):
+            return False
+    return True
+
+
 # ---------- 草稿 ----------
 
 NEEDS_ELEMENT = {"input", "click", "read", "download", "copy_table", "special"}
@@ -178,8 +213,12 @@ def _complete(step: Step) -> bool:
         return False
     if step.action == "key" and not step.args.get("key"):
         return False
-    if step.action == "loop" and not (step.over and step.steps):
-        return False
+    if step.action == "loop":
+        if not step.steps:
+            return False
+        if step.loop == "elements":
+            return bool(step.item)
+        return bool(step.over)
     return True
 
 

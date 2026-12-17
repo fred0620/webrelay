@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..contracts.model import Cues, Element, Flow, PendingUpdate, RunRecord
+from ..contracts.model import Cues, Element, Flow, ITEM, PendingUpdate, RunRecord
 from ..logs import clean, log
 from .ids import FLOW_ID, is_reserved, walk_steps
 from .validate import validate
@@ -213,15 +213,17 @@ class FileStore:
         log.info("審核字典更新 update=%s approve=%s", clean(update_id), approve)
 
     def usage(self) -> dict[str, list[str]]:
-        """元素名稱 → 用到它的流程 id（步驟元素、迴圈子步驟、檢查規則與要顯示的元素）。"""
+        """元素名稱 → 用到它的流程 id（步驟元素、迴圈代表項目／起點元素、表格新增按鈕、檢查規則與要顯示的元素）。"""
         out: dict[str, set[str]] = {}
         for flow in self.list_flows():
             for step in walk_steps(flow.steps):
-                names = [step.element]
+                names = [step.element, step.item,
+                         step.anchor.marker if step.anchor else None,
+                         step.table.button if step.table else None]
                 if step.check is not None:
                     names += [r.element for r in step.check.rules] + list(step.check.show)
                 for name in names:
-                    if name:
+                    if name and name != ITEM:
                         out.setdefault(name, set()).add(flow.id)
         return {k: sorted(v) for k, v in sorted(out.items())}
 

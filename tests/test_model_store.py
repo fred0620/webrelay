@@ -131,10 +131,24 @@ def test_reject_keeps_dictionary_and_unknown_update_raises(store):
 def test_usage_walks_loop_steps_and_checks(store):
     store.save_flow(fake.demo_flow())
     store.save_flow(loop_flow())
+    el_flow = Flow.from_dict({
+        "id": "el-flow", "name": "項目迴圈", "sources": [{"name": "表", "kind": "paste"}],
+        "steps": [
+            {"id": "s1", "action": "loop", "loop": "elements", "item": "匯出",
+             "anchor": {"marker": "結果表"},
+             "steps": [{"id": "s2", "action": "click", "element": "@item"}]},
+            {"id": "s3", "action": "input", "element": "客戶",
+             "value": {"kind": "fixed", "value": "A"},
+             "table": {"overflow": "button", "button": "執行"}},
+        ],
+    })
+    store.save_flow(el_flow)
     usage = store.usage()
     assert usage["日期起"] == ["loop-flow"]                 # 只在迴圈子步驟裡
-    assert usage["結果表"] == ["demo-orders", "loop-flow"]   # 檢查規則的元素也算
-    assert usage["執行"] == ["demo-orders", "loop-flow"]
+    assert usage["結果表"] == ["demo-orders", "el-flow", "loop-flow"]   # 檢查規則與 anchor.marker 都算
+    assert usage["執行"] == ["demo-orders", "el-flow", "loop-flow"]     # table.button 也算
+    assert usage["匯出"] == ["demo-orders", "el-flow"]                  # loop.item 也算
+    assert "@item" not in usage
 
 
 def test_save_run_and_runs_filter_sorted_newest_first(store, tmp_path):

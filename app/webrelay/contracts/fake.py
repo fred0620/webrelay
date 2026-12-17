@@ -18,7 +18,7 @@ from typing import Any
 from .driver import (Ambiguous, Box, Capabilities, Match, NotFound, ScannedElement, Table, Unsupported,
                      UserAction)
 from .messages import Answer
-from .model import Context, Cues, Element, Flow, Output, PendingUpdate, RunRecord, Start
+from .model import Context, Cues, Element, Flow, ITEM, Output, PendingUpdate, RunRecord, Start
 from .ports import ClearPlan
 
 
@@ -72,13 +72,15 @@ class FakeDriver:
                     el.ref = new
                     el.cues.id = new
 
-    def push_user(self, ref: str | None, kind: str = "click", value: str | None = None) -> None:
+    def push_user(self, ref: str | None, kind: str = "click", value: str | None = None,
+                  *, intercepted: bool = False, before: str | None = None) -> None:
         """排一個使用者操作給 watch_user；ref=None 代表逾時。"""
         if ref is None:
             self.user_queue.append(None)
             return
         el = self._find_ref(ref, any_screen=True)
-        self.user_queue.append(UserAction(kind=kind, element=copy.deepcopy(el), value=value))
+        self.user_queue.append(UserAction(kind=kind, element=copy.deepcopy(el), value=value,
+                                          intercepted=intercepted, before=before))
 
     # Driver
     def capabilities(self) -> Capabilities:
@@ -324,8 +326,14 @@ class MemoryStore:
 
         def walk(flow_id, steps):
             for s in steps:
-                if s.element:
-                    out.setdefault(s.element, []).append(flow_id)
+                names = [s.element, s.item,
+                         s.anchor.marker if s.anchor else None,
+                         s.table.button if s.table else None]
+                if s.check is not None:
+                    names += [r.element for r in s.check.rules] + list(s.check.show)
+                for name in names:
+                    if name and name != ITEM:
+                        out.setdefault(name, []).append(flow_id)
                 walk(flow_id, s.steps)
         for f in self.flows.values():
             walk(f.id, f.steps)

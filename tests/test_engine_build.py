@@ -194,49 +194,73 @@ def test_manual_without_actions_becomes_manual_step(h):
     assert h.emit.of("steps")[-1][1]["action"] == "manual"
 
 
-def test_loop_setup_wraps_contiguous_steps(h):
+def test_loop_rows_build_at_start_and_end_loop(h):
     start_web(h)
-    for ref, name in (("customer", "客戶"), ("run", "執行")):
-        h.reply("下一步", option="auto")
-        h.reply("要我做什麼", option="input" if ref == "customer" else "click")
-        pick(h, ref, name)
-        if ref == "customer":
-            h.reply("值從哪裡來", values={"kind": "Excel 欄位", "source": "客戶清單", "column": "客戶"})
-            h.reply("試做時「客戶」要填什麼", text="C001")
-        h.reply("看起來對嗎", option="yes")
-    h.reply("下一步", option="loop")
+    h.reply("下一步", option="loop_rows")
     h.reply("對什麼重複", option="paste")
     h.reply("清單取個名字", text="客戶清單")
-    h.reply("從哪一步到哪一步", s3=True)
-    # 只選一步也算連續；先試不連續的
-    h.wait("下一步")
+    # 迴圈裡有「這一輪結束」，且不能再建巢狀迴圈
+    nxt = h.wait("下一步")
+    opt_ids = [o.id for o in nxt.options]
+    assert "end_loop" in opt_ids and "loop_rows" not in opt_ids and "loop_elements" not in opt_ids
+    h.session.answer(Answer(message=nxt.id, option="auto"))
+    h.reply("要我做什麼", option="input")
+    pick(h, "customer", "客戶")
+    h.reply("值從哪裡來", values={"kind": "清單的某一欄", "source": "客戶清單", "column": "客戶"})
+    h.reply("表格的下一列", option="no")
+    h.reply("試做時「客戶」要填什麼", text="C001")
+    h.reply("看起來對嗎", option="yes")
+    h.reply("下一步", option="auto")
+    h.reply("要我做什麼", option="click")
+    pick(h, "run", "執行")
+    h.reply("看起來對嗎", option="yes")
+    h.reply("下一步", option="end_loop")
     h.reply("下一步", option="finish")
     h.reply("流程建好了", option="save")
-    h.end()
+    assert h.end() == "done"
     flow = next(f for f in h.store.flows.values() if f.id != "demo-orders")
-    assert [s.action for s in flow.steps] == ["open", "input", "loop"]
-    assert flow.steps[2].over == "客戶清單" and [s.id for s in flow.steps[2].steps] == ["s3"]
+    assert [s.action for s in flow.steps] == ["open", "loop"]
+    assert flow.steps[1].loop == "rows" and flow.steps[1].over == "客戶清單"
+    assert [s.action for s in flow.steps[1].steps] == ["input", "click"]
     assert [(s.name, s.kind) for s in flow.sources] == [("客戶清單", "paste")]
 
 
-def test_loop_rejects_gap(h):
+def test_loop_elements_build_and_no_nesting(h):
+    h.driver.screens["query"].extend([
+        fake._el("pdf-1", "link", "訂單甲.pdf", (50, 300, 120, 24), role="link", text="訂單甲.pdf"),
+        fake._el("pdf-2", "link", "訂單乙.pdf", (50, 340, 120, 24), role="link", text="訂單乙.pdf"),
+    ])
     start_web(h)
-    for action, ref in (("click", "customer"), ("click", "date_from"), ("click", "run")):
-        h.reply("下一步", option="auto")
-        h.reply("要我做什麼", option=action)
-        pick(h, ref, ref)
-        h.reply("看起來對嗎", option="yes")
-    h.reply("下一步", option="loop")
-    h.reply("對什麼重複", option="paste")
-    h.reply("清單取個名字", text="")
-    h.reply("從哪一步到哪一步", s2=True, s4=True)
-    h.wait("從哪一步到哪一步")
-    assert "連在一起" in h.emit.texts()[-1]
-    h.reply("從哪一步到哪一步", s2=True, s3=True)
-    h.wait("下一步")
-    steps = h.emit.of("steps")[-1]
-    assert [(s["id"], s["depth"]) for s in steps] == [("s1", 0), ("s5", 0), ("s2", 1), ("s3", 1), ("s4", 0)]
-    assert "loop" in steps[1]["badges"]
+    h.reply("下一步", option="loop_elements")
+    msg = h.wait("請在畫面上點其中一個項目")
+    h.driver.push_user("pdf-1")
+    similar_msg = h.wait("找得對嗎", changed_from=msg.id)
+    assert "2 個項目" in similar_msg.text and "訂單甲.pdf" in similar_msg.text and "訂單乙.pdf" in similar_msg.text
+    marks = [m for m in h.emit.of("marks") if len(m) == 2 and m[0]["text"] == "1"]
+    assert marks and marks[0][1]["text"] == "2"
+    h.session.answer(Answer(message=similar_msg.id, option="yes"))
+    h.reply("取個名字", text="PDF連結")
+    h.reply("執行時要怎麼選", option="ask")
+    # 在元素迴圈內指元素可選「目前這一個項目」，且選單裡不能有巢狀迴圈
+    nxt = h.wait("下一步")
+    assert "loop_elements" not in [o.id for o in nxt.options] and "end_loop" in [o.id for o in nxt.options]
+    h.session.answer(Answer(message=nxt.id, option="auto"))
+    h.reply("要我做什麼", option="input")
+    h.reply("請在畫面上點", option="use_item")
+    val_form = h.wait("值從哪裡來")
+    assert "項目的文字" in val_form.fields[0].options
+    h.session.answer(Answer(message=val_form.id, values={"kind": "項目的文字"}))
+    h.reply("看起來對嗎", option="yes")
+    h.reply("下一步", option="end_loop")
+    h.reply("下一步", option="finish")
+    assert any("已經在起點頁" in t for t in h.emit.texts())
+    h.reply("流程建好了", option="save")
+    assert h.end() == "done"
+    flow = next(f for f in h.store.flows.values() if f.id != "demo-orders")
+    loop = flow.steps[1]
+    assert loop.loop == "elements" and loop.item == "PDF連結" and loop.pick == "ask"
+    assert loop.anchor and loop.anchor.marker == "PDF連結"
+    assert loop.steps[0].element == "@item" and loop.steps[0].value.kind == "item"
 
 
 class SapDriver(fake.FakeDriver):

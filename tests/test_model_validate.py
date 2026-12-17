@@ -3,7 +3,7 @@ from datetime import datetime
 
 from webrelay.contracts import fake
 from webrelay.contracts.model import Flow
-from webrelay.model import new_flow_id, new_step_id, validate
+from webrelay.model import new_flow_id, new_step_id, validate, validate_problems
 
 DICT = fake.demo_dictionary()
 
@@ -138,3 +138,39 @@ def test_new_step_id_counts_loop_children():
                  {"id": "s2", "action": "loop", "steps": [{"id": "s7", "action": "open"}]},
                  {"id": "custom", "action": "open"}])
     assert new_step_id(flow) == "s8"
+
+
+def test_validate_problems_elements_loop_and_item():
+    bad = make([
+        {"id": "s1", "action": "click", "element": "@item"},
+        {"id": "s2", "action": "input", "element": "客戶", "value": {"kind": "item"}},
+        {"id": "s3", "action": "loop", "loop": "elements", "anchor": {"marker": "缺元素"}},
+        {"id": "s4", "action": "loop", "loop": "elements", "item": "匯出", "steps": [
+            {"id": "s5", "action": "click", "element": "@item"},
+            {"id": "s6", "action": "input", "element": "客戶", "value": {"kind": "item"}},
+        ]},
+    ])
+    probs = validate_problems(bad, DICT)
+    by_step = {(p["step"], p["message"]) for p in probs}
+    assert any(s == "s1" and "元素迴圈" in m for s, m in by_step)
+    assert any(s == "s2" and "項目的文字" in m for s, m in by_step)
+    assert any(s == "s3" and "代表項目" in m for s, m in by_step)
+    assert any(s == "s3" and "缺元素" in m for s, m in by_step)
+    assert not any(s in ("s4", "s5", "s6") for s, _ in by_step)
+
+
+def test_validate_table_fill_and_step_args():
+    bad = make([
+        {"id": "s1", "action": "click", "element": "執行", "table": {"overflow": "scroll"}},
+        {"id": "s2", "action": "input", "element": "客戶", "value": {"kind": "fixed", "value": "A"},
+         "table": {"start_row": -1, "overflow": "button", "every": 2}},
+        {"id": "s3", "action": "input", "element": "客戶", "value": {"kind": "fixed", "value": "B"},
+         "args": {"timeout": 0, "retries": -1, "min_confidence": 1.5, "cues": ["bogus"], "wait_ready": "yes"}},
+        {"id": "s4", "action": "input", "element": "客戶", "value": {"kind": "fixed", "value": "C"},
+         "table": {"start_row": 0, "overflow": "button", "every": 2, "button": "執行"},
+         "args": {"timeout": 5, "retries": 2, "min_confidence": 0.7, "cues": ["id", "label"], "wait_ready": True}},
+    ])
+    probs = validate_problems(bad, DICT)
+    steps_with_errs = {p["step"] for p in probs}
+    assert steps_with_errs == {"s1", "s2", "s3"}
+    assert "新增列按鈕" in errs(bad)

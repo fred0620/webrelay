@@ -30,7 +30,7 @@ from .build import BuildMixin
 from .pointing import PointingMixin
 from .run import RunMixin
 from .session import SessionBase
-from .util import is_date, parse_number, safe_fullmatch
+from .util import find_step, is_date, parse_number, safe_fullmatch
 from ..contracts.errors import UserError
 
 BUSY = "已經有一個流程在進行"
@@ -40,9 +40,11 @@ class Session(BuildMixin, RunMixin, ActionsMixin, PointingMixin, SessionBase):
     """一次建立或執行。實作 contracts.ports.Session。"""
 
     def __init__(self, engine: "Engine", emit: Emit, kind: str, flow_id: str | None = None,
-                 flow: Flow | None = None, rows: list[dict] | None = None, mode: str = "auto"):
+                 flow: Flow | None = None, rows: list[dict] | None = None, mode: str = "auto",
+                 step_id: str | None = None):
         super().__init__(engine, emit, kind)
         self._flow_id = flow_id
+        self._step_id = step_id
         self._run_flow = flow
         self._rows = rows or [{}]
         self._mode = mode
@@ -55,7 +57,7 @@ class Session(BuildMixin, RunMixin, ActionsMixin, PointingMixin, SessionBase):
 
     def _main(self) -> None:
         if self.state.kind == "build":
-            self.main_build(self._flow_id)
+            self.main_build(self._flow_id, self._step_id)
         else:
             self.main_run(self._run_flow, self._rows, self._mode)
 
@@ -121,10 +123,16 @@ class Engine:
             s = self._session
             return s if s is not None and not s.ended else None
 
-    def start_build(self, emit: Emit, flow_id: str | None = None) -> Session:
-        if flow_id:
+    def start_build(self, emit: Emit, flow_id: str | None = None, step_id: str | None = None) -> Session:
+        if step_id is not None:
+            if not flow_id:
+                raise UserError("重新指定元素要提供流程代號")
+            flow = self.store.get_flow(flow_id)
+            if find_step(flow.steps, step_id) is None:
+                raise UserError("找不到這一步")
+        elif flow_id:
             self.store.get_flow(flow_id)          # 找不到丟 KeyError
-        return self._start(lambda: Session(self, emit, "build", flow_id=flow_id))
+        return self._start(lambda: Session(self, emit, "build", flow_id=flow_id, step_id=step_id))
 
     def start_run(self, emit: Emit, flow_id: str, rows: list[dict[str, str]],
                   mode: Literal["auto", "step"] = "auto") -> Session:

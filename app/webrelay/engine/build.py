@@ -8,13 +8,13 @@
 from __future__ import annotations
 
 from ..contracts.driver import DriverError, UserAction
-from ..contracts.messages import FormField
-from ..contracts.model import Check, Flow, Output, Rule, Source, Start, Step, Value, Variable
+from ..contracts.messages import FormField, Mark
+from ..contracts.model import Anchor, Check, Flow, ITEM, Output, Rule, Source, Start, Step, TableFill, Value, Variable
 from ..logs import log
 from . import text as T
 from .run import RECOVERABLE, human_detail
-from .util import (Stopped, parse_tsv, complete_steps, find_step, looks_like_save, make_flow_id, next_step_id,
-                   uses_source, walk)
+from .util import (Stopped, anchor_matches, complete_steps, find_step, looks_like_save, make_flow_id, next_step_id,
+                   normalize_url, parse_tsv, uses_source, walk)
 
 ACTION_KEY = {"click": T.CLICK, "input": T.INPUT, "key": T.KEY, "read": T.READ, "download": T.DOWNLOAD,
               "copy_table": T.COPY, "wait": T.WAIT, "check": T.CHECK}
@@ -23,18 +23,29 @@ OPS = [">=", "<=", "==", "!=", ">", "<"]
 
 class BuildMixin:
     # ---------- 入口 ----------
-    def main_build(self, flow_id: str | None) -> None:
+    def main_build(self, flow_id: str | None, step_id: str | None = None) -> None:
         store = self.engine.store
         self.flow = store.get_flow(flow_id) if flow_id else Flow(updated_by=self.engine.user or None)
         self.saved, self.outputs, self.overrides, self.drifts = {}, [], {}, []
         self.clear_confirmed, self.status, self.try_values = {}, {}, {}
         self.insert_at = None
         self.pending_safe = False
+        self.active_loop: Step | None = None
+        self.active_item = None
+        self.current_item = None
+        self.table_offset = 0
+        self.table_btn_done: set[tuple[int, str]] = set()
+        self._table_row_index = 0
+        self._last_point_before = False
         self._original = self.flow.to_dict() if flow_id else None   # 修改既有流程：沒改就不存草稿
         self.set_state(kind="build", flow=flow_id, flow_name=self.flow.name or None, mode="step")
         self.emit_steps()
-        log.info("開始建立 session=%s flow=%s", self.id, flow_id or "-")
+        log.info("開始建立 session=%s flow=%s step=%s", self.id, flow_id or "-", step_id or "-")
         try:
+            if flow_id and step_id:
+                self._repoint_step(step_id)
+                self.set_state(status="done")
+                return
             if flow_id:
                 self._start_edit()
             else:
@@ -49,6 +60,38 @@ class BuildMixin:
             self.main_run(self.flow, rows, "step")
         else:
             self.set_state(status="done")
+
+    def _repoint_step(self, step_id: str) -> None:
+        """v0.3「重新指定」入口（POST /api/session {kind:"build", flow, step}）。"""
+        hit = find_step(self.flow.steps, step_id)
+        if hit is None:
+            self.say("找不到要重新指定的步驟。")
+            return
+        target, idx = hit
+        step = target[idx]
+        self.driver = self.engine.drivers(self.flow.system)
+        self.say(T.REPOINT_INTRO.format(title=step.title), step=step.id)
+        try:
+            self.open_start()
+        except (DriverError, ValueError) as exc:
+            self.say(T.OPEN_FAILED.format(reason=str(exc) or "沒有回應"))
+        word = "table" if step.action == "copy_table" else ("field" if step.action == "input" else "any")
+        el = self.pick_element(word, step=step.id)
+        self.set_marks([])
+        if el is None or isinstance(el, str):
+            self.say(T.REPOINT_CANCELLED, step=step.id)
+            return
+        name = self.name_element(el, step=step.id)
+        if step.action == "loop" and step.loop == "elements":
+            step.item = name
+            if step.anchor is not None:
+                step.anchor.marker = name
+        else:
+            step.element = name
+        self.status[step.id] = "done"
+        self.emit_steps()
+        if self._save(self.flow):
+            self.say(T.REPOINT_SAVED.format(title=step.title, name=name), step=step.id)
 
     # ---------- 開頭 ----------
     def _start_new(self) -> None:
@@ -109,10 +152,16 @@ class BuildMixin:
     # ---------- 主迴圈 ----------
     def _main_loop(self) -> str:
         while True:
-            options = list(T.NEXT_OPTIONS)
-            if len(self.flow.steps) > 1:
-                options.append(T.EDIT_OPTION)
-            options.append(T.FINISH_OPTION)
+            total = sum(1 for _ in walk(self.flow.steps))
+            if self.active_loop is not None:
+                options = list(T.LOOP_NEXT_OPTIONS)
+                if total > 1:
+                    options.append(T.EDIT_OPTION)
+            else:
+                options = list(T.NEXT_OPTIONS)
+                if total > 1:
+                    options.append(T.EDIT_OPTION)
+                options.append(T.FINISH_OPTION)
             choice = self.choose(T.ASK_NEXT, options, step=next_step_id(self.flow))
             if choice == T.AUTO:
                 self._auto_step()
@@ -121,8 +170,12 @@ class BuildMixin:
             elif choice == T.SAFE:
                 self.pending_safe = True
                 self.say(T.SAFE_MARKED)
-            elif choice == T.LOOP:
-                self._setup_loop()
+            elif choice == T.LOOP_ROWS:
+                self._start_rows_loop()
+            elif choice == T.LOOP_ELEMENTS:
+                self._start_elements_loop()
+            elif choice == T.END_LOOP:
+                self._end_loop()
             elif choice == T.CHECK:
                 self._auto_step(T.CHECK)
             elif choice == T.EDIT:
@@ -141,6 +194,8 @@ class BuildMixin:
             target, index = self.insert_at
             target.insert(index, step)
             self.insert_at = (target, index + 1)
+        elif self.active_loop is not None:
+            self.active_loop.steps.append(step)
         else:
             self.flow.steps.append(step)
         self.emit_steps()
@@ -157,44 +212,69 @@ class BuildMixin:
     def _auto_step(self, action: str | None = None) -> None:
         if action is None:
             action = self.choose(T.ASK_ACTION, self._action_options())
+        self._last_point_before = False
         step = self._define(action)
         if step is None:
             return
         self._add(step)
+        if self._last_point_before:
+            self.status[step.id] = "done"
+            self.emit_steps()
+            self.say(T.SAP_ALREADY_DONE.format(title=step.title), step=step.id)
+            return
+        if self.active_loop is not None and self.active_loop.loop == "elements":
+            self.current_item = self.active_item
         self._try(step)
+
+    def _looks_like_table_cell(self, name: str) -> bool:
+        try:
+            el = self.element_of(name)
+            return self.driver.table_slot(el.cues, 0) is not None
+        except Exception:
+            return False
 
     def _define(self, action: str) -> Step | None:
         """問清楚一個自動步驟要做什麼。使用者取消時回 None。"""
         if action == T.KEY:
             key = self.choose(T.ASK_KEY, [T.opt(k, k) for k in T.KEYS])
             return Step(title=f"按 {key}", action="key", args={"key": key})
+        in_elements = self.active_loop is not None and self.active_loop.loop == "elements"
         if action == T.WAIT:
             how = self.choose(T.ASK_WAIT, T.WAIT_OPTIONS)
             name = None
             if how == T.WAIT_ELEMENT:
-                name = self._pick_and_name("any")
+                name = self._pick_and_name("any", allow_item=in_elements)
                 if name is None:
                     return None
             seconds = self.ask_text(T.ASK_WAIT_SECONDS, default="30", validate=_positive_number)
-            title = f"等「{name}」出現" if name else "等畫面就緒"
+            label = "目前這一個項目" if name == ITEM else name
+            title = f"等「{label}」出現" if label else "等畫面就緒"
             return Step(title=title, action="wait", element=name, args={"timeout": float(seconds)})
         word = {T.INPUT: "field", T.READ: "any", T.COPY: "table", T.ALV_EXPORT: "table", T.CHECK: "any"}.get(
             action, "button")
-        name = self._pick_and_name(word)
+        can_use_item = in_elements and action in (T.CLICK, T.INPUT, T.READ, T.DOWNLOAD, T.SAVES)
+        name = self._pick_and_name(word, allow_item=can_use_item)
         if name is None:
             return None
+        display = "目前這一個項目" if name == ITEM else name
         if action in (T.CLICK, T.SAVES):
-            element = self.engine.store.dictionary().get(name)
+            element = None if name == ITEM else self.engine.store.dictionary().get(name)
             saves = action == T.SAVES or (element is not None and looks_like_save(element.cues.label,
                                                                                    element.cues.text, name))
             if saves and action != T.SAVES:
                 self.say(T.SAVES_DETECTED)
-            return Step(title=f"按「{name}」", action="click", element=name, saves_data=saves)
+            return Step(title=f"按「{display}」", action="click", element=name, saves_data=saves)
         if action == T.INPUT:
-            return Step(title=f"輸入{name}", action="input", element=name, value=self._ask_value(name))
+            val = self._ask_value(display)
+            table_fill = None
+            if (self.active_loop is not None and self.active_loop.loop == "rows"
+                    and name != ITEM and self._looks_like_table_cell(name)):
+                if self.choose(T.ASK_TABLE_FILL, T.YES_NO_OPTIONS) == T.YES:
+                    table_fill = TableFill(start_row=0, overflow="scroll")
+            return Step(title=f"輸入{display}", action="input", element=name, value=val, table=table_fill)
         if action == T.READ:
-            into = self.ask_text(T.ASK_INTO, default=name)
-            return Step(title=f"讀取{name}", action="read", element=name, into=into)
+            into = self.ask_text(T.ASK_INTO, default="項目值" if name == ITEM else name)
+            return Step(title=f"讀取{display}", action="read", element=name, into=into)
         if action == T.DOWNLOAD:
             filename = self.ask_text(T.ASK_FILENAME, default=f"{self.flow.name}_{{date}}")
             return Step(title="下載檔案", action="download", element=name, args={"filename": filename})
@@ -208,27 +288,35 @@ class BuildMixin:
             return self._define_check(name)
         return None
 
-    def _pick_and_name(self, word: str) -> str | None:
-        el = self.pick_element(word, step=next_step_id(self.flow))
+    def _pick_and_name(self, word: str, *, allow_item: bool = False) -> str | None:
+        el = self.pick_element(word, step=next_step_id(self.flow), allow_item=allow_item)
         if el is None:
             self.set_marks([])
             return None
+        if el == ITEM:
+            self.set_marks([])
+            return ITEM
         name = self.name_element(el)
         self.set_marks([])
         return name
 
     def _ask_value(self, name: str) -> Value:
         reads = {s.into for s, _ in walk(self.flow.steps) if s.action == "read" and s.into}
+        in_elements = self.active_loop is not None and self.active_loop.loop == "elements"
+        in_rows = self.active_loop is not None and self.active_loop.loop == "rows"
+        kind_options = list(T.VALUE_OPTIONS_BASE) + (["項目的文字"] if in_elements else [])
+        default_kind = "清單的某一欄" if in_rows else "執行前填寫"
+        default_source = (self.active_loop.over or "清單") if in_rows else "清單"
         fields = [
-            FormField(name="kind", label="來源", type="choice", value="執行前填寫",
-                      options=list(T.VALUE_KINDS), required=True),
+            FormField(name="kind", label="來源", type="choice", value=default_kind,
+                      options=kind_options, required=True),
             FormField(name="value", label="固定值", hint="來源是固定值時填"),
             FormField(name="name", label="變數名稱", value=name, hint="執行前填寫或前面讀到的值時用"),
             FormField(name="default", label="預設值", hint="執行前填寫時的預設"),
             FormField(name="pattern", label="格式（正規表示式）", hint="例如 ^C\\d{3}$，可以不填"),
             FormField(name="options", label="下拉選項", hint="用逗號分開，可以不填"),
-            FormField(name="source", label="清單名稱", value="清單", hint="Excel 欄位時用"),
-            FormField(name="column", label="欄名", value=name, hint="Excel 欄位時用"),
+            FormField(name="source", label="清單名稱", value=default_source, hint="清單欄位時用"),
+            FormField(name="column", label="欄名", value=name, hint="清單欄位時用"),
         ]
 
         def check(ans):
@@ -247,6 +335,8 @@ class BuildMixin:
         kind = T.VALUE_KINDS[v["kind"]]
         if kind == "fixed":
             return Value(kind="fixed", value=v["value"])
+        if kind == "item":
+            return Value(kind="item")
         if kind == "saved":
             return Value(kind="saved", name=v["name"])
         if kind == "column":
@@ -330,7 +420,7 @@ class BuildMixin:
             elif kind == "equals":
                 rule.op, rule.value = "==", v["equals_value"]
             rules.append(rule)
-        used = [s.element for s, _ in walk(self.flow.steps) if s.element]
+        used = [s.element for s, _ in walk(self.flow.steps) if s.element and s.element != ITEM]
         show_names = list(dict.fromkeys([name, *used]))
         show_opts = [T.opt(f"v{i}", n) for i, n in enumerate(show_names, start=1)]
         shown = self.ask_multi(T.ASK_CHECK_SHOW, show_opts)
@@ -384,11 +474,17 @@ class BuildMixin:
             if reply == T.DELETE:
                 self._remove(step.id)
                 return
+            self._last_point_before = False
             new = self._define(self._action_key(step))
             if new is None:
                 return
             self._replace(step, new)
             step = new
+            if self._last_point_before:
+                self.status[step.id] = "done"
+                self.emit_steps()
+                self.say(T.SAP_ALREADY_DONE.format(title=step.title), step=step.id)
+                return
 
     def _action_key(self, step: Step) -> str:
         if step.action == "click" and step.saves_data:
@@ -411,6 +507,10 @@ class BuildMixin:
         removed = target.pop(index)
         if removed.action == "loop":
             target[index:index] = removed.steps
+        if self.active_loop is not None and removed.id == self.active_loop.id:
+            self.active_loop = None
+            self.active_item = None
+            self.current_item = None
         self.status.pop(step_id, None)
         self.emit_steps()
         self.say(T.REMOVED.format(title=removed.title))
@@ -455,12 +555,36 @@ class BuildMixin:
         saves = looks_like_save(action.element.label, action.element.cues.text)
         return Step(title=f"按「{name}」", action="click", element=name, saves_data=saves)
 
-    # ---------- 重複 ----------
-    def _setup_loop(self) -> None:
-        candidates = [s for s in self.flow.steps if s.action not in ("open", "loop")]
-        if not candidates:
-            self.say(T.NO_LOOP_STEPS)
-            return
+    # ---------- 迴圈（在開始的地方標記，spec 12.2）----------
+    def _current_anchor(self, marker: str | None = None) -> Anchor:
+        sig = {}
+        try:
+            sig = self.driver.page_signature() or {}
+        except Exception:
+            sig = {}
+        url = sig.get("url")
+        if isinstance(url, str) and url:
+            url = normalize_url(url)
+        return Anchor(url=url or None, tcode=sig.get("tcode") or None,
+                      title=sig.get("title") or None, marker=marker)
+
+    def _at_build_anchor(self, anchor: Anchor | None) -> bool:
+        if anchor is None:
+            return True
+        try:
+            sig = self.driver.page_signature()
+        except Exception:
+            return False
+        if not anchor_matches(anchor, sig):
+            return False
+        if anchor.marker:
+            try:
+                self.locate_item_anchor(anchor.marker, timeout=2)
+            except DriverError:
+                return False
+        return True
+
+    def _start_rows_loop(self) -> None:
         kind = self.choose(T.ASK_SOURCE, T.SOURCE_OPTIONS)
         name = self.ask_text(T.ASK_SOURCE_NAME, default="清單")
         source = Source(name=name, kind="paste")
@@ -468,25 +592,97 @@ class BuildMixin:
             v = self.ask_form(T.ASK_EXCEL, [FormField(name="path", label="檔案（workspace 裡的位置）", required=True),
                                             FormField(name="sheet", label="工作表", value="Sheet1")])
             source = Source(name=name, kind="excel", path=v["path"], sheet=v["sheet"] or None)
-        order = [s.id for s in self.flow.steps]
-
-        def contiguous(ans):
-            picked = sorted(order.index(k) for k, on in (ans.values or {}).items() if on)
-            if not picked or picked != list(range(picked[0], picked[-1] + 1)):
-                return T.RANGE_GAP
-            return None
-        options = [T.opt(s.id, s.title) for s in candidates]
-        chosen = self.ask_multi(T.ASK_RANGE, options, validate=contiguous)
-        idx = sorted(order.index(c) for c in chosen)
-        inner = self.flow.steps[idx[0]:idx[-1] + 1]
         self.flow.sources = [s for s in self.flow.sources if s.name != name] + [source]
-        loop = Step(id=next_step_id(self.flow), title=f"對「{name}」每一列重複", action="loop", over=name,
-                    steps=inner)
-        self.flow.steps[idx[0]:idx[-1] + 1] = [loop]
-        self.status[loop.id] = "done"
+        loop = Step(title=f"對「{name}」每一列重複", action="loop", loop="rows", over=name,
+                    anchor=self._current_anchor())
+        self._add(loop)
+        self.active_loop = loop
+        self.status[loop.id] = "running"
         self.insert_at = None
         self.emit_steps()
-        self.say(T.LOOP_SET.format(source=name))
+        self.say(T.LOOP_ROWS_STARTED.format(source=name), step=loop.id)
+
+    def _start_elements_loop(self) -> None:
+        el = None
+        items = []
+        while True:
+            if el is None:
+                got = self.ask_point(T.ASK_POINT_ITEM, step=next_step_id(self.flow))
+                if isinstance(got, UserAction):
+                    el = got.element
+                elif got.option == T.LIST:
+                    el = self.choose_from_scan()
+                    if el is None:
+                        continue
+                else:
+                    return
+            if not el.ref:
+                found = self._refind(el)
+                if found is not None:
+                    el = found
+            try:
+                items = self.driver.similar(el.ref) if el.ref else [el]
+            except DriverError:
+                items = [el]
+            if not items:
+                items = [el]
+            marks = [Mark(id=f"i{idx}", kind="box", box=tuple(item.box), text=str(idx), tone="accent")
+                     for idx, item in enumerate(items, start=1) if item.box]
+            self.set_marks(marks)
+            preview = "\n".join(f"{idx}. {it.label or it.cues.text or it.kind}"
+                                for idx, it in enumerate(items[:20], start=1))
+            if len(items) > 20:
+                preview += f"\n…共 {len(items)} 個"
+            reply = self.choose(T.SIMILAR_FOUND.format(n=len(items), items=preview), T.SIMILAR_OPTIONS)
+            self.set_marks([])
+            if reply == T.YES:
+                break
+            if reply == T.LIST:
+                el = self.choose_from_scan()
+            else:
+                el = None
+        item_name = self.name_element(el)
+        pick = self.choose(T.ASK_PICK_MODE, T.PICK_OPTIONS)
+        loop = Step(title=f"對「{item_name}」同一排重複", action="loop", loop="elements", item=item_name,
+                    pick=pick, back="auto", anchor=self._current_anchor(marker=item_name))
+        self._add(loop)
+        self.active_loop = loop
+        self.active_item = el
+        self.status[loop.id] = "running"
+        self.insert_at = None
+        self.emit_steps()
+        self.say(T.LOOP_ELEMENTS_STARTED.format(item=item_name), step=loop.id)
+
+    def _end_loop(self) -> None:
+        loop = self.active_loop
+        if loop is None:
+            return
+        if not loop.steps:
+            if self.choose(T.LOOP_EMPTY, T.YES_NO_OPTIONS, step=loop.id) == T.YES:
+                self._remove(loop.id)
+                self.active_loop = None
+                self.active_item = None
+                self.current_item = None
+            return
+        if loop.loop == "elements":
+            if self._at_build_anchor(loop.anchor):
+                self.say(T.BACK_ALREADY, step=loop.id)
+            else:
+                try:
+                    self.driver.back()
+                    ok = self._at_build_anchor(loop.anchor)
+                except DriverError:
+                    ok = False
+                if ok:
+                    self.say(T.BACK_TEST_OK, step=loop.id)
+                else:
+                    loop.back = self.choose(T.BACK_TEST_FAILED, T.BACK_HOW_OPTIONS, step=loop.id)
+        self.status[loop.id] = "done"
+        self.active_loop = None
+        self.active_item = None
+        self.current_item = None
+        self.emit_steps()
+        self.say(T.LOOP_ENDED, step=loop.id)
 
     # ---------- 修改前面的步驟 ----------
     def _edit_menu(self) -> None:
@@ -522,10 +718,16 @@ class BuildMixin:
             if step.action == "loop":
                 self.say(T.NO_STEPS)
                 continue
+            self._last_point_before = False
             new = self._define(self._action_key(step))
             if new is not None:
                 self._replace(step, new)
-                self._try(new)
+                if self._last_point_before:
+                    self.status[new.id] = "done"
+                    self.emit_steps()
+                    self.say(T.SAP_ALREADY_DONE.format(title=new.title), step=new.id)
+                else:
+                    self._try(new)
 
     # ---------- 完成 ----------
     def _finish(self) -> str | None:

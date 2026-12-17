@@ -6,8 +6,11 @@
 """
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 from ..contracts.driver import ScannedElement, UserAction
-from ..contracts.model import Context, Element
+from ..contracts.model import Context, Element, ITEM
 from . import text as T
 from .util import now_iso, same_cues
 
@@ -54,21 +57,76 @@ class PointingMixin:
         except Exception:
             return None
 
-    def pick_element(self, word_key: str = "any", step: str | None = None) -> ScannedElement | None:
-        """請使用者指出一個元素。取消回 None。"""
+    def _before_payload(self, action: UserAction | None) -> dict:
+        if action is None or not action.before:
+            return {}
+        src = Path(action.before)
+        if not src.is_file():
+            return {}
+        record = getattr(self, "record", None)
+        shot_dir = record.id if record is not None else self.id
+        no = getattr(self, "_point_shot_no", 0) + 1
+        self._point_shot_no = no
+        name = f"point-{no}.png"
+        dest = self.engine.runs_dir / shot_dir / name
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+        except OSError:
+            return {}
+        payload: dict = {"screenshot": f"/api/runs/{shot_dir}/{name}"}
+        if action.element and action.element.box:
+            bx, by, bw, bh = action.element.box
+            win = None
+            try:
+                win = self.driver.window_box()
+            except Exception:
+                win = None
+            if win:
+                wx, wy, _, _ = win
+                rel = [max(0, int(bx - wx)), max(0, int(by - wy)), int(bw), int(bh)]
+            else:
+                rel = [int(bx), int(by), int(bw), int(bh)]
+            payload["box"] = rel
+        return payload
+
+    def pick_element(self, word_key: str = "any", step: str | None = None,
+                     *, allow_item: bool = False) -> ScannedElement | str | None:
+        """請使用者指出一個元素。allow_item=True 時可選「目前這一個項目」（回傳 ITEM）；取消回 None。"""
+        self._last_point_before = False
         word = T.KIND_WORDS.get(word_key, word_key)
+        point_options = ([T.opt(T.USE_ITEM, "目前這一個項目", "primary")] if allow_item else []) + list(T.POINT_OPTIONS)
         el: ScannedElement | None = None
+        action: UserAction | None = None
         while True:
             if el is None:
-                got = self.ask_point(T.ASK_POINT.format(word=word), step=step)
+                got = self.ask_point(T.ASK_POINT.format(word=word), options=point_options, step=step)
                 if isinstance(got, UserAction):
+                    action = got
                     el = got.element
+                elif got.option == T.USE_ITEM:
+                    return ITEM
                 elif got.option == T.LIST:
+                    action = None
                     el = self.choose_from_scan(step)
                     if el is None:
                         continue
                 else:
                     return None
+            if action is not None and action.before:
+                payload = self._before_payload(action)
+                reply = self.choose(T.ASK_IS_THIS.format(label=el.label or el.cues.text or el.kind, word=word),
+                                    T.IS_THIS_OPTIONS, step=step, payload=payload or None)
+                if reply == T.YES:
+                    self._last_point_before = True
+                    return el
+                action = None
+                if reply == T.LIST:
+                    el = self.choose_from_scan(step)
+                else:
+                    el = None
+                    self.set_marks([])
+                continue
             if not el.ref:
                 found = self._refind(el)
                 if found is None:
@@ -82,6 +140,7 @@ class PointingMixin:
             self._highlight(el, False)
             if reply == T.YES:
                 return el
+            action = None
             if reply == T.LIST:
                 el = self.choose_from_scan(step)
             else:
