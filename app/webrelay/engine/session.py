@@ -206,9 +206,18 @@ class SessionBase:
                     continue
                 if self._accept(msg, ans, validate):
                     return ans
+        except Stopped:
+            self._abandon(msg)
+            raise
         finally:
             self._set_waiting(None)
             self._unmark_waiting(restore)
+
+    def _abandon(self, msg: Message) -> None:
+        """停止時，把還在等回答的訊息標成已回答，前端就不會把它當成還要回答。"""
+        if not msg.answered:
+            msg.answered = True
+            self.update(msg)
 
     def ask_point(self, text: str, step: str | None = None, options: list[Option] | None = None,
                   record: bool = False, payload: dict | None = None):
@@ -249,6 +258,9 @@ class SessionBase:
                 got = self._took(msg, action)
                 if got is not None:
                     return got
+        except Stopped:
+            self._abandon(msg)
+            raise
         finally:
             self._set_waiting(None)
             self._unmark_waiting(restore)

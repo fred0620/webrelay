@@ -382,3 +382,24 @@ def test_no_marks_when_driver_cannot_report_boxes(tmp_path):
     h.run()
     assert h.end() == "done"
     assert all(m == [] for m in h.emit.of("marks"))
+
+
+def test_stop_marks_waiting_message_answered():
+    """停止時，正在等回答的訊息要標成已回答，前端才不會以為還在等。"""
+    from webrelay.contracts import fake
+    from webrelay.engine import Engine
+
+    events = []
+    store = fake.MemoryStore(flows=[fake.demo_flow()])
+    import tempfile
+    from pathlib import Path
+    tmp = Path(tempfile.mkdtemp())
+    engine = Engine(store, lambda system: fake.FakeDriver(), fake.FakeOutput(), tmp / "runs", tmp / "out")
+    session = engine.start_run(lambda name, data: events.append((name, data)), "demo-orders",
+                               [{"客戶": "C001"}], mode="step")
+    waiting = session.wait_until_waiting(5)
+    assert waiting is not None
+    session.stop()
+    session.wait_until_ended(5)
+    last = [d for n, d in events if n == "message" and d["id"] == waiting.id][-1]
+    assert last["answered"] is True
