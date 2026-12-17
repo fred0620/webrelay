@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import itertools
 import queue
-import re
 import threading
 import time
 from typing import Any, Callable
@@ -21,7 +20,7 @@ from ..contracts.driver import Driver, ScannedElement, UserAction
 from ..contracts.messages import Answer, FormField, Mark, Message, Option, SessionState
 from ..logs import log
 from . import text as T
-from .util import Stopped, now_iso
+from .util import Stopped, now_iso, safe_fullmatch
 
 NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
 _session_ids = itertools.count(1)
@@ -323,7 +322,7 @@ class SessionBase:
                 v = "" if raw is None else str(raw).strip()
                 if f.required and not v and not (f.value or "").strip():
                     return T.BAD_REQUIRED.format(label=f.label)
-                if v and f.pattern and not re.fullmatch(f.pattern, v):
+                if v and f.pattern and not safe_fullmatch(f.pattern, v):
                     return T.BAD_PATTERN.format(label=f.label)
                 if v and f.type == "choice" and f.options and v not in f.options:
                     return T.BAD_CHOICE.format(label=f.label)

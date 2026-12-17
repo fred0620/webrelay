@@ -30,6 +30,8 @@ from typing import Any, Callable, Iterable
 from ..contracts.driver import (Ambiguous, Box, Capabilities, DriverError, DriverTimeout, Match, NotFound,
                                 ScannedElement, Table, Unsupported, UserAction)
 from ..contracts.model import Context, Cues, Start
+from ..filenames import clean_filename
+from ..filenames import unique_path as _unique_path
 from . import _sap_com
 
 log = logging.getLogger("webrelay.drivers.sap")
@@ -80,7 +82,7 @@ NO_DESCEND = {"GuiTableControl", "GuiGridView", "GuiMenu", "GuiComboBox", "GuiTa
 
 ID_PREFIX = re.compile(r"^/app/con\[\d+\]/ses\[\d+\]/")
 WND_PREFIX = re.compile(r"^(wnd\[\d+\])")
-TCODE = re.compile(r"^(/[A-Za-z0-9_]+/)?[A-Za-z0-9_]{1,20}$")
+TCODE = re.compile(r"^(/[A-Za-z0-9_]+/)?[A-Za-z0-9_][A-Za-z0-9_-]{0,19}$")   # 允許 F-02、V-01（Gemini #10）
 BLOCKED_TCODES = {"EX", "END", "ENDE", "NEX", "NEND"}   # /nex、/nend 會關掉或登出 SAP
 
 # 存檔對話框（「另存清單到檔案」）的欄位：id 依 SAP 版本可能不同，用 id 結尾與標籤雙重線索
@@ -149,17 +151,12 @@ def _type_key(obj: Any) -> str:
 
 
 def unique_path(folder: Path, filename: str) -> Path:
-    """同名檔已存在時加 (2)、(3)…，不覆蓋。"""
-    name = Path(filename).name   # 不接受子資料夾或上層路徑
-    if not name or name in (".", ".."):
-        raise DriverError("檔名不正確。")
-    path = folder / name
-    stem, suffix = path.stem, path.suffix
-    n = 2
-    while path.exists():
-        path = folder / f"{stem} ({n}){suffix}"
-        n += 1
-    return path
+    """清理檔名（共用 webrelay.filenames），同名檔已存在時加 (2)、(3)…，不覆蓋。"""
+    name = clean_filename(filename, "export")
+    try:
+        return _unique_path(folder, name)
+    except ValueError as exc:
+        raise DriverError(str(exc)) from None
 
 
 def read_landscape(path: Path | None = None) -> list[str]:
@@ -932,9 +929,26 @@ class SapDriver:
                 log.info("sap download done bytes=%d", size)
                 return target
             last = size
+            if size <= 0:
+                self._save_problem()
             if self._clock() >= deadline:
                 raise DriverTimeout("SAP 說要存檔，但等不到檔案寫好。請看 SAP 狀態列的訊息，並檢查 output 資料夾。")
             self._sleep(max(self._poll, 0.5) if size > 0 else self._poll)
+
+    def _save_problem(self) -> None:
+        """等檔案時順便看 SAP 有沒有報錯（Gemini P3）：狀態列 E／A 訊息，或又跳出新的彈窗（權限、覆寫確認）。"""
+        try:
+            bar = self._sess().FindById("wnd[0]/sbar", False)
+        except Exception:  # noqa: BLE001
+            bar = None
+        if bar is not None and str(_get(bar, "MessageType", "")) in ("E", "A"):
+            raise DriverError("SAP 狀態列顯示錯誤，檔案沒有存成：可能沒有權限或路徑不對。請看 SAP 狀態列的訊息。")
+        try:
+            top = self._top_window()
+        except DriverError:
+            return
+        if top != "wnd[0]":
+            raise DriverError("存檔時 SAP 又跳出新的視窗（例如覆寫確認或錯誤），請在 SAP 上處理後按重試。")
 
     # ---------- 錄製 ----------
 

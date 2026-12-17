@@ -18,7 +18,6 @@ session 自己的工作執行緒上（見 session.py 的說明）。
 """
 from __future__ import annotations
 
-import re
 import threading
 from pathlib import Path
 from typing import Literal
@@ -31,6 +30,8 @@ from .build import BuildMixin
 from .pointing import PointingMixin
 from .run import RunMixin
 from .session import SessionBase
+from .util import is_date, parse_number, safe_fullmatch
+from ..contracts.errors import UserError
 
 BUSY = "已經有一個流程在進行"
 
@@ -66,7 +67,7 @@ class Session(BuildMixin, RunMixin, ActionsMixin, PointingMixin, SessionBase):
 def validate_rows(flow: Flow, rows: list[dict]) -> list[dict[str, str]]:
     """檢查執行前表單的每一列：必填、格式、下拉選項；補上預設值。不合法丟 ValueError（訊息給人看）。"""
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
-        raise ValueError("至少要有一列輸入")
+        raise UserError("至少要有一列輸入")
     out = []
     for n, row in enumerate(rows, start=1):
         filled = {str(k): "" if v is None else str(v).strip() for k, v in row.items()}
@@ -75,13 +76,17 @@ def validate_rows(flow: Flow, rows: list[dict]) -> list[dict[str, str]]:
             value = filled.get(var.name) or (var.default or "")
             if not value:
                 if var.required:
-                    raise ValueError(f"第 {n} 列的「{label}」一定要填")
+                    raise UserError(f"第 {n} 列的「{label}」一定要填")
                 filled[var.name] = ""
                 continue
-            if var.pattern and not re.fullmatch(var.pattern, value):
-                raise ValueError(f"第 {n} 列的「{label}」格式不對")
+            if var.type == "number" and parse_number(value) is None:
+                raise UserError(f"第 {n} 列的「{label}」要是數字")
+            if var.type == "date" and not is_date(value):
+                raise UserError(f"第 {n} 列的「{label}」要是日期，例如 2026-12-16")
+            if var.pattern and not safe_fullmatch(var.pattern, value):
+                raise UserError(f"第 {n} 列的「{label}」格式不對")
             if var.options and value not in var.options:
-                raise ValueError(f"第 {n} 列的「{label}」要從清單選")
+                raise UserError(f"第 {n} 列的「{label}」要從清單選")
             filled[var.name] = value
         out.append(filled)
     return out
@@ -91,13 +96,14 @@ class Engine:
     """實作 contracts.ports.Engine。"""
 
     def __init__(self, store: FlowStore, drivers: DriverFactory, outputs: ExcelOutput,
-                 runs_dir: Path, output_dir: Path, user: str = ""):
+                 runs_dir: Path, output_dir: Path, user: str = "", read_rows=None):
         self.store = store
         self.drivers = drivers
         self.outputs = outputs
         self.runs_dir = Path(runs_dir)
         self.output_dir = Path(output_dir)
         self.user = user
+        self.read_rows = read_rows   # Source → [{欄名: 值}]（Excel 來源；整合層提供）
         self._lock = threading.Lock()
         self._session: Session | None = None
 
@@ -123,7 +129,7 @@ class Engine:
     def start_run(self, emit: Emit, flow_id: str, rows: list[dict[str, str]],
                   mode: Literal["auto", "step"] = "auto") -> Session:
         if mode not in ("auto", "step"):
-            raise ValueError("跑法只能是全自動或逐步確認")
+            raise UserError("跑法只能是全自動或逐步確認")
         flow = self.store.get_flow(flow_id)
         checked = validate_rows(flow, rows)
         return self._start(lambda: Session(self, emit, "run", flow=flow, rows=checked, mode=mode))

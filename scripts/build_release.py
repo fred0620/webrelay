@@ -36,6 +36,9 @@ APP_FILES = ["launcher.ps1", "launcher.sh", "pyproject.toml", "uv.lock", ".pytho
              "user-guide.html", "update-guide.html"]
 APP_DIRS = ["webrelay", "examples"]  # 新增要發布的資料夾時加在這裡
 SKIP = {"__pycache__", ".DS_Store"}
+# 只給測試與開發用、不進發布包的檔案（相對於 app/）
+EXCLUDE = {"webrelay/contracts/fake.py", "webrelay/contracts/fixtures", "webrelay/web/vendor/stageshow/notes",
+           "webrelay/web/vendor/stageshow/tokens.json"}
 WINDOWS_TEXT = {".bat", ".cmd", ".ps1"}
 WINDOWS_PLATFORM = ("x86_64-pc-windows-msvc", "win_amd64")
 
@@ -64,9 +67,16 @@ def check_tag(version: str) -> None:
         sys.exit(f"標籤 {tag} 和 app/pyproject.toml 的版本 {version} 不一致")
 
 
+def excluded(path: Path) -> bool:
+    rel = path.relative_to(APP).as_posix() if path.is_relative_to(APP) else ""
+    return any(rel == e or rel.startswith(e + "/") for e in EXCLUDE)
+
+
 def copy_tree(source: Path, target: Path) -> None:
     for path in sorted(source.rglob("*")):
         if any(part in SKIP for part in path.relative_to(source).parts) or path.suffix == ".pyc":
+            continue
+        if excluded(path):
             continue
         destination = target / path.relative_to(source)
         if path.is_dir():
@@ -89,8 +99,62 @@ def run(command: list[str]) -> None:
     subprocess.run(command, check=True, cwd=ROOT)
 
 
-def download_wheels(target: Path) -> None:
-    """下載 Windows 64 位元、對應 Python 版本的套件檔，版本完全依照 uv.lock。"""
+def _norm_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def sdist_only() -> dict[str, dict]:
+    """uv.lock 裡只有原始碼包（sdist）、沒有任何 wheel 的套件，例如 proxy-tools。
+    回傳 {正規化名稱: {"version", "file", "hash"}}。"""
+    lock = tomllib.loads((APP / "uv.lock").read_text(encoding="utf-8"))
+    out: dict[str, dict] = {}
+    for package in lock.get("package", []):
+        sdist = package.get("sdist")
+        if package.get("wheels") or not sdist or "url" not in sdist:
+            continue
+        out[_norm_name(package["name"])] = {
+            "version": package["version"],
+            "file": unquote(Path(urlparse(sdist["url"]).path).name),
+            "hash": str(sdist.get("hash", "")).split(":", 1)[-1],
+        }
+    return out
+
+
+def split_requirements(lines: list[str], sources: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """把 requirements 分成「直接下載 wheel」與「只有 sdist、要在打包機 build」兩份。"""
+    binary, build = [], []
+    for line in lines:
+        text = line.split("#", 1)[0].strip()
+        if not text:
+            continue
+        name = _norm_name(re.split(r"[=<>!~;\[ ]", text, maxsplit=1)[0])
+        (build if name in sources else binary).append(text)
+    return binary, build
+
+
+def build_pure_wheel(requirement: str, sources: dict[str, dict], target: Path, temp: Path) -> str:
+    """下載 sdist、比對 uv.lock 的 SHA256，再 build 成 wheel 放進 target。只接受純 Python（none-any）。"""
+    name = _norm_name(re.split(r"[=<>!~;\[ ]", requirement, maxsplit=1)[0])
+    info = sources[name]
+    folder = temp / f"sdist-{name}"
+    folder.mkdir(parents=True, exist_ok=True)
+    run(["uv", "run", "--no-project", "--with", "pip", "python", "-m", "pip", "download", "--quiet",
+         "--disable-pip-version-check", "--no-deps", "--no-binary=:all:", f"{name}=={info['version']}",
+         "-d", str(folder)])
+    sdist = folder / info["file"]
+    if not sdist.exists() or sha256(sdist) != info["hash"]:
+        sys.exit(f"{info['file']} 的 SHA256 和 uv.lock 不符，不打包")
+    before = {p.name for p in target.glob("*.whl")}
+    run(["uv", "build", "--wheel", "--quiet", "--out-dir", str(target), str(sdist)])
+    built = [p.name for p in target.glob("*.whl") if p.name not in before]
+    if len(built) != 1 or not built[0].endswith("-none-any.whl"):
+        sys.exit(f"{info['file']} 不是純 Python 套件，不能在打包機 build")
+    return built[0]
+
+
+def download_wheels(target: Path) -> set[str]:
+    """下載 Windows 64 位元、對應 Python 版本的套件檔，版本完全依照 uv.lock。
+    只有 sdist 的純 Python 套件先驗證 SHA256，再在打包機 build 成 wheel。回傳 build 出來的檔名。"""
     python_version = (APP / ".python-version").read_text(encoding="utf-8").strip()
     target.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as temp:
@@ -102,10 +166,15 @@ def download_wheels(target: Path) -> None:
         run(["uv", "pip", "compile", str(universal), "--python-platform", WINDOWS_PLATFORM[0],
              "--python-version", python_version, "--no-header", "--no-annotate", "--quiet",
              "--output-file", str(requirements)])
+        sources = sdist_only()
+        binary, to_build = split_requirements(requirements.read_text(encoding="utf-8").splitlines(), sources)
+        binary_file = Path(temp) / "binary.txt"
+        binary_file.write_text("\n".join(binary) + "\n", encoding="utf-8")
         run(["uv", "run", "--no-project", "--with", "pip", "python", "-m", "pip", "download",
              "--quiet", "--disable-pip-version-check", "--no-deps", "--only-binary=:all:",
              "--platform", WINDOWS_PLATFORM[1], "--python-version", python_version,
-             "--implementation", "cp", "-r", str(requirements), "-d", str(target)])
+             "--implementation", "cp", "-r", str(binary_file), "-d", str(target)])
+        return {build_pure_wheel(req, sources, target, Path(temp)) for req in to_build}
 
 
 def sha256(path: Path) -> str:
@@ -139,13 +208,17 @@ def locked_hashes() -> dict[str, str]:
     return hashes
 
 
-def verify_wheels(target: Path) -> None:
-    """下載的套件檔必須和 uv.lock 記錄的完全相同，鏡像或 PyPI 上的檔案被換掉時就不打包。"""
+def verify_wheels(target: Path, built: set[str] | None = None) -> None:
+    """下載的套件檔必須和 uv.lock 記錄的完全相同，鏡像或 PyPI 上的檔案被換掉時就不打包。
+    built：從已驗證的 sdist 在打包機 build 出來的 wheel（uv.lock 沒有它的雜湊）。"""
     expected = locked_hashes()
+    built = built or set()
     problems = []
     files = sorted(path for path in target.iterdir() if path.suffix in (".whl", ".gz", ".zip"))
     for path in files:
         digest = expected.get(path.name)
+        if path.name in built:
+            continue
         if digest is None:
             problems.append(f"{path.name} 不在 uv.lock 裡")
         elif sha256(path) != digest:
@@ -174,8 +247,8 @@ def build(out: Path, wheels: bool) -> Path:
             normalize_newlines(path)
     if wheels:
         print("下載 Windows 離線套件...")
-        download_wheels(stage / "app" / "wheels")
-        verify_wheels(stage / "app" / "wheels")
+        built = download_wheels(stage / "app" / "wheels")
+        verify_wheels(stage / "app" / "wheels", built)
 
     archive = out / f"{stage.name}.zip"
     write_zip(stage, archive)

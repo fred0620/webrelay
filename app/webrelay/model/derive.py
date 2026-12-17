@@ -31,6 +31,9 @@ def form_spec(flow: Flow) -> FormSpec:
             if v and v.kind == "column" and v.source == source.name and v.column and v.column not in columns:
                 columns.append(v.column)
         paste = {"source": source.name, "columns": columns}
+    elif flow.variables and not any(s.kind == "excel" for s in flow.sources):
+        # 沒有迴圈的流程也能貼多列：每一列跑一次（Gemini #5）。欄名＝變數名稱，非必貼
+        paste = {"source": None, "columns": [v.name for v in flow.variables], "optional": True}
     return FormSpec(fields=fields, paste=paste)
 
 

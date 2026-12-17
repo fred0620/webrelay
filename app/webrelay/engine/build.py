@@ -13,7 +13,7 @@ from ..contracts.model import Check, Flow, Output, Rule, Source, Start, Step, Va
 from ..logs import log
 from . import text as T
 from .run import RECOVERABLE, human_detail
-from .util import (Stopped, complete_steps, find_step, looks_like_save, make_flow_id, next_step_id,
+from .util import (Stopped, parse_tsv, complete_steps, find_step, looks_like_save, make_flow_id, next_step_id,
                    uses_source, walk)
 
 ACTION_KEY = {"click": T.CLICK, "input": T.INPUT, "key": T.KEY, "read": T.READ, "download": T.DOWNLOAD,
@@ -30,6 +30,7 @@ class BuildMixin:
         self.clear_confirmed, self.status, self.try_values = {}, {}, {}
         self.insert_at = None
         self.pending_safe = False
+        self._original = self.flow.to_dict() if flow_id else None   # 修改既有流程：沒改就不存草稿
         self.set_state(kind="build", flow=flow_id, flow_name=self.flow.name or None, mode="step")
         self.emit_steps()
         log.info("開始建立 session=%s flow=%s", self.id, flow_id or "-")
@@ -550,10 +551,17 @@ class BuildMixin:
     def _ask_draft(self) -> None:
         if not self.flow.id or not self.flow.steps:
             return
+        original = getattr(self, "_original", None)
+        if original is not None and self.flow.to_dict() == original:
+            return       # 修改既有流程但什麼都沒改（例如點進來看一眼就關掉）：不存草稿（Gemini #2）
         if not self.closing and self.choose(T.ASK_DRAFT, [T.opt(T.YES, "存成草稿", "primary"),
                                                           T.opt(T.NO, "不用")]) != T.YES:
             return
         draft = Flow.from_dict(self.flow.to_dict())
+        if original is not None:
+            # 草稿另存新 id，不覆蓋原本的正式流程（Gemini #2）
+            taken = [f.id for f in self.engine.store.list_flows()]
+            draft.id = make_flow_id(f"{original.get('id', 'flow')}-draft", taken)
         draft.steps = complete_steps(draft.steps)
         draft.sources = [s for s in draft.sources if uses_source(draft, s.name)]
         if not draft.name.endswith(T.DRAFT_SUFFIX):
@@ -568,24 +576,33 @@ class BuildMixin:
         self.say(T.DRAFT_SAVED.format(name=draft.name))
 
     def _try_rows(self) -> list[dict]:
-        """「先跑一次看看」：需要的變數值與迴圈資料先問清楚。"""
+        """「先跑一次看看」：需要的變數值與迴圈資料先問清楚。Excel 來源直接讀檔（Gemini #16）。"""
         values = {v.name: v.default or "" for v in self.flow.variables}
         missing = [v for v in self.flow.variables if not v.default]
         if missing:
             fields = [FormField(name=v.name, label=v.label or v.name, required=v.required, pattern=v.pattern,
                                 type="choice" if v.options else "text", options=v.options) for v in missing]
             values.update(self.ask_form(T.ASK_TRY_VALUES, fields))
-        loops = [s for s in self.flow.steps if s.action == "loop"]
+        loops = [s for s in self.flow.steps if s.action == "loop" and s.loop == "rows"]
         if not loops:
             return [values]
+        source = next((s for s in self.flow.sources if s.name == loops[0].over), None)
+        if source is not None and source.kind == "excel":
+            reader = getattr(self.engine, "read_rows", None)
+            try:
+                rows = reader(source) if reader else []
+            except ValueError as exc:
+                self.say(T.TRY_EXCEL_FAILED.format(reason=exc))
+                rows = []
+            if rows:
+                return [{**values, **r} for r in rows]
         text = self.ask_form(T.ASK_TRY_PASTE, [FormField(name="paste", label="貼上清單", type="textarea",
                                                          required=True)])["paste"]
-        lines = [line.split("\t") for line in text.splitlines() if line.strip()]
-        if len(lines) < 2:
+        header, body = parse_tsv(text)
+        if not body:
             return [values]
-        header = [h.strip() for h in lines[0]]
         return [{**values, **{h: (r[i].strip() if i < len(r) else "") for i, h in enumerate(header)}}
-                for r in lines[1:]]
+                for r in body]
 
 
 def _positive_number(ans) -> str | None:

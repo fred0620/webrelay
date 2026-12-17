@@ -10,6 +10,7 @@ import webbrowser
 from typing import Callable, Literal
 
 from ..logs import log
+from ..contracts.errors import UserError
 
 View = Literal["sidebar", "overlay"]
 
@@ -37,7 +38,7 @@ class BrowserShell:
 
     def set_view(self, view: View) -> None:
         if view not in ("sidebar", "overlay"):
-            raise ValueError("外觀只能是側邊欄或覆蓋")
+            raise UserError("外觀只能是側邊欄或覆蓋")
         self._view = view
 
     def view(self) -> View:

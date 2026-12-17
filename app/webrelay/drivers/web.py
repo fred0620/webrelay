@@ -44,6 +44,7 @@ from ..contracts.driver import (
     UserAction,
 )
 from ..contracts.model import Context, Cues, Start
+from ..filenames import with_suffix_from
 from . import _web_logic as logic
 
 log = logging.getLogger("webrelay").getChild("web")
@@ -465,6 +466,7 @@ class WebDriver:
         download = info.value
         if download.failure():
             raise DriverError("下載沒有完成")
+        name = with_suffix_from(name, download.suggested_filename)   # 沒有副檔名時沿用網站給的（Gemini #11）
         target = logic.unique_path(folder, name)
         download.save_as(target)
         log.info("下載完成 bytes=%d", target.stat().st_size)

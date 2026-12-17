@@ -125,7 +125,8 @@ class RunMixin:
         self.setup_run(flow, rows, mode)
         started = time.monotonic()
         self.set_state(kind="run", flow=flow.id, flow_name=flow.name, mode=mode, status="running",
-                       rows=len(self.rows), row=1, current=None)
+                       rows=len(self.rows), row=1, current=None, view="overlay")
+        self._send("view", {"view": "overlay"})   # 開始執行（含試跑）切到覆蓋（Gemini #3）
         self.emit_steps()
         self.engine.store.save_run(self.record)
         log.info("開始執行 session=%s flow=%s rows=%d mode=%s", self.id, flow.id, len(self.rows), mode)
@@ -201,6 +202,7 @@ class RunMixin:
         if slot is None:
             return
         self._row = row
+        self.last_file = None          # 換列時清掉，檢查點不會誤檢上一列的檔案（Gemini #12）
         for s in self.plan:
             if s.row == row:
                 self.status[s.step.id] = "pending"

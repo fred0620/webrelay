@@ -103,6 +103,27 @@ def parse_number(text: object) -> float | None:
         return None
 
 
+DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%Y%m%d")
+
+
+def is_date(text: str) -> bool:
+    for fmt in DATE_FORMATS:
+        try:
+            datetime.strptime(text.strip(), fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def safe_fullmatch(pattern: str, text: str) -> bool:
+    """整串比對；格式本身寫錯（re.error）時不怪使用者的值，當作符合（存檔驗證會擋格式）。"""
+    try:
+        return re.fullmatch(pattern, text) is not None
+    except re.error:
+        return True
+
+
 def same_cues(a: Cues, b: Cues) -> bool:
     """兩組線索是不是同一個元素：有 id 就比 id，沒有就比標籤＋種類＋文字。"""
     if a.id or b.id:
@@ -175,3 +196,14 @@ def complete_steps(steps: list[Step]) -> list[Step]:
 def uses_source(flow: Flow, name: str) -> bool:
     return any((s.action == "loop" and s.over == name) or
                (s.value and s.value.kind == "column" and s.value.source == name) for s, _ in walk(flow.steps))
+
+
+def parse_tsv(text: str) -> tuple[list[str], list[list[str]]]:
+    """從 Excel 複製的多列（Tab 分隔、引號包住含換行的格子）。回傳 (標題, 資料列)。"""
+    import csv
+    import io
+    rows = [r for r in csv.reader(io.StringIO((text or "").lstrip("\ufeff"), newline=""), delimiter="\t")
+            if any(c.strip() for c in r)]
+    if not rows:
+        return [], []
+    return [h.strip() for h in rows[0]], rows[1:]

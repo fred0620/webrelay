@@ -146,7 +146,10 @@ def test_unique_path_does_not_overwrite(tmp_path):
 
 
 def test_safe_filename_strips_path_and_bad_characters():
-    assert logic.safe_filename("..\\..\\evil/報表:1.csv") == "報表_1.csv"
+    # 斜線不再截斷檔名（Gemini #11），換成「_」，結果一定只是一個檔名
+    assert logic.safe_filename("..\\..\\evil/報表:1.csv") == "_.._evil_報表_1.csv"
+    assert logic.safe_filename("訂單_2026/12/17.csv") == "訂單_2026_12_17.csv"
+    assert logic.safe_filename("con.csv") == "_con.csv"
     assert logic.safe_filename("  ") == "download"
     assert logic.safe_filename(None) == "download"
 

@@ -33,11 +33,18 @@ def test_form_spec_fields_and_paste_columns_in_order():
     assert spec.paste == {"source": "清單", "columns": ["客戶", "日期"]}
 
 
-def test_form_spec_without_paste_source():
+def test_form_spec_without_paste_source_still_offers_paste():
+    """Gemini #5：有變數、沒有 Excel 來源時也能貼多列（每列跑一次），欄名＝變數名稱，不是必貼。"""
     spec = form_spec(fake.demo_flow())
-    assert spec.paste is None
+    assert spec.paste == {"source": None, "columns": ["客戶"], "optional": True}
     assert spec.fields[0]["label"] == "客戶編號" and spec.fields[0]["pattern"] == "^C\\d{3}$"
-    assert "paste" not in spec.to_dict()
+
+
+def test_form_spec_no_variables_no_paste():
+    flow = fake.demo_flow()
+    flow.variables = []
+    flow.steps = flow.steps[:1]
+    assert form_spec(flow).paste is None
 
 
 def test_chart_nodes_values_badges_depth():

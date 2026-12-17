@@ -143,6 +143,7 @@ DRAFT_SUFFIX = "（草稿）"
 DRAFT_SAVED = "已經存成草稿「{name}」。"
 DRAFT_FAILED = "草稿沒有存成功：{reason}"
 ASK_TRY_VALUES = "這次要用什麼值跑？"
+TRY_EXCEL_FAILED = "讀不到流程設定的 Excel 檔：{reason}。請改貼上要跑的資料。"
 ASK_TRY_PASTE = "貼上要跑的資料（從 Excel 複製多列，第一列是標題）。"
 
 # ---------- 執行 ----------

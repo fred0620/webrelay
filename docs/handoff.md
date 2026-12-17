@@ -1,0 +1,72 @@
+# 交接文件（v0.3 開發進度）
+
+給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
+
+## 1. 專案在做什麼
+
+WebRelay 是一條貼在 SAP 或網頁旁邊的引導（桌面側邊欄＋覆蓋對話，pywebview，視覺用 Stageshow），用有腳本的對話建立並執行「進入頁面、填條件、執行、下載、複製到 Excel、檢查」的流程，出錯時人機協作修復。架構是 python-euc-app（run.bat、Flask 本機服務只綁 127.0.0.1、資料只寫 workspace/）。
+
+## 2. 先讀這些（依序）
+
+1. `docs/adr/0002-loops-editing-playground.md`：本輪的決定
+2. `docs/spec.md` 第 12 節：**本輪規格**（優先於前面各節）
+3. `docs/contracts.md`、`app/webrelay/contracts/`：各部分之間的介面
+4. `docs/dev-process.md`：分支、完成的定義、不能破壞的架構規則
+5. `docs/adr/0001-desktop-relay-architecture.md`、`docs/design.md`：v0.2 的架構與理由
+6. Gemini 對 PR #11 的審查：`https://github.com/fred0620/webrelay/pull/11`（第一則留言）
+
+## 3. 分支
+
+| 分支 | 狀態 |
+|---|---|
+| `main` | v0.1 骨架 |
+| `feat/desktop-relay` | v0.2，已完成，PR #11 等負責人合併 |
+| `feat/relay-v0.3` | **本輪開發**，從 feat/desktop-relay 開出 |
+
+本輪完成後開 PR：`feat/relay-v0.3` → `feat/desktop-relay`。PR #11 會自動包含本輪的改動。
+
+## 4. 本輪工作清單與進度
+
+狀態：⬜ 未開始、🟨 進行中、✅ 完成（附 commit）
+
+| # | 工作 | 狀態 | 備註／commit |
+|---|---|---|---|
+| 0 | ADR-0002、spec 第 12 節、合約新增欄位與驅動方法、fake 新方法 | ✅ | 規格 commit 在 feat/relay-v0.3 第一個 commit |
+| 1 | Gemini 修正（spec 12.5，16 項＋P3） | 🟨 | 後端部分已做（--wheels 實測成功、草稿、覆蓋切換、Hub、檔名、欄位檢查、驗證、UserError、P3）；P0-4/P1-6/P1-7 跟第 2、3 項，#13 前端/#14/#15 跟第 5 項。測試 tests/test_gemini_fixes.py |
+| 2 | 驅動新方法：start_watch／stop_watch（網頁攔截點擊）、similar、back、page_signature、table_slot、scroll_table（網頁＋SAP） | ⬜ | 合約已定義；目前 `test_sap_driver.py::test_driver_satisfies_protocol`、`test_web_driver_browser.py::test_satisfies_protocol` 會失敗，就是因為還沒實作 |
+| 3 | 引擎：指元素攔截＋試做、SAP 截圖確認、兩種迴圈（rows／elements）、回起點頁、勾選項目、表格逐列、重跑規則、進階設定 args、「重新指定」入口 | ⬜ | |
+| 4 | 測試場 `app/webrelay/playground/`（10 個情境＋?v=2）、`/demo/` 掛載、`.github/workflows/pages.yml`、示範流程 | ⬜ | |
+| 5 | 前端：可編輯流程圖、變數面板、執行時勾選項目、SAP 截圖確認框、done 每列結果 | ⬜ | |
+| 6 | 整合：`PUT /api/flows/<id>`、Hub 修正、UserError | ⬜ | |
+| 7 | 端對端測試改在測試場跑（情境 1、2、9、10＋改版修復） | ⬜ | |
+| 8 | 文件：使用手冊、README、CHANGELOG 0.3.0、版本號、手冊重建；公司版 `company-ci.md`（不進 repo） | ⬜ | |
+| 9 | 驗收：另一個沒參與開發的 agent 對照 spec 檢查 | ⬜ | |
+
+## 5. 怎麼跑
+
+```bash
+uv sync --project app --group ui
+uv run --project app --group ui pytest tests -q          # 全部測試（需要 Chrome 或 Edge）
+uv run --project app --group ui python scripts/ui_check.py
+python scripts/dev_mock.py                               # 只改前端時用假資料
+bash run.sh                                              # 用使用者的方式啟動
+uv run --project app python scripts/build_release.py     # 打包
+```
+
+## 6. 規則（摘要）
+
+- 合約只能新增，不改既有欄位的意思。
+- 引擎只用 contracts，不 import playwright、win32com、webview；驅動不知道流程；前端只用 HTTP API 與 SSE。
+- 給人看的字用正體中文白話；日誌只記代號與數量；錯誤訊息不含輸入值。
+- 前端不載外部資源、不用 inline script。
+- 雙 repo（python-euc-app）：公司資訊不進 GitHub；公司版 CI 與 GitLab Pages 只寫在公司 repo 的 `.gitlab-ci.yml` 與 `docs/company-ci.md`。
+- 跟負責人溝通一律用正體中文。
+
+## 7. 負責人要在 Windows／SAP 上確認的事
+
+見 `docs/windows-test-checklist.md`、`docs/sap-test-checklist.md`。
+
+## 8. 最新狀況
+
+- 2026-12-17：規格完成，開發 agent 開始做第 1–8 項。
+- 2026-12-17：第 1 項後端修正完成並 commit；下一步第 2 項（驅動新方法）。

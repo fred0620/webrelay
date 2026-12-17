@@ -112,11 +112,34 @@ def evaluate(rule: Rule, reader: Reader) -> Result:
 
 
 def csv_columns(path) -> list[str] | None:
-    """下載的文字檔（CSV、TSV）第一列的欄名；不是文字檔回 None。"""
-    try:
-        with open(path, encoding="utf-8-sig") as fh:
-            first = fh.readline().rstrip("\r\n")
-    except (OSError, UnicodeDecodeError):
-        return None
-    sep = "\t" if "\t" in first else ","
-    return [c.strip().strip('"') for c in first.split(sep)]
+    """下載檔案第一列的欄名（Gemini #12）：xlsx／xlsm 用 openpyxl 讀第一個工作表；
+    文字檔用 csv.reader（處理引號與逗號），先試 UTF-8，不行再試 cp950（常見的繁中 ERP 匯出）。讀不到回 None。"""
+    from pathlib import Path
+    path = Path(path)
+    if path.suffix.lower() in (".xlsx", ".xlsm"):
+        try:
+            from openpyxl import load_workbook
+            book = load_workbook(path, read_only=True, data_only=True)
+            try:
+                first = next(book.worksheets[0].iter_rows(max_row=1, values_only=True), None)
+            finally:
+                book.close()
+        except Exception:  # noqa: BLE001 壞檔
+            return None
+        if first is None:
+            return None
+        return [("" if v is None else str(v)).strip() for v in first]
+    import csv
+    for encoding in ("utf-8-sig", "cp950"):
+        try:
+            with open(path, encoding=encoding, newline="") as fh:
+                head = fh.readline()
+        except (OSError, UnicodeDecodeError):
+            continue
+        sep = "\t" if "\t" in head else ","
+        try:
+            row = next(csv.reader([head], delimiter=sep), [])
+        except csv.Error:
+            return None
+        return [c.strip() for c in row]
+    return None

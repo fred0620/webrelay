@@ -28,6 +28,7 @@ from werkzeug.serving import make_server
 from . import __version__, logs, paths
 from .logs import clean as log_text
 from .logs import log
+from .contracts.errors import UserError
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_CLIENTS = 50
@@ -74,7 +75,7 @@ def _error(message: str, code: int = 400):
 def _json_body() -> dict:
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        raise ValueError("請求內容格式不正確")
+        raise UserError("請求內容格式不正確")
     return body
 
 
@@ -124,10 +125,18 @@ def _missing(exc):
     return _error(str(exc), 404)
 
 
-@app.errorhandler(ValueError)
-def _bad_value(exc):
+@app.errorhandler(UserError)
+def _user_error(exc):
+    """只有 UserError 的訊息會回給前端與寫進日誌（訊息本來就是給人看的白話，不含資料）。"""
     log.info("輸入不正確 path=%s：%s", log_text(request.path), log_text(exc, 300))
     return _error(str(exc))
+
+
+@app.errorhandler(ValueError)
+def _bad_value(exc):
+    """其他 ValueError（例如套件丟的）可能帶著輸入內容或路徑：只記種類、回一般訊息。"""
+    log.info("輸入不正確 path=%s err=%s", log_text(request.path), type(exc).__name__)
+    return _error("輸入的內容不正確")
 
 
 @app.errorhandler(HTTPException)
@@ -183,7 +192,7 @@ def status():
 def heartbeat():
     client = request.args.get("client", "")
     if not re.fullmatch(r"[\w\-]{1,64}", client):
-        raise ValueError("連線代號不正確")
+        raise UserError("連線代號不正確")
     with _clients_lock:
         if client not in _clients and len(_clients) >= MAX_CLIENTS:
             return _error("開啟的頁面太多，請關閉一些分頁", 429)
@@ -200,7 +209,7 @@ def live():
     連線不會，所以不靠 heartbeat 判斷。"""
     client = request.args.get("client", "")
     if not re.fullmatch(r"[\w\-]{1,64}", client):
-        raise ValueError("連線代號不正確")
+        raise UserError("連線代號不正確")
     with _clients_lock:
         if client not in _clients and len(_clients) >= MAX_CLIENTS:
             return _error("開啟的頁面太多，請關閉一些分頁", 429)
@@ -313,7 +322,7 @@ def flow_parse(flow_id):
     flow = _get_flow(flow_id)
     text = str(_json_body().get("text", ""))
     if len(text) > 5_000_000:
-        raise ValueError("貼上的內容太大")
+        raise UserError("貼上的內容太大")
     form = _need("derive").form_spec(flow)
     columns = (form.paste or {}).get("columns") or [f["name"] for f in form.fields] or None
     result = _need("derive").parse_paste(text, columns=columns, variables=flow.variables)
@@ -364,15 +373,15 @@ def session_start():
             flow = _get_flow(str(body.get("flow", "")))
             rows = body.get("rows") or [{}]
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or len(rows) > 5000:
-                raise ValueError("輸入資料格式不正確")
-            rows = [{str(k)[:100]: str(v)[:2000] for k, v in r.items()} for r in rows]
+                raise UserError("輸入資料格式不正確")
+            rows = [{str(k)[:100]: ("" if v is None else str(v)[:2000]) for k, v in r.items()} for r in rows]
             rows = _rows_from_excel_sources(flow, rows)
             mode = body.get("mode", "auto")
             if mode not in ("auto", "step"):
-                raise ValueError("跑法只能是全自動或逐步確認")
+                raise UserError("跑法只能是全自動或逐步確認")
             session = engine.start_run(hub.emit, flow.id, rows, mode)
         else:
-            raise ValueError("不知道要建立還是執行")
+            raise UserError("不知道要建立還是執行")
     except RuntimeError:
         return _error("已經有一個流程在進行，請先停止", 409)
     log.info("開始 session kind=%s", log_text(kind))
@@ -387,7 +396,7 @@ def _rows_from_excel_sources(flow, rows: list[dict]) -> list[dict]:
     source = sources[0]
     excel_rows = _need("derive").read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
     if not excel_rows:
-        raise ValueError("Excel 檔裡沒有資料列")
+        raise UserError("Excel 檔裡沒有資料列")
     form_values = rows[0] if rows else {}
     log.info("讀取 Excel 資料來源 rows=%d", len(excel_rows))
     return [{**form_values, **row} for row in excel_rows]
@@ -402,7 +411,7 @@ def session_answer():
         raise Missing("目前沒有進行中的流程")
     answer = Answer.from_dict(_json_body())
     if not answer.message:
-        raise ValueError("回答缺少對應的訊息")
+        raise UserError("回答缺少對應的訊息")
     session.answer(answer)
     return jsonify({"ok": True})
 
@@ -419,7 +428,7 @@ def session_control():
     elif action == "width":
         hub.set_width(body.get("width"))
     else:
-        raise ValueError("不認得的控制")
+        raise UserError("不認得的控制")
     return jsonify({"ok": True})
 
 
@@ -428,19 +437,26 @@ def session_events():
     """SSE：側邊欄、浮動對話框、標記層都連這條。也算是頁面保持連線（取代 /api/live）。"""
     client = request.args.get("client", "")
     if not re.fullmatch(r"[\w\-]{1,64}", client):
-        raise ValueError("連線代號不正確")
+        raise UserError("連線代號不正確")
     hub = _need("hub")
     with _clients_lock:
         if client not in _clients and len(_clients) >= MAX_CLIENTS:
             return _error("開啟的頁面太多，請關閉一些分頁", 429)
         _clients[client] = time.time()
         _live[client] = _live.get(client, 0) + 1
-    q = hub.subscribe()
+    try:
+        q, replay = hub.open_stream()
+    except Exception:
+        _release_live(client)      # 沒進到 stream 的 finally，計數要自己扣回（Gemini #9）
+        raise
 
     def stream():
         import queue as queue_module
         try:
             yield "retry: 2000\n\n"
+            for name, data in replay:
+                payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: {name}\ndata: {payload}\n\n"
             while True:
                 try:
                     name, data = q.get(timeout=SESSION_EVENT_PING_SECONDS)
@@ -453,15 +469,19 @@ def session_events():
                     _clients[client] = time.time()
         finally:
             hub.unsubscribe(q)
-            with _clients_lock:
-                if client in _live:
-                    _live[client] -= 1
-                    if _live[client] <= 0:
-                        del _live[client]
-                        _clients.pop(client, None)
+            _release_live(client)
 
     return Response(stream(), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _release_live(client: str) -> None:
+    with _clients_lock:
+        if client in _live:
+            _live[client] -= 1
+            if _live[client] <= 0:
+                del _live[client]
+                _clients.pop(client, None)
 
 
 @app.get("/api/runs/<run_id>/<name>")
@@ -509,12 +529,25 @@ def shell_info():
 # ---------- 啟動與自動結束 ----------
 
 def _busy() -> bool:
-    return any(not job.get("finished", True) for job in _jobs.values())
+    """有背景工作或正在自動執行的流程時不自動結束（Gemini #8）。
+    流程停下來等人回答時不算：頁面都關了就沒人能回答，結束前 _shutdown 會先收好它。"""
+    if any(not job.get("finished", True) for job in _jobs.values()):
+        return True
+    try:
+        session = services.hub.session() if services.hub is not None else None
+        return session is not None and session.state.status == "running"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _shutdown(reason: str) -> None:
     print(f"\n  {reason}，工具已關閉。\n", flush=True)
     log.info("關閉：%s", reason)
+    if services.hub is not None:
+        try:
+            services.hub.shutdown()   # 停止流程、存草稿、關掉它開的瀏覽器，執行紀錄標成停止
+        except Exception:  # noqa: BLE001
+            log.exception("結束時收尾失敗")
     shutil.rmtree(paths.UPLOADS, ignore_errors=True)
     os._exit(0)  # 結束整個行程，連接埠、檔案和記憶體都由系統回收
 
@@ -613,15 +646,17 @@ def serve(port: int = 8765, open_browser: bool = True, desktop: bool = True) -> 
             try:
                 shell.start(url)
             finally:
-                if services.hub is not None:
-                    services.hub.shutdown()  # 停止流程、建立中的存草稿、關掉它開的瀏覽器，再結束
-                _shutdown("工具視窗已關閉")
+                _shutdown("工具視窗已關閉")   # 會先 hub.shutdown()
             return
         if open_browser:
             threading.Timer(0.8, webbrowser.open, args=(url,)).start()
             threading.Thread(target=_watch_clients, daemon=True).start()
         try:
-            app.run(host="127.0.0.1", port=chosen, threaded=True)
+            try:
+                app.run(host="127.0.0.1", port=chosen, threaded=True)
+            finally:
+                if services.hub is not None:
+                    services.hub.shutdown()
             return
         except (OSError, SystemExit):  # 兩次啟動幾乎同時發生，等一下再判斷
             time.sleep(1)
