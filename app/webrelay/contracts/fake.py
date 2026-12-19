@@ -481,6 +481,9 @@ class FakeBatchDriver:
     def close_item(self, then: str) -> None:
         self.calls.append(("close_item", then))
 
+    def wait_for_fields(self, fields):
+        return self.read_fields(fields, on_detail=True)
+
     def read_fields(self, fields, *, on_detail=False, item=None, timeout=10) -> dict[str, str]:
         key = item.key if item else ""
         self.calls.append(("read_fields", key))

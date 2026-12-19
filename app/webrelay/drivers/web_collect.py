@@ -274,7 +274,12 @@ class WebCollectDriver:
         self._item_url = url
         self._last_row_sel = None
         if self._list_page is not None and not self._list_page.is_closed():
+            # 含片段的同文件導航只改錨點，舊查詢結果仍存在。
+            same_document = "#" in url and self._list_page.url.partition("#")[0] == url.partition("#")[0]
             self._goto(self._list_page, url, timeout)
+            if same_document:
+                with self._navigation(self._list_page):
+                    self._list_page.reload(wait_until="domcontentloaded", timeout=timeout * 1000)
             self._web.wait_ready(timeout)
             return
         self._web.open(Start(system="web", url=url), timeout=timeout, navigation_guard=self._navigation)
@@ -692,6 +697,21 @@ class WebCollectDriver:
                 except Exception:  # noqa: BLE001
                     pass
             self._detail_page = None
+
+    def wait_for_fields(self, fields):
+        """同頁查詢省略 wait 時，等待欄位出現且值穩定 300 ms。"""
+        page = self._active_page(True)
+        deadline = time.monotonic() + 30
+        previous = None
+        while time.monotonic() < deadline:
+            self._check_stop()
+            current = self.read_fields(fields, on_detail=True)
+            if current != previous:
+                previous, since = current, time.monotonic()
+            elif current and time.monotonic() - since >= .3:
+                return current
+            page.wait_for_timeout(80)
+        return {}
 
     def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
                     item: Item | None = None, timeout: float = 10) -> dict[str, str]:

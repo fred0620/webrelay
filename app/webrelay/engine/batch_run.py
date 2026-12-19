@@ -581,6 +581,7 @@ class BatchRunner:
         step_number = 0
         obtained = False
         opened_mode = "none"
+        pending_inline = False
         try:
             # from: list 時先開網址樣板
             if flow.items.from_kind == "list" and flow.items.url:
@@ -608,6 +609,10 @@ class BatchRunner:
                         if action.kind != "wait" or not self._learn_no_data(flow, item, row, step_number - 1):
                             raise
                         outcome = "no_data"
+                    if action.kind == "click":
+                        pending_inline = outcome == "none" and flow.items.from_kind == "list"
+                    elif action.kind == "wait":
+                        pending_inline = False
                     if outcome == "no_data":
                         res.notes.append("查無資料")
                         res.status = "ok"
@@ -642,7 +647,11 @@ class BatchRunner:
                     on_detail = True
                     self._login(item)
                 elif isinstance(action, ReadAction):
-                    raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
+                    if pending_inline:
+                        raw_read = self.driver.wait_for_fields(action.fields)
+                        pending_inline = False
+                    else:
+                        raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     if not raw_read and self._login(item, missing=True):
                         raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     for fname, fspec in action.fields.items():
@@ -895,7 +904,17 @@ class BatchRunner:
         limit_fail = max(1, flow.run.stop_after_failures or 3)
         table_rows: list[dict[str, Any]] = []
         attempted = False
-        test_stay = trial
+        form = flow.items.from_kind == "list" and not flow.items.url and flow.start
+        # 同頁結果或無 wait 時，無法由「目前看得到」推斷屬於本筆。
+        # 只有先開啟獨立結果分頁，才試著沿用原表單。
+        first_action = next((a for a in flow.each if not isinstance(a, PageStep)
+                             or a.kind in ("click", "wait")), None)
+        separate_tab = isinstance(first_action, PageStep) and first_action.kind == "click" and first_action.then == "tab"
+        if form and not separate_tab and flow.run.between_items == "stay":
+            flow.run.between_items = "reload"
+            if self._on_flow_updated:
+                self._on_flow_updated(flow)
+        test_stay = trial and separate_tab
 
         for seq, entry in enumerate(selected, 1):
             idx = entry.item.index
@@ -929,7 +948,6 @@ class BatchRunner:
                     summary.stop_reason = "使用者要求停止"
                     break
 
-            form = flow.items.from_kind == "list" and not flow.items.url and flow.start
             reuse = bool(form and attempted and (flow.run.between_items == "stay" or test_stay))
             try:
                 if form and attempted and not reuse:
