@@ -25,7 +25,7 @@
 
 ## 1.2 v0.3.1 新增
 
-- `driver.py`：`close_popup() -> bool`（若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，就關閉並切回原分頁回傳 `True`，否則回傳 `False`）；`wait_ready(timeout)` 在網頁端改為等 `domcontentloaded` 加上 DOM 無增刪節點 300 ms（上限 2 秒），不再等待 `networkidle`。
+- `driver.py`：`close_popup() -> bool`（若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，就一併關閉同一次點擊開啟的所有新分頁並切回原分頁回傳 `True`，否則回傳 `False`）；`wait_ready(timeout)` 在網頁端改為等 `domcontentloaded` 加上 DOM 無增刪節點 300 ms（上限 2 秒），不再等待 `networkidle`。
 
 ## 2. 不能違反的規則
 

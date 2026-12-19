@@ -61,10 +61,7 @@ HIGHLIGHT_JS = """([ref, on]) => {
   if (!el) return false;
   const KEY = "data-webrelay-outline";
   if (on) {
-    const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth)) {
-      el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
-    }
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     if (!el.hasAttribute(KEY)) el.setAttribute(KEY, `${el.style.outline}|${el.style.outlineOffset}`);
     el.style.outline = "3px solid #3b82f6";
     el.style.outlineOffset = "2px";
@@ -95,27 +92,96 @@ RECT_JS = """(ref) => {
     },
   };
 }"""
-CLICK_POINT_JS = """(ref) => {
+CLICK_POINT_JS = """async (ref) => {
   const el = document.querySelector(`[data-webrelay-ref="${ref}"]`);
   if (!el) return null;
   if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") return { fallback: true };
-  const r0 = el.getBoundingClientRect();
-  if (r0.top < 0 || r0.bottom > window.innerHeight || r0.left < 0 || r0.right > window.innerWidth) {
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  }
-  const r = el.getBoundingClientRect();
-  if (r.width <= 0 || r.height <= 0) return { fallback: true };
-  const x = r.left + r.width / 2;
-  const y = r.top + r.height / 2;
+  if (document.visibilityState !== "visible") return { fallback: true };
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const pickRect = () => {
+    const rects = el.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.width >= 2 && r.height >= 2) return r;
+    }
+    const br = el.getBoundingClientRect();
+    return (br.width > 0 && br.height > 0) ? br : null;
+  };
+  const sameRect = (a, b) => a && b
+    && Math.abs(a.left - b.left) <= 0.5
+    && Math.abs(a.top - b.top) <= 0.5
+    && Math.abs(a.width - b.width) <= 0.5
+    && Math.abs(a.height - b.height) <= 0.5;
+  const nextFrame = () => new Promise((resolve) => {
+    let done = false;
+    const t = setTimeout(() => { if (!done) { done = true; resolve(false); } }, 200);
+    requestAnimationFrame(() => { if (!done) { done = true; clearTimeout(t); resolve(true); } });
+  });
+  if (!(await nextFrame()) || !el.isConnected) return { fallback: true };
+  const r1 = pickRect();
+  const b1 = el.getBoundingClientRect();
+  if (!r1) return { fallback: true };
+  if (!(await nextFrame()) || !el.isConnected) return { fallback: true };
+  const r2 = pickRect();
+  const b2 = el.getBoundingClientRect();
+  if (!r2 || !sameRect(r1, r2) || !sameRect(b1, b2)) return { fallback: true };
+  const x = r2.left + r2.width / 2;
+  const y = r2.top + r2.height / 2;
   if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { fallback: true };
   const hit = document.elementFromPoint(x, y);
-  if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { fallback: true };
+  if (!hit || (hit !== el && !el.contains(hit))) return { fallback: true };
   return { x, y };
 }"""
-MUT_WAIT_JS = """([since, waitMs, debounceMs]) => {
+MUT_INSTALL_JS = """([debounceMs, maxWaitMs]) => {
+  const key = "__webrelayMut";
+  const deb = Math.max(0, Number(debounceMs ?? 250));
+  const maxW = Math.max(deb, Number(maxWaitMs ?? 500));
+  let st = window[key];
+  if (st) {
+    st.debounceMs = deb;
+    st.maxWaitMs = maxW;
+    return { seq: st.seq, installed: false };
+  }
+  st = { observer: null, seq: 0, timer: null, maxTimer: null, waiter: null, debounceMs: deb, maxWaitMs: maxW };
+  const fire = () => {
+    clearTimeout(st.timer);
+    clearTimeout(st.maxTimer);
+    st.timer = null;
+    st.maxTimer = null;
+    st.seq += 1;
+    if (st.waiter) {
+      const w = st.waiter;
+      st.waiter = null;
+      clearTimeout(w.timer);
+      w.resolve({ status: "mutated", seq: st.seq });
+    }
+  };
+  const root = document.documentElement || document;
+  if (root && typeof MutationObserver !== "undefined") {
+    st.observer = new MutationObserver((records) => {
+      let relevant = false;
+      for (const r of records) {
+        if (r.type === "attributes" && r.attributeName && r.attributeName.startsWith("data-webrelay-")) continue;
+        relevant = true;
+        break;
+      }
+      if (!relevant) return;
+      clearTimeout(st.timer);
+      st.timer = setTimeout(fire, st.debounceMs);
+      if (!st.maxTimer) {
+        st.maxTimer = setTimeout(fire, Math.max(st.debounceMs, st.maxWaitMs));
+      }
+    });
+    st.observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+  }
+  window[key] = st;
+  return { seq: st.seq, installed: true };
+}"""
+MUT_WAIT_JS = """([since, waitMs, debounceMs, maxWaitMs]) => {
   const st = window.__webrelayMut;
   if (!st) return { status: "missing", seq: 0 };
   if (debounceMs !== undefined) st.debounceMs = Math.max(0, Number(debounceMs));
+  if (maxWaitMs !== undefined) st.maxWaitMs = Math.max(st.debounceMs, Number(maxWaitMs));
   if (st.seq > since) return { status: "mutated", seq: st.seq };
   const ms = Math.max(10, Number(waitMs ?? 300));
   if (st.waiter) {
@@ -137,6 +203,7 @@ MUT_STOP_JS = """() => {
   if (st) {
     if (st.observer) st.observer.disconnect();
     clearTimeout(st.timer);
+    clearTimeout(st.maxTimer);
     if (st.waiter) {
       clearTimeout(st.waiter.timer);
       st.waiter.resolve({ status: "stopped", seq: st.seq });
@@ -152,9 +219,11 @@ _REF = re.compile(r"w\d{1,9}")
 _TOKEN = re.compile(r"[a-z0-9]{1,16}")
 POLL_MS = 200
 MAX_EVENTS = 200
-MAX_FULL_SCANS = 3
 LOCATE_DEBOUNCE_MS = 250
+LOCATE_MAX_WAIT_MS = 500
 LOCATE_TICK_MS = 300
+FULL_SCAN_MIN_INTERVAL = 0.25
+FULL_SCAN_COST_MULTIPLIER = 10.0
 
 
 def _closed(exc: Exception) -> bool:
@@ -218,8 +287,9 @@ class WebDriver:
         self._watching = False
         self._intercept = False
         self._record_installed = False
-        self._popup_openers: dict[Any, Any] = {}
+        self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
+        self._click_seq: int = 0
         self._click_time: float = 0.0
         self._last_locate_full_scans: int = 0
 
@@ -253,6 +323,7 @@ class WebDriver:
         self._record_installed = False
         self._popup_openers.clear()
         self._click_opener = None
+        self._click_seq = 0
         self._click_time = 0.0
         if context is not None:
             try:
@@ -273,18 +344,23 @@ class WebDriver:
         self._page = context.new_page()
 
     def _on_page(self, page: Any) -> None:
-        page.on("close", lambda _=None, p=page: self._popup_openers.pop(p, None))
+        def _on_close(_=None, p=page):
+            self._popup_openers.pop(p, None)
+            if self._click_opener is p:
+                self._click_opener = None
+
+        page.on("close", _on_close)
         if not self._watching and self._click_opener is not None and not self._click_opener.is_closed():
             try:
                 opener = page.opener()
             except PlaywrightError:
                 opener = None
+            group = (self._click_opener, self._click_seq)
             # <a target="_blank" rel="noopener"> 會讓 page.opener() 回傳 None；
-            # 10 秒內的視窗視為同一次點擊延遲開啟（如 13-newtab-list 的 1.5s），非點擊動作會清除 _click_opener。
-            if opener is self._click_opener or (time.monotonic() - self._click_time) <= 10.0:
-                target_opener = opener if (opener is not None and not opener.is_closed()) else self._click_opener
-                self._popup_openers[page] = target_opener
-                self._click_opener = None
+            # 10 秒內的視窗視為同一次點擊開啟（含一次點擊開多個分頁與延遲 1.5s），非點擊動作會清除 _click_opener。
+            same_group = opener is not None and self._popup_openers.get(opener) == group
+            if opener is self._click_opener or same_group or (time.monotonic() - self._click_time) <= 10.0:
+                self._popup_openers[page] = group
         self._page = page   # 網站開了新分頁時，之後的操作跟著新分頁
 
     def _on_report(self, source: dict, payload: Any) -> None:
@@ -547,7 +623,10 @@ class WebDriver:
                 matched = logic.match_cues(cues, [cand])
                 used = matched[0] if matched else "css"
                 return self._make_match(cues, el, used), False
-        needs_full = has_scan_cues or (int(res.get("idCount", 0)) > 1) or (int(res.get("cssCount", 0)) > 1)
+        needs_full = (
+            has_scan_cues or bool(id_hit) or bool(css_hit)
+            or (int(res.get("idCount", 0)) > 1) or (int(res.get("cssCount", 0)) > 1)
+        )
         return None, needs_full
 
     def _full_locate(self, frame_sel: str | None, cues: Cues) -> Match | None:
@@ -568,10 +647,10 @@ class WebDriver:
     @_guarded("找元素時發生錯誤")
     def locate(self, cues: Cues, context: Context | None = None, timeout: float = 10) -> Match:
         frame_sel = context.frame if context else None
-        want_id = logic.strip_id(cues.id) or None
-        want_css = (cues.css or "").strip() or None
         self._last_locate_full_scans = 0
         full_scans = 0
+        next_full_at = 0.0
+        dirty_for_full = False
         observed: dict[int, Any] = {}
         seqs: dict[int, int] = {}
 
@@ -583,13 +662,14 @@ class WebDriver:
                     pass
             return self.page.main_frame
 
-        def _ensure_observer(frame: Any) -> int:
+        def _ensure_observer(frame: Any) -> tuple[int, bool]:
             fid = id(frame)
             if fid not in observed:
-                res = frame.evaluate(SCAN_JS, {"mode": "mut_install", "debounceMs": LOCATE_DEBOUNCE_MS})
+                res = frame.evaluate(MUT_INSTALL_JS, [LOCATE_DEBOUNCE_MS, LOCATE_MAX_WAIT_MS])
                 observed[fid] = frame
                 seqs[fid] = int((res or {}).get("seq", 0))
-            return fid
+                return fid, True
+            return fid, False
 
         def _stop_observers() -> None:
             for frame in list(observed.values()):
@@ -601,15 +681,23 @@ class WebDriver:
             seqs.clear()
 
         def _attempt(allow_full: bool) -> Match | None:
-            nonlocal full_scans
+            nonlocal full_scans, next_full_at, dirty_for_full
             try:
                 match, needs_full = self._fast_locate(frame_sel, cues)
                 if match is not None:
                     return match
-                if allow_full and needs_full and full_scans < MAX_FULL_SCANS:
+                if not needs_full:
+                    dirty_for_full = False
+                if allow_full and needs_full:
                     full_scans += 1
                     self._last_locate_full_scans = full_scans
-                    return self._full_locate(frame_sel, cues)
+                    t0 = time.monotonic()
+                    try:
+                        return self._full_locate(frame_sel, cues)
+                    finally:
+                        dt = time.monotonic() - t0
+                        next_full_at = time.monotonic() + max(FULL_SCAN_MIN_INTERVAL, dt * FULL_SCAN_COST_MULTIPLIER)
+                        dirty_for_full = False
             except NotFound:
                 return None     # iframe 還沒出現
             except PlaywrightError as exc:
@@ -619,6 +707,12 @@ class WebDriver:
             return None
 
         try:
+            if timeout > 0:
+                try:
+                    _ensure_observer(_obs_frame())
+                except PlaywrightError as exc:
+                    if _closed(exc):
+                        raise
             hit = _attempt(allow_full=True)
             if hit is not None:
                 return hit
@@ -629,7 +723,7 @@ class WebDriver:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     if waited:
-                        hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS))
+                        hit = _attempt(allow_full=True)
                         if hit is not None:
                             return hit
                     log.info("locate 找不到")
@@ -644,20 +738,41 @@ class WebDriver:
                     except (PlaywrightTimeout, PlaywrightError) as exc:
                         if isinstance(exc, PlaywrightError) and not isinstance(exc, PlaywrightTimeout) and _closed(exc):
                             raise
-                    hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
+                    dirty_for_full = True
+                    try:
+                        _ensure_observer(_obs_frame())
+                    except PlaywrightError as exc:
+                        if _closed(exc):
+                            raise
+                    hit = _attempt(allow_full=True)
                     if hit is not None:
                         return hit
                     continue
                 try:
                     obs_frame = _obs_frame()
-                    fid = _ensure_observer(obs_frame)
-                    wait_ms = min(LOCATE_TICK_MS, max(10, int(remaining * 1000)))
-                    res = obs_frame.evaluate(MUT_WAIT_JS, [seqs[fid], wait_ms, LOCATE_DEBOUNCE_MS])
+                    fid, installed = _ensure_observer(obs_frame)
+                    if installed:
+                        dirty_for_full = True
+                        hit = _attempt(allow_full=(time.monotonic() >= next_full_at))
+                        if hit is not None:
+                            return hit
+                    now = time.monotonic()
+                    rem = deadline - now
+                    if rem <= 0:
+                        continue
+                    wait_ms = min(LOCATE_TICK_MS, max(10, int(rem * 1000)))
+                    if dirty_for_full and next_full_at > now:
+                        wait_ms = min(wait_ms, max(10, int((next_full_at - now) * 1000)))
+                    res = obs_frame.evaluate(MUT_WAIT_JS, [seqs[fid], wait_ms, LOCATE_DEBOUNCE_MS, LOCATE_MAX_WAIT_MS])
                     if res and res.get("status") == "missing":
                         observed.pop(fid, None)
                         seqs.pop(fid, None)
-                        fid = _ensure_observer(obs_frame)
-                        res = obs_frame.evaluate(MUT_WAIT_JS, [seqs[fid], wait_ms, LOCATE_DEBOUNCE_MS])
+                        _ensure_observer(obs_frame)
+                        dirty_for_full = True
+                        hit = _attempt(allow_full=(time.monotonic() >= next_full_at))
+                        if hit is not None:
+                            return hit
+                        continue
                 except PlaywrightError as exc:
                     if _closed(exc):
                         raise
@@ -668,16 +783,22 @@ class WebDriver:
                     except (PlaywrightTimeout, PlaywrightError) as inner:
                         if isinstance(inner, PlaywrightError) and not isinstance(inner, PlaywrightTimeout) and _closed(inner):
                             raise
-                    hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
+                    dirty_for_full = True
+                    try:
+                        _ensure_observer(_obs_frame())
+                    except PlaywrightError as inner:
+                        if _closed(inner):
+                            raise
+                    hit = _attempt(allow_full=(time.monotonic() >= next_full_at))
                     if hit is not None:
                         return hit
                     continue
                 if res and res.get("status") == "mutated":
                     seqs[fid] = int(res.get("seq", seqs[fid]))
-                    if want_id or want_css or (full_scans < MAX_FULL_SCANS - 1):
-                        hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
-                        if hit is not None:
-                            return hit
+                    dirty_for_full = True
+                hit = _attempt(allow_full=(dirty_for_full and time.monotonic() >= next_full_at))
+                if hit is not None:
+                    return hit
         finally:
             _stop_observers()
 
@@ -720,6 +841,7 @@ class WebDriver:
 
     @_guarded("無法點擊")
     def click(self, ref: str) -> None:
+        self._click_seq += 1
         self._click_opener = self.page
         self._click_time = time.monotonic()
         try:
@@ -899,27 +1021,47 @@ class WebDriver:
 
     @_guarded("無法關閉新分頁")
     def close_popup(self) -> bool:
-        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，關閉它並切回原分頁。"""
+        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，一併關掉同一次點擊開啟的所有新分頁並切回原分頁。"""
         self._click_opener = None
-        if self._context is None or self._page is None or self._page.is_closed():
+        if self._context is None:
             return False
         page = self._page
-        opener = self._popup_openers.pop(page, None)
-        if opener is None or opener.is_closed():
+        if page is None or page.is_closed():
+            open_pages = [p for p in self._context.pages if not p.is_closed()]
+            if not open_pages:
+                return False
+            page = open_pages[-1]
+        group = self._popup_openers.get(page)
+        if group is None:
             return False
-        try:
-            page.close()
-        except PlaywrightError:
-            log.warning("關閉新分頁失敗")
+        opener = group[0]
+        if opener is None or opener.is_closed():
+            self._popup_openers.pop(page, None)
+            return False
+        targets = [p for p, g in list(self._popup_openers.items()) if g == group]
+        if page not in targets:
+            targets.append(page)
+        closed_count = 0
+        for tab in reversed(targets):
+            self._popup_openers.pop(tab, None)
+            if tab.is_closed():
+                continue
+            try:
+                tab.close()
+            except PlaywrightError:
+                log.warning("關閉新分頁失敗")
+            if not tab.is_closed():
+                self._popup_openers[tab] = group
+            else:
+                closed_count += 1
         if not page.is_closed():
-            self._popup_openers[page] = opener
             return False
         self._page = opener
         try:
             opener.bring_to_front()
         except PlaywrightError:
             pass
-        log.info("已關閉新分頁並切回原分頁")
+        log.info("已關閉新分頁並切回原分頁 count=%d", closed_count)
         return True
 
     @_guarded("無法讀取頁面資訊")

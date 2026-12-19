@@ -151,7 +151,7 @@ class Driver(Protocol):
         """回上一頁：網頁 history.back 並等就緒；SAP F3（VKey 3）並等就緒。"""
 
     def close_popup(self) -> bool:
-        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，關掉它、切回原分頁並回傳 True；否則回傳 False。"""
+        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，一併關掉同一次點擊開啟的所有新分頁、切回原分頁並回傳 True；否則回傳 False。"""
 
     def page_signature(self) -> dict:
         """目前頁面的特徵：{"url"|"tcode", "title"}，用來比對 Anchor。"""

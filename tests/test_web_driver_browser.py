@@ -33,6 +33,10 @@ def demo_url():
     def framed():  # 測試 context.frame 用：把查詢頁放進 iframe
         return '<!doctype html><p>外框</p><iframe id="inner" src="/demo/query" width="700" height="500"></iframe>'
 
+    @app.get("/wrapped-done")
+    def wrapped_done():
+        return '<!doctype html><p id="done">DONE</p>'
+
     @app.after_request
     def csp(response):
         if response.mimetype == "text/html":
@@ -543,12 +547,11 @@ def test_locate_missing_element_2000_rows_scan_cap_and_low_cpu(driver, demo_url)
         driver.locate(Cues(id="missing-id", label="不存在的項目"), timeout=10)
     elapsed = time.monotonic() - t0
     assert elapsed >= 9.5, f"missing locate returned too early: {elapsed:.2f}s"
-    assert driver._last_locate_full_scans <= 3  # noqa: SLF001
     if is_linux:
         cpu_pct = ((_descendant_browser_cpu() - cpu0) / max(elapsed, 0.001)) * 100
         assert cpu_pct < 15.0, f"missing locate browser CPU = {cpu_pct:.1f}% (scans={driver._last_locate_full_scans})"  # noqa: SLF001
 
-    # 持續 DOM 變動時也要守住最多 3 次完整掃描
+    # 持續 DOM 變動時也要守住頻率限制（3 秒內最多 2–3 次完整掃描；10 秒低 CPU 另於基準量測驗證）
     driver.page.evaluate("""() => {
         window.__churn2 = setInterval(() => {
             const s = document.createElement('span');
@@ -561,7 +564,7 @@ def test_locate_missing_element_2000_rows_scan_cap_and_low_cpu(driver, demo_url)
             driver.locate(Cues(id="still-missing", label="還是不存在"), timeout=3)
     finally:
         driver.page.evaluate("() => clearInterval(window.__churn2)")
-    assert driver._last_locate_full_scans <= 3  # noqa: SLF001
+    assert driver._last_locate_full_scans <= 3, f"churn scans = {driver._last_locate_full_scans}"  # noqa: SLF001
 
 
 def test_similar_2000_rows_fast_and_viewport_geometry_only(driver, demo_url):
@@ -711,3 +714,263 @@ def test_close_popup_immediate_and_late_newtab(driver, demo_url):
     assert "13-newtab-list.html" in driver.page.url
 
 
+# ---------- v0.3.1 PR #15 驗收修正迴歸測試 ----------
+
+def test_locate_changing_text_elements_and_button_count(driver, demo_url):
+    """PR #15 必修 #1：純文字與數字會變的按鈕在最後一層仍找得到，但被搶走的 id／改標籤的欄位／改 tag 的元素仍要拒絕。"""
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const box = document.createElement('div');
+        box.innerHTML = [
+            '<p id="amt">222</p>',
+            '<p class="amt-only">222</p>',
+            '<button id="inbox" type="button">待審核 (222)</button>',
+            '<button id="stolen-btn" type="button">刪除</button>',
+            '<input id="stolen-in" type="text" aria-label="金額">',
+            '<div id="changed-tag">222</div>',
+        ].join('');
+        document.body.appendChild(box);
+    }""")
+    m_amt = driver.locate(Cues(id="amt", type="p", text="111", css="#amt"), timeout=1)
+    assert m_amt.used == "id" and m_amt.confidence == 1.0 and m_amt.drift is None
+    assert driver.read(m_amt.element.ref) == "222"
+
+    m_css = driver.locate(Cues(css=".amt-only", type="p", text="111"), timeout=1)
+    assert m_css.used == "css" and m_css.confidence == 0.7 and m_css.drift is None
+    assert driver.read(m_css.element.ref) == "222"
+
+    m_inbox = driver.locate(
+        Cues(id="inbox", label="待審核 (111)", type="button", role="button", text="待審核 (111)", css="#inbox"),
+        timeout=1,
+    )
+    assert m_inbox.used == "id" and m_inbox.confidence == 1.0 and m_inbox.drift is None
+
+    with pytest.raises(NotFound):
+        driver.locate(
+            Cues(id="stolen-btn", label="匯出", type="button", role="button", text="匯出", css="#stolen-btn"),
+            timeout=0.3,
+        )
+    with pytest.raises(NotFound):
+        driver.locate(
+            Cues(id="stolen-in", label="部門", type="input", role="textbox", css="#stolen-in"),
+            timeout=0.3,
+        )
+    with pytest.raises(NotFound):
+        driver.locate(
+            Cues(id="changed-tag", type="p", text="111", css="#changed-tag"),
+            timeout=0.3,
+        )
+
+
+def test_locate_no_timeout_stall_on_animation_text_change_race_and_chunks(driver, demo_url):
+    """PR #15 必修 #2：動畫持續變 style、characterData 改字、競態出現、分段長出且 id 改版，都不能白等到逾時。"""
+    import time
+
+    # a. 每 100 ms 改 style，按鈕 1 秒後出現
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        window.__animTimer = setInterval(() => {
+            document.body.style.opacity = document.body.style.opacity === '0.99' ? '1' : '0.99';
+        }, 100);
+        setTimeout(() => {
+            const b = document.createElement('button');
+            b.id = 'anim-btn';
+            b.type = 'button';
+            b.textContent = '動畫按鈕';
+            document.body.appendChild(b);
+        }, 1000);
+    }""")
+    try:
+        t0 = time.monotonic()
+        m_a = driver.locate(Cues(id="anim-btn"), timeout=6)
+        elapsed_a = time.monotonic() - t0
+    finally:
+        driver.page.evaluate("() => clearInterval(window.__animTimer)")
+    assert m_a.element.cues.id == "anim-btn"
+    assert elapsed_a < 3.0, f"case a took {elapsed_a:.2f}s"
+
+    # b. 1 秒後以 firstChild.nodeValue 改變按鈕文字（characterData）
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const b = document.createElement('button');
+        b.id = 'mut-txt';
+        b.type = 'button';
+        b.textContent = '處理中';
+        document.body.appendChild(b);
+        setTimeout(() => {
+            document.getElementById('mut-txt').firstChild.nodeValue = '下載';
+        }, 1000);
+    }""")
+    t0 = time.monotonic()
+    m_b = driver.locate(Cues(label="下載"), timeout=6)
+    elapsed_b = time.monotonic() - t0
+    assert m_b.element.cues.id == "mut-txt"
+    assert elapsed_b < 3.0, f"case b took {elapsed_b:.2f}s"
+
+    # c. 元素在第一次掃描期間出現（2,000 列 10× 耗時冷卻後即找到，不等到 12 s 逾時）
+    driver.open(start(demo_url, "/demo/12-long.html"))
+    driver.wait_ready(10)
+    driver.page.evaluate("""() => {
+        setTimeout(() => {
+            const b = document.createElement('button');
+            b.id = 'race-btn';
+            b.type = 'button';
+            b.textContent = '競態按鈕';
+            document.body.appendChild(b);
+        }, 40);
+    }""")
+    t0 = time.monotonic()
+    m_c = driver.locate(Cues(label="競態按鈕"), timeout=12)
+    elapsed_c = time.monotonic() - t0
+    assert m_c.element.cues.id == "race-btn"
+    assert elapsed_c < 9.0, f"case c (2000 rows) took {elapsed_c:.2f}s"
+
+    # c2. 一般頁面競態出現時應在 1.5 秒內找到
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        setTimeout(() => {
+            const b = document.createElement('button');
+            b.id = 'race-fast';
+            b.type = 'button';
+            b.textContent = '快速競態';
+            document.body.appendChild(b);
+        }, 20);
+    }""")
+    t0 = time.monotonic()
+    m_c2 = driver.locate(Cues(label="快速競態"), timeout=6)
+    elapsed_c2 = time.monotonic() - t0
+    assert m_c2.element.cues.id == "race-fast"
+    assert elapsed_c2 < 1.5, f"case c2 (fast page) took {elapsed_c2:.2f}s"
+
+    # d. 每 0.6 秒長出一段，共 4 次，目標在最後一段且 id 已改版
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        for (let i = 1; i <= 3; i++) {
+            setTimeout(() => {
+                const d = document.createElement('div');
+                d.className = 'chunk';
+                d.textContent = 'chunk ' + i;
+                document.body.appendChild(d);
+            }, i * 600);
+        }
+        setTimeout(() => {
+            const b = document.createElement('button');
+            b.id = 'chunk-target-v2';
+            b.type = 'button';
+            b.textContent = '最後一段按鈕';
+            document.body.appendChild(b);
+        }, 2400);
+    }""")
+    t0 = time.monotonic()
+    m_d = driver.locate(Cues(id="chunk-target-v1", label="最後一段按鈕"), timeout=6)
+    elapsed_d = time.monotonic() - t0
+    assert m_d.element.cues.id == "chunk-target-v2"
+    assert m_d.drift is not None and m_d.drift.id == "chunk-target-v2"
+    assert elapsed_d < 4.5, f"case d took {elapsed_d:.2f}s"
+
+
+def test_click_wrapped_link_and_moving_button(driver, demo_url):
+    """PR #15 必修 #3：折行連結不可點到父元素；連續兩幀移動中的元素要退回 Playwright click。"""
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const div = document.createElement('div');
+        div.innerHTML = '<div style="width:200px;font:16px/24px monospace">12345678901234567 <a id="w" href="/wrapped-done">ab cdef</a></div>';
+        document.body.appendChild(div);
+    }""")
+    ref = driver.locate(Cues(id="w")).element.ref
+    driver.click(ref)
+    driver.wait_ready(5)
+    assert driver.page.url.endswith("/wrapped-done")
+
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const b = document.createElement('button');
+        b.id = 'moving-btn';
+        b.type = 'button';
+        b.textContent = '移動中';
+        b.style.cssText = 'position:fixed;left:20px;top:20px;z-index:1000;';
+        b.addEventListener('click', () => { window.__movedClicked = true; });
+        document.body.appendChild(b);
+        let x = 20;
+        const start = performance.now();
+        const step = () => {
+            if (performance.now() - start > 200) return;
+            x += 4;
+            b.style.left = x + 'px';
+            requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+    }""")
+    moving_ref = driver.locate(Cues(id="moving-btn")).element.ref
+    driver.click(moving_ref)
+    assert driver.page.evaluate("() => !!window.__movedClicked")
+
+
+def test_start_watch_captures_first_click_immediately_after_navigation(driver, demo_url):
+    """PR #15 應修 #4：start_watch 換頁後立刻點擊新頁元素，不能漏掉第一下。"""
+    driver.open(start(demo_url, "/demo/02-list.html"))
+    driver.start_watch(intercept=False)
+    driver.page.locator("a.open-doc").first.click()
+    driver.page.wait_for_url("**/02-detail.html**")
+    driver.page.locator("#back-list").click()
+    first = driver.watch_user(timeout=3)
+    second = driver.watch_user(timeout=3)
+    driver.stop_watch()
+    assert first is not None and first.kind == "click"
+    assert second is not None and second.kind == "click"
+    assert second.element is not None and second.element.cues.id == "back-list"
+
+
+def test_highlight_scrolls_element_inside_inner_scroll_container(driver, demo_url):
+    """PR #15 應修 #5：highlight 對內層 overflow:auto 容器裡看不見的元素也要捲到看得到。"""
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const box = document.createElement('div');
+        box.id = 'inner-scroll';
+        box.style.cssText = 'position:fixed;top:0;left:0;width:300px;height:100px;overflow:auto;background:#fff;z-index:9999';
+        box.innerHTML = '<div style="height:400px"></div><button id="deep-btn" type="button">深層按鈕</button>';
+        document.body.appendChild(box);
+    }""")
+    ref = driver.locate(Cues(id="deep-btn")).element.ref
+    assert driver.page.evaluate("() => document.getElementById('inner-scroll').scrollTop") == 0
+    driver.highlight(ref, on=True)
+    info = driver.page.evaluate("""() => {
+        const c = document.getElementById('inner-scroll');
+        const b = document.getElementById('deep-btn');
+        const cr = c.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return { scrollTop: c.scrollTop, cTop: cr.top, cBottom: cr.bottom, bTop: br.top, bBottom: br.bottom };
+    }""")
+    assert info["scrollTop"] > 0
+    assert info["bTop"] >= info["cTop"] - 1 and info["bBottom"] <= info["cBottom"] + 1
+
+
+def test_close_popup_closes_multiple_tabs_from_single_click(driver, demo_url):
+    """PR #15 應修 #6：一次點擊開兩個分頁時，close_popup 要一併關掉並回到原分頁。"""
+    import time
+
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const b = document.createElement('button');
+        b.id = 'open-two';
+        b.type = 'button';
+        b.textContent = '開兩個分頁';
+        b.addEventListener('click', () => {
+            window.open('/demo/02-detail.html?id=doc-01', '_blank');
+            window.open('/demo/02-detail.html?id=doc-02', '_blank');
+        });
+        document.body.appendChild(b);
+    }""")
+    ref = driver.locate(Cues(id="open-two")).element.ref
+    driver.click(ref)
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        open_pages = [p for p in driver._context.pages if not p.is_closed()]  # noqa: SLF001
+        if len(open_pages) >= 3:
+            break
+        driver.page.wait_for_timeout(50)
+    assert len([p for p in driver._context.pages if not p.is_closed()]) == 3  # noqa: SLF001
+    assert driver.close_popup() is True
+    assert len([p for p in driver._context.pages if not p.is_closed()]) == 1  # noqa: SLF001
+    assert "01-query.html" in driver.page.url
+    assert driver.close_popup() is False

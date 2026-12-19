@@ -544,45 +544,62 @@
       metrics: m,
     };
   }
-  const ensureMut = (debounceMs) => {
+  const ensureMut = (debounceMs, maxWaitMs) => {
     const key = "__webrelayMut";
+    const deb = Math.max(0, Number(debounceMs ?? 250));
+    const maxW = Math.max(deb, Number(maxWaitMs ?? 500));
     let st = window[key];
     if (st) {
-      if (debounceMs !== undefined) st.debounceMs = Math.max(0, Number(debounceMs));
+      if (debounceMs !== undefined) st.debounceMs = deb;
+      if (maxWaitMs !== undefined) st.maxWaitMs = maxW;
       return st;
     }
-    st = { observer: null, seq: 0, timer: null, waiter: null, debounceMs: Math.max(0, Number(debounceMs ?? 250)) };
+    st = { observer: null, seq: 0, timer: null, maxTimer: null, waiter: null, debounceMs: deb, maxWaitMs: maxW };
+    const fire = () => {
+      clearTimeout(st.timer);
+      clearTimeout(st.maxTimer);
+      st.timer = null;
+      st.maxTimer = null;
+      st.seq += 1;
+      if (st.waiter) {
+        const w = st.waiter;
+        st.waiter = null;
+        clearTimeout(w.timer);
+        w.resolve({ status: "mutated", seq: st.seq });
+      }
+    };
     const root = document.documentElement || document;
     if (root && typeof MutationObserver !== "undefined") {
-      st.observer = new MutationObserver(() => {
+      st.observer = new MutationObserver((records) => {
+        let relevant = false;
+        for (const r of records) {
+          if (r.type === "attributes" && r.attributeName && r.attributeName.startsWith("data-webrelay-")) continue;
+          relevant = true;
+          break;
+        }
+        if (!relevant) return;
         clearTimeout(st.timer);
-        st.timer = setTimeout(() => {
-          st.timer = null;
-          st.seq += 1;
-          if (st.waiter) {
-            const w = st.waiter;
-            st.waiter = null;
-            clearTimeout(w.timer);
-            w.resolve({ status: "mutated", seq: st.seq });
-          }
-        }, st.debounceMs);
+        st.timer = setTimeout(fire, st.debounceMs);
+        if (!st.maxTimer) {
+          st.maxTimer = setTimeout(fire, Math.max(st.debounceMs, st.maxWaitMs));
+        }
       });
       st.observer.observe(root, {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["hidden", "style", "class", "id", "data-testid", "aria-hidden", "disabled"],
+        characterData: true,
       });
     }
     window[key] = st;
     return st;
   };
   if (mode === "mut_install") {
-    const st = ensureMut(arg.debounceMs);
+    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
     return { seq: st.seq };
   }
   if (mode === "mut_wait") {
-    const st = ensureMut(arg.debounceMs);
+    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
     const since = Number(arg.since ?? 0);
     if (st.seq > since) return { status: "mutated", seq: st.seq };
     const waitMs = Math.max(10, Number(arg.waitMs ?? 300));
@@ -605,6 +622,7 @@
     if (st) {
       if (st.observer) st.observer.disconnect();
       clearTimeout(st.timer);
+      clearTimeout(st.maxTimer);
       if (st.waiter) {
         clearTimeout(st.waiter.timer);
         st.waiter.resolve({ status: "stopped", seq: st.seq });

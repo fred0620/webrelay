@@ -22,7 +22,7 @@ const mark = (target) => {
 // 指元素（point）時攔下點擊：在 capture 階段 preventDefault＋stopImmediatePropagation，頁面不會換頁，
 // 之後由工具自己點一次（試做）。手動錄製時不攔。驅動用 window.__webrelayIntercept 切換。
 const blockIfPointing = (event) => {
-  if (!window.__webrelayWatching || !window.__webrelayIntercept) return false;
+  if (window.__webrelayWatching === false || !window.__webrelayIntercept) return false;
   event.preventDefault();
   event.stopImmediatePropagation();
   return true;
@@ -32,14 +32,14 @@ for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclic
 }
 
 window.addEventListener("click", (event) => {
-  if (!window.__webrelayWatching) return;
+  if (window.__webrelayWatching === false) return;
   const intercepted = blockIfPointing(event);
   const info = mark(event.target);
   if (info) send({ kind: "click", intercepted, ...info });
 }, true);
 
 document.addEventListener("change", (event) => {
-  if (!window.__webrelayWatching) return;
+  if (window.__webrelayWatching === false) return;
   const info = mark(event.target);
   if (info) send({ kind: "input", value: info.item.value, ...info });
 }, true);
@@ -59,7 +59,7 @@ const keyName = (event) => {
 };
 
 document.addEventListener("keydown", (event) => {
-  if (!window.__webrelayWatching) return;
+  if (window.__webrelayWatching === false) return;
   const name = keyName(event);
   if (!name) return;
   const info = mark(event.target);
