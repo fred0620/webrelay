@@ -495,6 +495,8 @@ class BatchRunner:
                                             prior=old, attachment=(row, child.index) if files else None)
             results.append(result)
             parent.files.extend(result.files)
+            if self.stop_event.is_set():
+                raise _Paused("已停止")
             if result.status == "failed":
                 failures += 1
         if failures:
@@ -749,7 +751,11 @@ class BatchRunner:
                 res.notes.append("查無資料")
             res.status = "ok"
             return res
-        except (_Paused, _LoginRequired):
+        except _Paused:
+            if self.stop_event.is_set():
+                return res
+            raise
+        except _LoginRequired:
             raise
         except Exception as exc:  # noqa: BLE001
             res.status = "failed"
@@ -983,6 +989,11 @@ class BatchRunner:
                 summary.stop_reason = "登入已過期，已暫停等待重新登入"
                 break
             if self.stop_event.is_set() and item_res.status != "ok":
+                # 未完成項目不計入完成數。續跑會按辨認欄還原這棵結果樹，
+                # 並按附件網址與出現次序沿用已下載的子項目。
+                if item_res.files:
+                    item_res.status = "running"
+                    _append_jsonl(items_path, item_res)
                 summary.status = "stopped"
                 summary.stop_reason = "已停止"
                 break
