@@ -1,0 +1,527 @@
+"""v0.5.0 網頁批次收集驅動（docs/specs/0.5.0.md §2）。
+
+實作 contracts.batch.BatchDriver：
+- 單次 evaluate 收集最多 500 筆（_web_collect.js）。
+- 同網域與跨網域 iframe：記錄 frame 選擇器，直接在目標 frame 內執行腳本。
+- 支援 open shadow root；偵測到 closed shadow root 時回傳明確中文訊息。
+- 至少 80% 非空樣本可解析時，自動推論 date / number 型別（`00123` 保留為 text）。
+- 換頁（more.next）與捲動／虛擬清單（more.scroll）去重收集。
+- 單筆明細共用同一個工具分頁（支援 same / tab / none）。
+- 直接帶瀏覽器 Cookie 請求下載並偵測 HTML 錯誤頁；attached 模式可退回點擊下載。
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import time
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import unquote, urlsplit
+
+from ..contracts.batch import (
+    CollectedBatch,
+    DownloadAction,
+    FieldSpec,
+    FetchResult,
+    InferredList,
+    Item,
+    ItemsSpec,
+    ListSnapshot,
+    OpenAction,
+)
+from ..contracts.driver import DriverError
+from ..filenames import clean_filename, unique_path, with_suffix_from
+from ..rules.clean import parse_typed_number
+from ..rules.conditions import build_key_text
+from ..rules.dates import parse_date
+
+COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
+BATCH_LIMIT = 500
+_LEADING_ZERO_CODE = re.compile(r"^0\d+$")
+_CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
+
+
+def _guess_field_type(values: list[str]) -> str:
+    non_empty = [v.strip() for v in values if v and v.strip()]
+    if not non_empty:
+        return "text"
+    # 開頭為 0 的代碼（例如 00123）一律保留為 text
+    if any(_LEADING_ZERO_CODE.match(v) for v in non_empty):
+        return "text"
+    date_hits = sum(1 for v in non_empty if parse_date(v) is not None)
+    if date_hits / len(non_empty) >= 0.8:
+        return "date"
+    num_hits = sum(1 for v in non_empty if parse_typed_number(v, integer=False) is not None)
+    if num_hits / len(non_empty) >= 0.8:
+        return "number"
+    return "text"
+
+
+def _parse_suggested_filename(content_disposition: str, url: str, content_type: str) -> str | None:
+    if content_disposition:
+        m = _CONTENT_DISP_RE.search(content_disposition)
+        if m:
+            raw = unquote(m.group(1) or m.group(2) or "").strip()
+            if raw:
+                return clean_filename(raw)
+    tail = unquote(Path(urlsplit(url).path).name)
+    if tail and "." in tail:
+        return clean_filename(tail)
+    ext = mimetypes.guess_extension((content_type or "").split(";", 1)[0].strip()) or ""
+    if tail:
+        return clean_filename(tail + ext)
+    return None
+
+
+def _parse_retry_after(header_val: str | None) -> float | None:
+    if not header_val:
+        return None
+    try:
+        secs = float(header_val.strip())
+        return min(300.0, max(0.0, secs))
+    except ValueError:
+        return None
+
+
+def _looks_like_html(head_bytes: bytes, content_type: str) -> bool:
+    ct = (content_type or "").lower()
+    if "text/html" in ct or "application/xhtml" in ct:
+        return True
+    prefix = head_bytes.lstrip()[:64].lower()
+    return prefix.startswith((b"<!doctype html", b"<html"))
+
+
+def _eval_json(scope: Any, expr: str, arg: Any = None) -> dict[str, Any]:
+    raw = scope.evaluate(expr, arg) if arg is not None else scope.evaluate(expr)
+    if isinstance(raw, str):
+        return json.loads(raw)
+    return raw if isinstance(raw, dict) else {}
+
+
+class WebCollectDriver:
+    """包住現有 WebDriver 的批次收集驅動，不改動既有 0.3 行為。"""
+
+    def __init__(self, web_driver: Any, *, attached_prefer_click: bool = True):
+        self._web = web_driver
+        self._attached_prefer_click = attached_prefer_click
+        self._detail_page: Any = None
+        self._list_page: Any = None
+        self._last_frame_sel: str | None = None
+
+    @property
+    def page(self) -> Any:
+        return self._web.page
+
+    def _active_page(self, on_detail: bool = False) -> Any:
+        if on_detail and self._detail_page is not None and not self._detail_page.is_closed():
+            return self._detail_page
+        return self._web.page
+
+    def _inject(self, scope: Any) -> None:
+        ready = scope.evaluate("() => Boolean(window.__webrelayCollect)")
+        if not ready:
+            scope.evaluate(COLLECT_JS)
+
+    def _target_frame(self, page: Any, frame_sel: str | None) -> Any:
+        if not frame_sel:
+            return page.main_frame
+        try:
+            handle = page.locator(frame_sel).first.element_handle(timeout=5000)
+            frame = handle.content_frame() if handle is not None else None
+            if frame is not None:
+                return frame
+        except Exception:  # noqa: BLE001
+            pass
+        # 退回以 URL 或 name 比對（支援跨網域 iframe）
+        for f in page.frames:
+            if f != page.main_frame and (frame_sel in (f.name or "") or frame_sel in (f.url or "")):
+                return f
+        raise DriverError("找不到清單所在的內嵌框架（iframe）")
+
+    def open_url(self, url: str, timeout: float = 30) -> None:
+        from ..contracts.model import Start
+
+        self.close_item("tab")
+        self._web.open(Start(system="web", url=url), timeout=timeout)
+        self._list_page = self._web.page
+
+    def infer_row(self, examples: list[str], *, frame: str | None = None) -> InferredList:
+        page = self._active_page(False)
+        scope = self._target_frame(page, frame)
+        self._inject(scope)
+        data = _eval_json(scope, "sels => window.__webrelayCollect.inferRow(sels)", examples)
+        if data.get("closedShadow"):
+            raise DriverError("這個元件在封閉的 Shadow DOM 裡面，目前無法自動讀取")
+        if data.get("error"):
+            raise DriverError("找不到剛剛點選的元素，請再點一次")
+        sample_rows: list[dict[str, str]] = list(data.get("sampleRows") or [])
+        fields: dict[str, FieldSpec] = {}
+        for name, raw_spec in (data.get("fields") or {}).items():
+            f_attr = raw_spec.get("attr")
+            col_vals = [str(r.get(name, "")) for r in sample_rows]
+            f_type = "text" if f_attr in ("href", "src") else _guess_field_type(col_vals)
+            fields[name] = FieldSpec(css=str(raw_spec.get("css", "")), attr=f_attr, type=f_type)
+        # 建議 key：優先選連結欄，其次是唯一值最多的文字欄
+        href_keys = [k for k, v in fields.items() if v.attr == "href"]
+        if href_keys:
+            key_sug = [href_keys[0]]
+        elif fields:
+            best = max(fields, key=lambda k: len({r.get(k, "") for r in sample_rows if r.get(k, "")}))
+            key_sug = [best]
+        else:
+            key_sug = []
+        return InferredList(
+            row=str(data.get("row", "")),
+            fields=fields,
+            frame=frame,
+            count=int(data.get("count", 0)),
+            sample_rows=sample_rows,
+            key_suggestion=key_sug,
+        )
+
+    def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
+        self._inject(scope)
+        fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
+        offset = 0
+        while True:
+            data = _eval_json(
+                scope,
+                "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
+                [spec.row or "", fields_payload, offset, BATCH_LIMIT],
+            )
+            rows = list(data.get("rows") or [])
+            total = int(data.get("total", 0))
+            if not rows and offset == 0:
+                yield CollectedBatch(rows=[], page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
+                return
+            if not rows:
+                return
+            yield CollectedBatch(rows=rows, page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
+            offset += len(rows)
+            if offset >= total:
+                return
+
+    def _row_key(self, row: dict[str, str], spec: ItemsSpec) -> str:
+        if spec.key:
+            return build_key_text([row.get(k, "") for k in spec.key])
+        return build_key_text(list(row.values()))
+
+    def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:
+        page = self._active_page(False)
+        self._list_page = page
+        self._last_frame_sel = spec.frame
+        scope = self._target_frame(page, spec.frame)
+        self._inject(scope)
+        more = spec.more
+
+        if more is None:
+            yield from self._collect_page_batches(scope, spec, page_no=1)
+            return
+
+        if more.scroll:
+            max_items = int(more.max_items or 5000)
+            seen_keys: set[str] = set()
+            total_emitted = 0
+            stagnant = 0
+            while total_emitted < max_items:
+                new_rows: list[dict[str, str]] = []
+                last_url = None
+                last_title = None
+                for batch in self._collect_page_batches(scope, spec, page_no=1):
+                    last_url = batch.page_url
+                    last_title = batch.title
+                    for r in batch.rows:
+                        rk = self._row_key(r, spec)
+                        if rk and rk in seen_keys:
+                            continue
+                        if rk:
+                            seen_keys.add(rk)
+                        new_rows.append(r)
+                        if total_emitted + len(new_rows) >= max_items:
+                            break
+                    if total_emitted + len(new_rows) >= max_items:
+                        break
+                if new_rows:
+                    total_emitted += len(new_rows)
+                    stagnant = 0
+                    yield CollectedBatch(
+                        rows=new_rows,
+                        page=1,
+                        page_url=last_url,
+                        title=last_title,
+                        limit_reached=f"已達 {max_items} 筆上限" if total_emitted >= max_items else None,
+                    )
+                    if total_emitted >= max_items:
+                        return
+                # 捲動清單本身的可捲動容器，最多等 3 秒看有沒有新 key 出現
+                scroll_info = _eval_json(scope, "sel => window.__webrelayCollect.scrollStep(sel)", spec.row or "")
+                deadline = time.monotonic() + 3.0
+                got_more = False
+                while time.monotonic() < deadline:
+                    page.wait_for_timeout(120)
+                    self._inject(scope)
+                    probe = _eval_json(
+                        scope,
+                        "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
+                        [spec.row or "", {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}, 0, BATCH_LIMIT],
+                    )
+                    for r in probe.get("rows") or []:
+                        rk = self._row_key(r, spec)
+                        if rk and rk not in seen_keys:
+                            got_more = True
+                            break
+                    if got_more:
+                        break
+                    if not scroll_info.get("moved") and scroll_info.get("atBottom"):
+                        # 到底後仍給短暫 lazy-load 緩衝
+                        if time.monotonic() > deadline - 2.2:
+                            break
+                if got_more:
+                    stagnant = 0
+                else:
+                    stagnant += 1
+                    if stagnant >= 2:
+                        return
+            return
+
+        # more.next 分頁模式
+        max_pages = int(more.max_pages or 50)
+        seen_pages: set[tuple[str, str]] = set()
+        for page_no in range(1, max_pages + 1):
+            batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
+            first_key = ""
+            page_url = ""
+            for b in batches:
+                page_url = b.page_url or page.url
+                if b.rows and not first_key:
+                    first_key = self._row_key(b.rows[0], spec)
+            sig = (page_url, first_key)
+            if page_no > 1 and sig in seen_pages:
+                return
+            seen_pages.add(sig)
+            for idx, b in enumerate(batches):
+                if page_no == max_pages and idx == len(batches) - 1:
+                    b.limit_reached = f"已達 {max_pages} 頁上限"
+                yield b
+            if page_no >= max_pages:
+                return
+            res = _eval_json(scope, "sel => window.__webrelayCollect.clickNextControl(sel)", more.next or "")
+            if res.get("status") != "clicked":
+                return
+            # 等第一列 key 或網址變化
+            deadline = time.monotonic() + 5.0
+            changed = False
+            while time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+                try:
+                    self._inject(scope)
+                    cur_url = page.url
+                    probe = _eval_json(
+                        scope,
+                        "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
+                        [spec.row or "", {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}, 0, 1],
+                    )
+                    rows = probe.get("rows") or []
+                    cur_key = self._row_key(rows[0], spec) if rows else ""
+                    if cur_url != page_url or cur_key != first_key:
+                        changed = True
+                        break
+                except Exception:  # noqa: BLE001 框架換頁中
+                    continue
+            if not changed:
+                return
+
+    def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
+                  timeout: float = 30) -> str:
+        list_page = self._list_page or self._web.page
+        target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
+        if target_url and target_url.startswith(("http://", "https://")):
+            if action.then == "same":
+                list_page.goto(target_url, wait_until="domcontentloaded", timeout=timeout * 1000)
+                self._web.wait_ready(timeout)
+                self._detail_page = list_page
+                return "same"
+            if self._detail_page is None or self._detail_page.is_closed():
+                self._detail_page = list_page.context.new_page()
+                if getattr(self._web, "_host", None) is not None:
+                    self._web._host.track(self._detail_page)
+            self._detail_page.goto(target_url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            try:
+                self._detail_page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+            except Exception:  # noqa: BLE001
+                pass
+            return "tab"
+
+        if action.css:
+            scope = self._target_frame(list_page, self._last_frame_sel)
+            # 依 row_ref 或 index 點擊元素，觀察是同頁導航或新分頁
+            with list_page.context.expect_page(timeout=1500) as maybe_tab:
+                try:
+                    el = scope.locator(action.css).nth(item.row_ref or 0)
+                    el.click(timeout=timeout * 1000)
+                except Exception as exc:
+                    raise DriverError("無法點開這一筆的明細頁") from exc
+                try:
+                    tab = maybe_tab.value
+                    self._detail_page = tab
+                    tab.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+                    return "tab"
+                except Exception:
+                    pass
+            self._web.wait_ready(timeout)
+            self._detail_page = list_page
+            return "same"
+        return "none"
+
+    def close_item(self, then: str) -> None:
+        if then == "tab":
+            if self._detail_page is not None and self._detail_page is not self._list_page:
+                try:
+                    if not self._detail_page.is_closed():
+                        self._detail_page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._detail_page = None
+        elif then == "same":
+            if self._list_page is not None and not self._list_page.is_closed():
+                try:
+                    self._list_page.go_back(wait_until="domcontentloaded", timeout=10000)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._detail_page = None
+
+    def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
+                    item: Item | None = None, timeout: float = 10) -> dict[str, str]:
+        page = self._active_page(on_detail)
+        scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
+        self._inject(scope)
+        payload = {k: {"css": v.css, "attr": v.attr} for k, v in fields.items()}
+        data = _eval_json(
+            scope,
+            "([fields, root]) => window.__webrelayCollect.readFields(fields, root)",
+            [payload, None],
+        )
+        return {k: str(v) for k, v in data.items()}
+
+    def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
+                      on_detail: bool = False, item: Item | None = None, timeout: float = 120) -> Path:
+        page = self._active_page(on_detail)
+        scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        name = clean_filename(filename or "download")
+        with page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
+            if action.css:
+                scope.locator(action.css).first.click(timeout=timeout * 1000)
+            elif action.field and item is not None:
+                url = item.raw.get(action.field, "")
+                if url:
+                    page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            else:
+                raise DriverError("找不到下載按鈕")
+        dl = info.value
+        if dl.failure():
+            raise DriverError("下載沒有完成")
+        name = with_suffix_from(name, dl.suggested_filename)
+        target = unique_path(folder, name)
+        dl.save_as(target)
+        return target
+
+    def fetch_url(self, url: str, dest: Path, *, timeout: float = 60,
+                  expect_non_html: bool = True) -> FetchResult:
+        host = getattr(self._web, "_host", None)
+        if self._attached_prefer_click and host is not None and getattr(host, "mode", None) == "attached":
+            return FetchResult(ok=False, error="attached_mode_click_preferred")
+        page = self._active_page(False)
+        try:
+            resp = page.context.request.get(url, timeout=max(1.0, timeout) * 1000)
+        except Exception:
+            return FetchResult(ok=False, error="無法直接下載檔案")
+        status = int(resp.status)
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        ct = headers.get("content-type", "")
+        retry_after = _parse_retry_after(headers.get("retry-after"))
+        if status in (429, 503):
+            return FetchResult(ok=False, status=status, content_type=ct, retry_after=retry_after, error=f"HTTP {status}")
+        if status >= 400:
+            return FetchResult(ok=False, status=status, content_type=ct, error=f"HTTP {status}")
+        body = resp.body()
+        is_html = _looks_like_html(body[:128], ct)
+        if expect_non_html and is_html:
+            return FetchResult(ok=False, status=status, content_type=ct, is_html=True, size=len(body), error="下載到網頁而不是檔案")
+        if len(body) == 0:
+            return FetchResult(ok=False, status=status, content_type=ct, size=0, error="下載的檔案是空的")
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+        suggested = _parse_suggested_filename(headers.get("content-disposition", ""), url, ct)
+        return FetchResult(
+            ok=True,
+            status=status,
+            content_type=ct,
+            retry_after=retry_after,
+            suggested_filename=suggested,
+            size=len(body),
+            is_html=is_html,
+            path=dest,
+        )
+
+    def list_snapshot(self, spec: ItemsSpec) -> ListSnapshot:
+        page = self._active_page(False)
+        scope = self._target_frame(page, spec.frame)
+        self._inject(scope)
+        key_spec = None
+        if spec.key and spec.key[0] in spec.fields:
+            f = spec.fields[spec.key[0]]
+            key_spec = {"css": f.css, "attr": f.attr}
+        data = _eval_json(
+            scope,
+            "([sel, ks]) => window.__webrelayCollect.listFingerprint(sel, ks)",
+            [spec.row or "", key_spec],
+        )
+        return ListSnapshot(keys=list(data.get("keys") or []), text_hash=str(data.get("textHash", "")))
+
+    def wait_list_change(self, spec: ItemsSpec, previous: ListSnapshot, *,
+                         quiet_ms: int = 300, timeout_s: float = 5.0) -> bool:
+        """等清單內容變得與 previous 不同，再維持 quiet_ms 毫秒不變（A16b）。逾時回 False。"""
+        deadline = time.monotonic() + timeout_s
+        changed = False
+        last_sig: tuple[tuple[str, ...], str] | None = None
+        stable_since = 0.0
+        prev_sig = (tuple(previous.keys), previous.text_hash)
+        page = self._active_page(False)
+
+        while time.monotonic() < deadline:
+            cur = self.list_snapshot(spec)
+            sig = (tuple(cur.keys), cur.text_hash)
+            now = time.monotonic()
+            if not changed:
+                if sig != prev_sig:
+                    changed = True
+                    last_sig = sig
+                    stable_since = now
+            else:
+                if sig != last_sig:
+                    last_sig = sig
+                    stable_since = now
+                elif (now - stable_since) * 1000 >= quiet_ms:
+                    return True
+            page.wait_for_timeout(60)
+        return changed
+
+    def login_needed(self) -> bool:
+        try:
+            return bool(self._web._password_visible())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def wait_for_login(self, url: str | None = None, timeout: float = 30) -> None:
+        if url:
+            self.open_url(url, timeout=timeout)
+        else:
+            self._web.wait_ready(timeout)
+
+    def close(self) -> None:
+        self.close_item("tab")
+        self._web.close()

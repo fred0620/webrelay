@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>需登入的文件清單（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/16-login-list.js" defer></script>
+</head>
+<body data-system="課程下載中心">
+<main>
+  <h1>課程講義下載</h1>
+  <section id="login-box" class="panel">
+    <p>請先登入（假登入，隨便輸入即可）。</p>
+    <div class="field"><label for="u-name">帳號</label><input id="u-name" type="text" value="demo"></div>
+    <div class="field"><label for="u-pass">密碼</label><input id="u-pass" type="password" value="demo"></div>
+    <button id="login-btn" type="button" class="primary">登入</button>
+  </section>
+  <section id="content-box" hidden>
+    <p class="summary">共 6 筆講義，包含 A／B 開頭與近期／超過 3 個月的日期（驗收 A1）。</p>
+    <table id="course-files" class="grid">
+      <thead><tr><th>名稱</th><th>日期</th><th>下載</th></tr></thead>
+      <tbody id="course-body"></tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>

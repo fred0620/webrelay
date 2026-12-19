@@ -180,4 +180,12 @@ ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖�
 - `app/webrelay/wiring.py`、`server.py` 接上資料夾流程與全部 v0.5.0 API（`/api/flows` 含 `kind`、`/api/flows2/*`、`/api/flows/check`、`/api/preview`、`/api/flows2/<id>/share`、`/api/flows2/import`、`/api/flows2/<id>/history/clear`、`/api/runs/<id>/items`）。
 - 測試：`tests/test_flow_folders.py`＋`test_api.py`＋`test_browser_host.py`＋`test_paths.py`＋`test_release.py` **38 passed, 1 skipped**；`build_release.py` 正常。未驗證：Windows、Edge、SAP、真實網站。
 
+### PR 3 `feat/collect`
+- 新增 `app/webrelay/drivers/_web_collect.js` 與 `app/webrelay/drivers/web_collect.py`：實作 `BatchDriver`（單次 evaluate 收集最多 500 筆、1/2 個範例推論清單且 2 個優先、短穩定選擇器不含列層 `:nth-of-type`、略過表頭／小計／合計／隱藏列、分離巢狀表格、`rowspan` 向下補齊、>=80% 日期／數字自動推論並保留 `00123` 文字、同／跨網域 iframe、open shadow root 與 closed shadow root 中文提示、`more.next` 換頁、`more.scroll` 捲動／虛擬清單去重、共用明細分頁、Cookie 直接下載＋HTML 偵測、`wait_list_change` AJAX 指紋等待）。
+- 新增 7 個測試場情境（`14-lazy`、`15-virtual`、`16-login-list`、`17-code-page`、`18-expiring-list`、`19-rowspan-totals`、`20-ajax-search`）並於 `demo/__init__.py` 加入本機測試用 `/demo/api/flaky-429/<item_id>`。
+- `app/webrelay/bench.py` 新增 `collect_2000_ms`（上限 300 ms）。
+- 實測（Linux headless Chrome）：一般 5 份 PDF **4.6 s**、輪詢 **4.6 s**、新分頁 **4.9 s**（殘留 1 分頁）、`locate` **10 ms**、`similar` **118 ms**、`collect_2000_ms` **205 ms**（上限 300 ms）、等待時 CPU **1.6%**、缺項瀏覽器 CPU **6.5%**、記憶體 **216 MB**——全部在上限內。
+- 測試：`tests/test_web_collect.py` 全數通過（含 A3 分頁／延遲／1,000 筆虛擬清單、A16b AJAX 搜尋等待、iframe 與 Shadow DOM、429 端點）。未驗證：Windows、Edge、SAP GUI、真實網站。
+
+
 
