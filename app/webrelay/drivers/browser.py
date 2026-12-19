@@ -72,9 +72,8 @@ class BrowserHost:
         if self.context is None:
             self.context = self._launch()
             self.context.on("close", self._closed)
-            initial = self.context.pages
-            if len(initial) == 1 and initial[0].url == "about:blank":
-                self.track(initial[0])
+            for restored in list(self.context.pages):
+                self.track(restored)
         context = self.context
         old = self.pages.copy()
         try:

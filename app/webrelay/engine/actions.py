@@ -34,13 +34,12 @@ class ActionsMixin:
                min_confidence: float | None = None) -> Match:
         element = self.element_of(name)
         cues = _filter_cues(self.overrides.get(name) or element.cues, allowed_cues)
-        while True:
-            try:
-                match = self.driver.locate(cues, element.context, timeout=timeout)
-                break
-            except NotFound:
-                if not self._login(self.flow.start):
-                    raise
+        try:
+            match = self.driver.locate(cues, element.context, timeout=timeout)
+        except NotFound:
+            if not self._login(self.flow.start):
+                raise
+            match = self.driver.locate(cues, element.context, timeout=timeout)
         if min_confidence is not None and match.confidence < float(min_confidence):
             raise NotFound(f"找到的「{name}」信心度不足")
         return match
@@ -233,15 +232,24 @@ class ActionsMixin:
 
     def _login(self, start):
         needed = getattr(self.driver, "login_needed", None)
-        paused = False
-        while needed and needed(start):
-            paused = True
-            choice = self.choose("看起來要先登入。請在瀏覽器登入，好了按「繼續」。",
-                                 [T.opt("continue", "繼續"), T.opt("stop", "停止")])
-            if choice == "stop":
-                raise Stopped()
-            self.driver.resume_login(start)
-        return paused
+        if not needed:
+            return False
+        confirmed = False
+        while True:
+            try:
+                if not confirmed:
+                    if not needed(start):
+                        return False
+                    choice = self.choose("看起來要先登入。請在瀏覽器登入，好了按「繼續」。",
+                                         [T.opt("continue", "繼續"), T.opt("stop", "停止")])
+                    if choice == "stop":
+                        raise Stopped()
+                    confirmed = True
+                self.driver.resume_login(start)
+                return True
+            except DriverError as exc:
+                if self.choose(str(exc), [T.opt("retry", "再試一次"), T.opt("stop", "停止")]) == "stop":
+                    raise Stopped()
 
     def _check_file(self, path) -> None:
         path = Path(path)
