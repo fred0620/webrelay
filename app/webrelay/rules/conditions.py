@@ -33,7 +33,8 @@ ALL_OPS = TEXT_OPS | DATE_OPS | NUMBER_OPS
 
 def key_hash(key_text: str) -> str:
     """本機紀錄檔用的鍵雜湊（SHA-256 of normalized key）。"""
-    return hashlib.sha256(normalize_text(key_text).encode("utf-8")).hexdigest()
+    normalized = "\x1f".join(normalize_text(part) for part in str(key_text).split("\x1f"))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def build_key_text(key_values: list[Any]) -> str:

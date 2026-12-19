@@ -93,7 +93,10 @@ def _node_to_py(node: yaml.Node, path: str, loader: _StrictSafeLoader) -> Any:
             child_path = f"{path}[{idx}]"
             out.append(_node_to_py(item_node, child_path, loader))
         return out
-    return loader.construct_object(node, deep=False)
+    try:
+        return loader.construct_object(node, deep=False)
+    except yaml.YAMLError:
+        return node.value if isinstance(node, yaml.ScalarNode) else None
 
 
 def parse_yaml_with_lines(text: str) -> tuple[Any | None, dict[str, int], list[Problem]]:
@@ -126,7 +129,17 @@ def parse_yaml_with_lines(text: str) -> tuple[Any | None, dict[str, int], list[P
             return None, loader.lines, loader.problems
         if node is None:
             return None, loader.lines, [Problem(path="", line=1, message="流程檔是空白的")]
-        data = _node_to_py(node, "", loader)
+        try:
+            data = _node_to_py(node, "", loader)
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            line = (mark.line + 1) if mark is not None else 1
+            loader.problems.append(Problem(
+                path="",
+                line=line,
+                message="YAML 語法錯誤，請檢查縮排、冒號或引號",
+            ))
+            return None, loader.lines, loader.problems
         return data, loader.lines, loader.problems
     finally:
         loader.dispose()

@@ -141,21 +141,21 @@ class _Validator:
                 if arg is not None and (not isinstance(arg, str) or not arg.strip()):
                     self.add(sp, "date 格式必須是非空白文字")
 
-    def check_field_spec(self, spec: Any, path: str) -> str:
+    def check_field_spec(self, spec: Any, path: str, *, require_css: bool = True) -> str:
         if not isinstance(spec, dict):
             self.add(path, "欄位設定必須是物件（例如 {css: \"td a\"}）")
             return "text"
         self.check_unknown_keys(spec, FIELD_KEYS, path)
-        if "css" not in spec:
+        if require_css and "css" not in spec:
             self.add(f"{path}.css", "缺少 css 選擇器（若要取列本身請寫 css: \"\"）")
-        elif not isinstance(spec["css"], str):
+        elif "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
             self.add(f"{path}.css", "css 必須是文字")
         if "attr" in spec and spec["attr"] is not None:
             attr = spec["attr"]
             if not isinstance(attr, str) or (attr not in ALLOWED_ATTRS and not attr.startswith("data-")):
                 self.add(f"{path}.attr", f"不支援的屬性「{attr}」", "可用：href、src、title、value、alt 或 data-*")
         f_type = spec.get("type", "text")
-        if f_type not in FIELD_TYPES:
+        if not isinstance(f_type, str) or f_type not in FIELD_TYPES:
             self.add(f"{path}.type", f"不認得的欄位型別「{f_type}」", "可用：text、number、integer、date")
             f_type = "text"
         if "format" in spec and spec["format"] is not None:
@@ -184,7 +184,7 @@ class _Validator:
         self.check_unknown_keys(data, TOP_KEYS, "")
 
         # webrelay
-        if data.get("webrelay") != 1:
+        if type(data.get("webrelay")) is not int or data.get("webrelay") != 1:
             self.add("webrelay", "webrelay 版本必須是 1", "請加上 webrelay: 1")
 
         # id
@@ -212,8 +212,9 @@ class _Validator:
         else:
             self.check_unknown_keys(items, ITEMS_KEYS, "items")
             from_kind = items.get("from")
-            if from_kind not in ("page", "list"):
+            if not isinstance(from_kind, str) or from_kind not in ("page", "list"):
                 self.add("items.from", "items.from 只能是 page 或 list")
+                from_kind = None
             if from_kind == "page":
                 if not isinstance(items.get("row"), str) or not items["row"].strip():
                     self.add("items.row", "from: page 需要非空白的 row CSS 選擇器")
@@ -250,10 +251,10 @@ class _Validator:
                 else:
                     self.check_unknown_keys(source, SOURCE_KEYS, "items.source")
                     skind = source.get("kind")
-                    if skind not in ("paste", "excel"):
+                    if not isinstance(skind, str) or skind not in ("paste", "excel"):
                         self.add("items.source.kind", "source.kind 只能是 paste 或 excel")
                     elif skind == "excel":
-                        self.check_rel_path(source.get("path"), "items.source.path")
+                        self.check_rel_path(source.get("path"), "items.source.path", require_ext=".xlsx")
                 if "url" in items:
                     self.check_url(items.get("url"), "items.url", allow_vars=True)
                 else:
@@ -261,7 +262,7 @@ class _Validator:
                 fields_raw = items.get("fields")
                 if isinstance(fields_raw, dict):
                     for fname, fspec in fields_raw.items():
-                        ft = self.check_field_spec(fspec, f"items.fields.{fname}")
+                        ft = self.check_field_spec(fspec, f"items.fields.{fname}", require_css=False)
                         item_fields.add(str(fname))
                         field_types[str(fname)] = ft
 
@@ -301,10 +302,10 @@ class _Validator:
             else:
                 self.check_unknown_keys(pick, PICK_KEYS, "pick")
                 mode = pick.get("mode", "all")
-                if mode not in ("all", "rules", "ask"):
+                if not isinstance(mode, str) or mode not in ("all", "rules", "ask"):
                     self.add("pick.mode", "pick.mode 只能是 all、rules 或 ask")
                 match = pick.get("match", "all")
-                if match not in ("all", "any"):
+                if not isinstance(match, str) or match not in ("all", "any"):
                     self.add("pick.match", "pick.match 只能是 all 或 any")
                 where = pick.get("where")
                 if where is not None:
@@ -328,7 +329,7 @@ class _Validator:
                                 ftype = "text"
                             else:
                                 ftype = field_types.get(cf, "text")
-                            if op not in ALL_OPS:
+                            if not isinstance(op, str) or op not in ALL_OPS:
                                 hint = difflib.get_close_matches(str(op or ""), sorted(ALL_OPS), n=1, cutoff=0.5)
                                 sug = f"你是不是想寫「{hint[0]}」？" if hint else None
                                 self.add(f"{cp}.op", f"不認得的比較方式「{op}」", sug)
@@ -403,11 +404,17 @@ class _Validator:
                         self.add(f"{ep}.open", "open 必須是物件")
                         continue
                     self.check_unknown_keys(spec, OPEN_KEYS, f"{ep}.open")
-                    if not spec.get("field") and not spec.get("css"):
+                    has_css = isinstance(spec.get("css"), str)
+                    has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
+                    if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
+                        self.add(f"{ep}.open.css", "css 必須是文字")
+                    if not has_field and not has_css:
                         self.add(f"{ep}.open", "open 需要指定 field 或 css")
-                    elif spec.get("field") and from_kind == "page" and spec["field"] not in all_fields:
+                    elif spec.get("field") is not None and not isinstance(spec.get("field"), str):
+                        self.add(f"{ep}.open.field", "open.field 必須是文字")
+                    elif has_field and from_kind == "page" and spec["field"] not in all_fields:
                         self.add(f"{ep}.open.field", f"欄位「{spec['field']}」不在 items.fields 裡")
-                    if "then" in spec and spec["then"] not in ("same", "tab", "none"):
+                    if "then" in spec and (not isinstance(spec["then"], str) or spec["then"] not in ("same", "tab", "none")):
                         self.add(f"{ep}.open.then", "open.then 只能是 same、tab 或 none")
                 elif kind == "read":
                     has_work = True
@@ -423,16 +430,22 @@ class _Validator:
                         self.add(f"{ep}.download", "download 必須是物件")
                         continue
                     self.check_unknown_keys(spec, DOWNLOAD_KEYS, f"{ep}.download")
-                    if not spec.get("css") and not spec.get("field"):
+                    has_css = isinstance(spec.get("css"), str)
+                    has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
+                    if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
+                        self.add(f"{ep}.download.css", "css 必須是文字")
+                    if not has_css and not has_field:
                         self.add(f"{ep}.download", "download 需要指定 css 或 field")
-                    elif spec.get("field") and from_kind == "page" and spec["field"] not in all_fields:
+                    elif spec.get("field") is not None and not isinstance(spec.get("field"), str):
+                        self.add(f"{ep}.download.field", "download.field 必須是文字")
+                    elif has_field and from_kind == "page" and spec["field"] not in all_fields:
                         self.add(f"{ep}.download.field", f"欄位「{spec['field']}」不存在")
                     if "filename" in spec and spec["filename"] is not None:
                         if not isinstance(spec["filename"], str):
                             self.add(f"{ep}.download.filename", "filename 必須是文字")
                         else:
                             self.check_template_vars(spec["filename"], f"{ep}.download.filename", all_fields, allow_orig=True)
-                    if "then" in spec and spec["then"] not in ("download", "same", "tab", "none"):
+                    if "then" in spec and (not isinstance(spec["then"], str) or spec["then"] not in ("download", "same", "tab", "none")):
                         self.add(f"{ep}.download.then", "download.then 只能是 download、same、tab 或 none")
                 else:
                     hint = difflib.get_close_matches(str(kind), ["open", "read", "download"], n=1, cutoff=0.5)
@@ -458,6 +471,8 @@ class _Validator:
                         if not isinstance(fname, str) or not fname.strip():
                             self.add("output.table.file", "輸出檔名不能是空白")
                         else:
+                            if "/" in fname or "\\" in fname or ".." in fname or DRIVE_RE.match(fname.strip()):
+                                self.add("output.table.file", "輸出檔名不能包含路徑分隔符或「..」", "請只寫檔名，例如 報表_{日期}.xlsx")
                             self.check_template_vars(fname, "output.table.file", all_fields, allow_orig=False)
                         cols = table.get("columns")
                         if isinstance(cols, list):

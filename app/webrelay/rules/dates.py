@@ -13,7 +13,8 @@ _ISO_SEP = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$")
 _COMPACT_8 = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
 _ZH_WEST = re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日?(?:[T\s].*)?$")
 _ROC_ZH = re.compile(r"^(?:民國|中華民國)?(\d{1,3})年(\d{1,2})月(\d{1,2})日?(?:[T\s].*)?$")
-_ROC_SEP = re.compile(r"^(?:民國|中華民國)?(\d{1,3})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$")
+_ROC_SEP_PREFIXED = re.compile(r"^(?:民國|中華民國)\s*(\d{1,3})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$")
+_ROC_SEP_3DIGIT = re.compile(r"^(\d{3})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$")
 _ROC_COMPACT = re.compile(r"^(\d{3})(\d{2})(\d{2})$")
 _WITHIN = re.compile(r"^(\d+)\s*(day|days|week|weeks|month|months)$", re.IGNORECASE)
 
@@ -94,10 +95,17 @@ def parse_date(text: str | date | datetime | None, fmt: str | None = None) -> da
             return _safe_date(roc + 1911, int(m.group(2)), int(m.group(3)))
         return None
 
-    m = _ROC_SEP.match(s)
+    m = _ROC_SEP_PREFIXED.match(s)
     if m:
         roc = int(m.group(1))
         if 1 <= roc < 1000:
+            return _safe_date(roc + 1911, int(m.group(2)), int(m.group(3)))
+        return None
+
+    m = _ROC_SEP_3DIGIT.match(s)
+    if m:
+        roc = int(m.group(1))
+        if 100 <= roc < 1000:
             return _safe_date(roc + 1911, int(m.group(2)), int(m.group(3)))
         return None
 

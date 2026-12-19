@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Literal, Protocol, runtime_checkable
+from typing import Any, Callable, Iterator, Literal, Protocol, runtime_checkable
 
 FieldType = Literal["text", "number", "integer", "date"]
 ItemStatus = Literal["pending", "running", "ok", "failed", "skipped", "undecided"]
@@ -615,7 +615,8 @@ class BatchDriver(Protocol):
                     item: Item | None = None, timeout: float = 10) -> dict[str, str]: ...
 
     def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
-                      on_detail: bool = False, item: Item | None = None, timeout: float = 120) -> Path: ...
+                      on_detail: bool = False, item: Item | None = None, timeout: float = 120,
+                      name_resolver: Callable[[str | None], str] | None = None) -> Path: ...
 
     def fetch_url(self, url: str, dest: Path, *, timeout: float = 60,
                   expect_non_html: bool = True) -> FetchResult: ...

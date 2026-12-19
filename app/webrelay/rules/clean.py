@@ -93,13 +93,17 @@ def _apply_step(text: str, step: Any, field_name: str) -> tuple[str, bool]:
         return match.group(0) or "", False
     if op == "date":
         fmt = None if arg is None else str(arg)
-        parsed = parse_date(text, fmt=None)
-        if parsed is None and fmt:
+        if fmt:
             parsed = parse_date(text, fmt=fmt)
+            if parsed is not None:
+                return parsed.isoformat(), False
+            parsed = parse_date(text, fmt=None)
+            if parsed is None:
+                return "", True
+            return parsed.strftime(to_strftime(fmt)), False
+        parsed = parse_date(text, fmt=None)
         if parsed is None:
             return "", True
-        if fmt:
-            return parsed.strftime(to_strftime(fmt)), False
         return parsed.isoformat(), False
     return text, False
 

@@ -26,6 +26,7 @@ from webrelay.rules import (
     subtract_months,
     validate,
 )
+from webrelay.rules.conditions import build_key_text
 
 
 def _valid_page_yaml() -> str:
@@ -367,4 +368,74 @@ each:
     with pytest.raises(RegexTimeoutError) as exc:
         eval_condition(Condition("標題", "regex", r"^(a|aa)+$"), "a" * 40 + "b", field_type="text")
     assert "標題.regex" in str(exc.value)
+
+
+def test_audit_regressions_rules():
+    # Major #4：未知 YAML tag（!!foo）不可丟出未處理 ConstructorError
+    probs = validate("webrelay: 1\nid: !!foo abcdefghijkl\nsystem: web\n")
+    assert isinstance(probs, list) and any("標籤" in p.message for p in probs)
+
+    # Major #5：複合 key 的前後空白欄位不可造成雜湊碰撞
+    assert key_hash(build_key_text(["", "foo"])) != key_hash(build_key_text(["foo", ""]))
+    assert key_hash(build_key_text(["", "foo"])) != key_hash(build_key_text(["foo"]))
+    assert key_hash(build_key_text(["foo", ""])) != key_hash(build_key_text(["foo"]))
+
+    # Minor：不可雜湊值與 webrelay: true 不可讓 validator 崩潰或誤過
+    bad_types = validate("""\
+webrelay: true
+id: k3v9q2m7x4pd
+system: web
+start: {url: "https://example.com"}
+items:
+  from: page
+  row: "tr"
+  fields:
+    名稱: {css: "td", type: []}
+  key: [名稱]
+pick:
+  mode: rules
+  where:
+    - {field: 名稱, op: [], value: x}
+each:
+  - read: {val: {css: ".v"}}
+output:
+  table: {file: "../evil.xlsx", columns: [名稱]}
+""")
+    assert isinstance(bad_types, list)
+    bad_paths = {p.path for p in bad_types}
+    assert "webrelay" in bad_paths
+    assert "items.fields.名稱.type" in bad_paths
+    assert "pick.where[0].op" in bad_paths
+    assert "output.table.file" in bad_paths
+
+    # Minor：open/download 允許 css: ""（列本身），from: list 的 items.fields 可省略 css，output.table.file 允許 {日期:YYYY-MM}
+    ok_list = validate("""\
+webrelay: 1
+id: k3v9q2m7x4pd
+system: web
+items:
+  from: list
+  source: {kind: paste}
+  url: "https://example.com/item/{代碼}"
+  fields:
+    金額: {type: number}
+  key: [代碼]
+each:
+  - open: {css: "", then: same}
+  - download: {css: "", filename: "doc_{日期:YYYY-MM}"}
+output:
+  table: {file: "報表_{日期:YYYY-MM}.xlsx", columns: [代碼, 金額]}
+""")
+    assert isinstance(ok_list, BatchFlow), ok_list
+
+    # Minor：兩位數年份 03/04/05 視為歧義回 None；明寫民國前綴與三位數仍可解析
+    assert parse_date("03/04/05") is None
+    assert parse_date("01/02/03") is None
+    assert parse_date("民國115/01/05") == date(2026, 1, 5)
+    assert parse_date("115/01/05") == date(2026, 1, 5)
+
+    # Minor：{date: fmt} 優先套用明確格式，不被自動解析搶走
+    val, flagged, _orig = apply_clean("20260501", [{"date": "%Y%d%m"}], "text")
+    assert val == "2026-01-05" and not flagged
+
 
