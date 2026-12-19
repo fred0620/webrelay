@@ -474,3 +474,14 @@ def test_direct_download_agent(collector, demo_url, tmp_path):
         finally:
             server.shutdown()
     assert seen == [collector.page.evaluate("navigator.userAgent")]
+
+
+def test_login_confirm_detail_host(collector, demo_url, tmp_path):
+    from webrelay.engine.batch_run import BatchRunner
+    flow = _details(collector, demo_url, "tab", 4)
+    collector.page.context.route("**/d/*", lambda r: r.fulfill(
+        content_type="text/html", body='<input type="password"><b>ok</b>'))
+    prompts = []
+    result = BatchRunner(collector, on_login_needed=lambda i: prompts.append(i.index) or True).run(
+        flow, run_id="x", runs_dir=tmp_path, output_dir=tmp_path)
+    assert result.ok == 4 and prompts == [0]

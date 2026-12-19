@@ -330,6 +330,8 @@ class BatchRunner:
         if not self.driver.login_needed():
             return False
         checkpoint = getattr(self.driver, "login_checkpoint", lambda: "page")()
+        if item.index >= 0 and isinstance(checkpoint, tuple):
+            checkpoint = ("detail", checkpoint[0])  # 每筆路徑可不同，缺值時仍獨立檢查
         if (item.index, checkpoint, missing) in self._accepted:
             return False
         if checkpoint in self._confirmed and not missing:
