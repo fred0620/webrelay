@@ -128,3 +128,7 @@
 | `/?view=marks` | 覆蓋模式的標記層（透明背景） | 外殼 |
 
 三個頁面共用 `web/` 的同一份程式，依 `view` 參數決定顯示哪個外觀；都連同一條 SSE。
+
+## v0.4.0 瀏覽器
+
+所有瀏覽器操作在同一工作執行緒依序處理。流程中呼叫管理 API 會收到 409。GET /api/settings 提供 browser（mode、channel）、installed、recent_hosts、connected、first。PUT 同一路徑可更新 browser 或傳入空陣列清除 recent_hosts。POST /api/browser/connect 在 attached 模式需要明確的 consent=true。GET /api/tabs 只回傳一般網頁的 id、title、host，id 在下一次列舉或選擇後失效。POST /api/browser/clear 需要 confirm=true，清除目前選定的專用設定檔。

@@ -5,6 +5,7 @@ import { h, useState, useEffect } from "../h.js";
 import { flows as flowsApi, session } from "../api.js";
 import { SYSTEMS, LAST_RUN, when } from "../format.js";
 import { Btn, Badge, Notice } from "./ui.js";
+import { BrowserPanel } from "./browser.js";
 import { SystemIcon } from "./icon.js";
 
 export function HomePanel({ onRun, onEdit }) {
@@ -37,6 +38,7 @@ export function HomePanel({ onRun, onEdit }) {
         h("h2", { className: "home__title" }, "流程"),
         h("p", { className: "home__sub" }, list && list.length ? `${list.length} 個流程，存在這台電腦` : "存在這台電腦")),
       h(Btn, { variant: "primary", icon: "plus", disabled: busy, onClick: () => build(null) }, "建立新流程")),
+    h(BrowserPanel),
     error ? h(Notice, null, error) : null,
     list == null ? h("p", { className: "empty__text" }, "讀取流程…")
       : list.length ? h("ul", { className: "flow-list", "aria-label": "流程清單" }, list.map((flow) =>
