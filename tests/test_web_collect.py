@@ -452,3 +452,25 @@ def test_login_redirect_reopens_detail(collector, demo_url, tmp_path, mode):
     result = BatchRunner(collector, on_login_needed=login).run(flow, run_id="x", runs_dir=tmp_path, output_dir=tmp_path)
     assert accepted == [0]
     assert [r.values.get("value") for r in result.results] == ["0", "1"]
+
+
+def test_direct_download_agent(collector, demo_url, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = []
+
+    class File(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers["User-Agent"])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"pdf")
+
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.set_stop_event(threading.Event())
+    with ThreadingHTTPServer(("127.0.0.1", 0), File) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert collector.fetch_url(f"http://127.0.0.1:{server.server_port}/file", tmp_path / "file").ok
+        finally:
+            server.shutdown()
+    assert seen == [collector.page.evaluate("navigator.userAgent")]

@@ -646,7 +646,9 @@ class WebCollectDriver:
         isolated = self._stop is not None and getattr(host, "_pw", None) is not None
         if isolated:
             # 停止時只取消該筆下載，不銷毀共用瀏覽器的請求環境。
-            request = host._pw.request.new_context(storage_state={"cookies": page.context.cookies(), "origins": []})
+            request = host._pw.request.new_context(
+                user_agent=page.evaluate("navigator.userAgent"),
+                storage_state={"cookies": page.context.cookies(), "origins": []})
         try:
             with self._cancel_on_stop(request, "dispose"):
                 resp = request.get(url, timeout=max(1.0, timeout) * 1000)
