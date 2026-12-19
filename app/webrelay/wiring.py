@@ -91,13 +91,22 @@ def build_engine(store, base_url: str = "", shell=None):
     return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows, host=host)
 
 
+def build_folders():
+    from .model.folders import FlowFolderStore, HistoryStore
+
+    folders = FlowFolderStore(paths.FLOWS, paths.STATE, paths.TRASH, paths.SETTINGS, paths.OUTPUT)
+    history = HistoryStore(paths.STATE)
+    return folders, history
+
+
 def wire(shell=None, base_url: str = ""):
     """建立全部服務並交給 server。回傳 hub（外殼的事件要用）。"""
     from . import server
     from .hub import Hub
 
     store = build_store()
+    folders, history = build_folders()
     engine = build_engine(store, base_url, shell)
     hub = Hub(engine, shell)
-    server.configure(store, engine, hub, model)
+    server.configure(store, engine, hub, model, folders=folders, history=history)
     return hub

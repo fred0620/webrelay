@@ -26,7 +26,9 @@ BROWSER = WORKSPACE / "browser"
 OUTPUT = WORKSPACE / "output"        # 匯出給使用者的檔案
 LOGS = WORKSPACE / "logs"            # 操作與錯誤紀錄，不含資料內容
 UPLOADS = WORKSPACE / "uploads"      # 暫存，結束時清除
-FLOWS = WORKSPACE / "flows"          # 流程模型，一個流程一個 JSON
+FLOWS = WORKSPACE / "flows"          # 流程模型（0.3 JSON 與 0.5 資料夾）
+STATE = WORKSPACE / "state"          # 本機執行歷史（不隨分享帶走）
+TRASH = WORKSPACE / "trash"          # 刪除的流程資料夾（保留以便復原）
 DICTIONARY = WORKSPACE / "dictionary.json"          # 元素字典
 PENDING = WORKSPACE / "dictionary-pending.json"     # 待審核的字典更新
 RUNS = WORKSPACE / "runs"            # 每次執行的紀錄與截圖（只在本機）
@@ -46,5 +48,5 @@ def prepare() -> None:
         seed = EXAMPLES / "workspace"
         if seed.is_dir():
             shutil.copytree(seed, WORKSPACE, dirs_exist_ok=True)
-    for folder in (OUTPUT, LOGS, FLOWS, RUNS):
+    for folder in (OUTPUT, LOGS, FLOWS, STATE, RUNS):
         folder.mkdir(parents=True, exist_ok=True)

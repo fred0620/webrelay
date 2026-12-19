@@ -259,6 +259,8 @@ class Services:
     engine = None     # contracts.ports.Engine
     hub = None        # webrelay.hub.Hub
     derive = None     # 模組：form_spec、chart_spec、parse_paste
+    folders = None    # webrelay.model.folders.FlowFolderStore
+    history = None    # webrelay.model.folders.HistoryStore
 
 
 services = Services()
@@ -332,8 +334,9 @@ def import_login():
     return _browser_call(lambda host: host.login_import.apply(host, data.get("token"), data.get("hosts")))
 
 
-def configure(store, engine, hub, derive) -> None:
+def configure(store, engine, hub, derive, *, folders=None, history=None) -> None:
     services.store, services.engine, services.hub, services.derive = store, engine, hub, derive
+    services.folders, services.history = folders, history
 
 
 def _need(name: str):
@@ -347,7 +350,7 @@ def _flow_summary(flow) -> dict:
     store = _need("store")
     runs = store.runs(flow.id, limit=1)
     last = runs[0] if runs else None
-    return {"id": flow.id, "name": flow.name, "system": flow.system, "steps": _count_steps(flow.steps),
+    return {"id": flow.id, "name": flow.name, "kind": "legacy", "system": flow.system, "steps": _count_steps(flow.steps),
             "updated_at": flow.updated_at, "updated_by": flow.updated_by,
             "last_run": {"status": last.status, "ended_at": last.ended_at or last.started_at} if last else None}
 
@@ -367,8 +370,16 @@ def _get_flow(flow_id: str):
 
 @app.get("/api/flows")
 def flows():
-    items = sorted(_need("store").list_flows(), key=lambda f: f.updated_at or "", reverse=True)
-    return jsonify([_flow_summary(f) for f in items])
+    store = _need("store")
+    items = sorted(store.list_flows(), key=lambda f: f.updated_at or "", reverse=True)
+    out = [_flow_summary(f) for f in items]
+    if services.folders is not None:
+        for entry in services.folders.scan():
+            runs = store.runs(entry.id, limit=1)
+            last = runs[0] if runs else None
+            last_info = {"status": last.status, "ended_at": last.ended_at or last.started_at} if last else None
+            out.append(entry.to_summary(last_run=last_info))
+    return jsonify(out)
 
 
 @app.get("/api/flows/<flow_id>")
@@ -437,6 +448,245 @@ def flow_parse(flow_id):
     result = _need("derive").parse_paste(text, columns=columns, variables=flow.variables)
     log.info("解析貼上 rows=%d errors=%d", len(result.get("rows", [])), len(result.get("errors", [])))
     return jsonify(result)
+
+
+# ---------- v0.5.0 資料夾流程 API ----------
+
+def _need_folders():
+    return _need("folders")
+
+
+def _get_folder_flow(flow_id: str):
+    if not re.fullmatch(r"[a-z0-9_-]{1,64}", flow_id or ""):
+        raise Missing("找不到這個流程")
+    try:
+        return _need_folders().get(flow_id)
+    except KeyError:
+        raise Missing("找不到這個流程") from None
+
+
+def _require_idle():
+    if services.hub is not None and services.hub.session() is not None:
+        return _error("有流程正在進行，請先停止再修改", 409)
+    return None
+
+
+@app.get("/api/flows2/<flow_id>")
+def flow2_detail(flow_id):
+    return jsonify(_get_folder_flow(flow_id).to_detail())
+
+
+@app.put("/api/flows2/<flow_id>")
+def flow2_update(flow_id):
+    from .model.folders import _ValidationFailed
+
+    busy = _require_idle()
+    if busy is not None:
+        return busy
+    body = _json_body()
+    yaml_text = body.get("yaml")
+    if not isinstance(yaml_text, str):
+        raise UserError("缺少 YAML 內容")
+    folders = _need_folders()
+    try:
+        existing = folders.get(flow_id)
+    except KeyError:
+        existing = None
+    name = body.get("name") or (existing.name if existing else "")
+    group = body.get("group") if "group" in body else (existing.group if existing else "")
+    if not isinstance(name, str) or not name.strip():
+        raise UserError("請填寫流程名稱")
+    try:
+        entry = folders.save(yaml_text, name=name, group=str(group or ""), flow_id=flow_id if existing else None)
+    except _ValidationFailed as exc:
+        return jsonify({"error": str(exc), "problems": [p.to_dict() for p in exc.problems]}), 400
+    return jsonify(entry.to_detail())
+
+
+@app.delete("/api/flows2/<flow_id>")
+def flow2_delete(flow_id):
+    busy = _require_idle()
+    if busy is not None:
+        return busy
+    _get_folder_flow(flow_id)
+    _need_folders().delete(flow_id)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/flows/check")
+def flow_check():
+    from .contracts.batch import BatchFlow
+    from .rules import validate
+
+    yaml_text = _json_body().get("yaml")
+    if not isinstance(yaml_text, str):
+        raise UserError("請提供要檢查的 YAML 內容")
+    result = validate(yaml_text)
+    if isinstance(result, BatchFlow):
+        return jsonify({"ok": True, "flow": result.to_dict(), "problems": []})
+    return jsonify({"ok": False, "problems": [p.to_dict() for p in result]})
+
+
+@app.post("/api/preview")
+def flow_preview():
+    from datetime import date as date_cls
+
+    from .contracts.batch import BatchFlow, Item
+    from .rules import apply_clean, evaluate_pick, expand_filename, format_value_for_display, validate
+
+    body = _json_body()
+    yaml_text = body.get("yaml")
+    raw_rows = body.get("rows") or []
+    if not isinstance(yaml_text, str) or not isinstance(raw_rows, list) or len(raw_rows) > 5000:
+        raise UserError("預覽請求格式不正確")
+    checked = validate(yaml_text)
+    if not isinstance(checked, BatchFlow):
+        return jsonify({"ok": False, "problems": [p.to_dict() for p in checked]}), 400
+    items = [
+        Item(index=i, raw={str(k): ("" if v is None else str(v)) for k, v in (r.items() if isinstance(r, dict) else [])})
+        for i, r in enumerate(raw_rows)
+    ]
+    today = None
+    if isinstance(body.get("today"), str):
+        try:
+            today = date_cls.fromisoformat(body["today"])
+        except ValueError:
+            today = None
+    history = body.get("history")
+    if not isinstance(history, dict) and services.history is not None:
+        history = services.history.load(checked.id)
+    pick_res = evaluate_pick(items, checked, history=history if isinstance(history, dict) else None, today=today)
+
+    # 預覽前 3 筆的清理與檔名結果
+    sample = pick_res.selected[:3]
+    cleaning = []
+    filenames = []
+    dl_action = next((a for a in checked.each if hasattr(a, "filename") and a.filename), None)
+    for seq, entry in enumerate(sample, start=1):
+        row_preview = {}
+        for fname, fspec in checked.items.fields.items():
+            raw_val = entry.item.raw.get(fname, "")
+            val, flagged, _orig = apply_clean(raw_val, fspec.clean, fspec.type, fspec.format, field_name=fname)
+            row_preview[fname] = {"raw": raw_val, "cleaned": format_value_for_display(val), "flagged": flagged}
+        cleaning.append(row_preview)
+        if dl_action is not None:
+            filenames.append(expand_filename(dl_action.filename, entry.cleaned, seq=seq, orig_filename="sample.pdf"))
+
+    def _pack(entries):
+        return [
+            {
+                "index": e.item.index,
+                "key": e.item.key,
+                "status": e.status,
+                "reason": e.reason,
+                "values": {k: format_value_for_display(v) for k, v in e.cleaned.items()},
+                "flagged": e.flagged,
+            }
+            for e in entries
+        ]
+
+    return jsonify({
+        "ok": True,
+        "counts": {
+            "total": pick_res.total_rows,
+            "selected": len(pick_res.selected),
+            "excluded": len(pick_res.excluded),
+            "undecided": len(pick_res.undecided),
+            "skipped_seen": len(pick_res.skipped_seen),
+            "duplicates": pick_res.duplicate_count,
+            "empty_keys": pick_res.empty_key_count,
+        },
+        "selected": _pack(pick_res.selected),
+        "excluded": _pack(pick_res.excluded),
+        "undecided": _pack(pick_res.undecided),
+        "skipped_seen": _pack(pick_res.skipped_seen),
+        "cleaning": cleaning,
+        "filenames": filenames,
+    })
+
+
+@app.post("/api/flows2/<flow_id>/share")
+def flow2_share(flow_id):
+    from urllib.parse import quote
+
+    _get_folder_flow(flow_id)
+    body = request.get_json(silent=True) or {}
+    folders = _need_folders()
+    if isinstance(body, dict) and body.get("preview"):
+        return jsonify(folders.share_preview(flow_id))
+    filename, data = folders.share_zip(flow_id)
+    encoded = quote(filename)
+    return Response(
+        data,
+        mimetype="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=\"flow.zip\"; filename*=UTF-8''{encoded}"},
+    )
+
+
+@app.post("/api/flows2/import")
+def flow2_import():
+    from .model.folders import MAX_IMPORT_BYTES, _ValidationFailed
+
+    busy = _require_idle()
+    if busy is not None:
+        return busy
+    if request.content_length is not None and request.content_length > MAX_IMPORT_BYTES:
+        return _error("匯入檔太大（上限 100 MB）", 413)
+    if "file" in request.files:
+        raw = request.files["file"].stream.read(MAX_IMPORT_BYTES + 1)
+    else:
+        raw = request.stream.read(MAX_IMPORT_BYTES + 1)
+    if len(raw) > MAX_IMPORT_BYTES:
+        return _error("匯入檔太大（上限 100 MB）", 413)
+    group = request.args.get("group", "")
+    name = request.args.get("name") or None
+    try:
+        entry = _need_folders().import_zip(raw, group=group, name=name)
+    except _ValidationFailed as exc:
+        return jsonify({"error": str(exc), "problems": [p.to_dict() for p in exc.problems]}), 400
+    return jsonify(entry.to_detail())
+
+
+@app.post("/api/flows2/<flow_id>/history/clear")
+def flow2_history_clear(flow_id):
+    _get_folder_flow(flow_id)
+    if _json_body().get("confirm") is not True:
+        return _error("請先確認要清除執行紀錄")
+    _need("history").clear(flow_id)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/runs/<run_id>/items")
+def run_items(run_id):
+    if not RUN_ID.fullmatch(run_id):
+        raise Missing("找不到這次執行紀錄")
+    items_file = paths.RUNS / run_id / "items.jsonl"
+    if not items_file.is_file():
+        return jsonify({"total": 0, "offset": 0, "limit": 0, "items": []})
+    status_filter = request.args.get("status", "").strip()
+    try:
+        offset = max(0, int(request.args.get("offset", "0")))
+        limit = min(500, max(1, int(request.args.get("limit", "100"))))
+    except ValueError:
+        raise UserError("分頁參數不正確") from None
+    matched = []
+    with items_file.open(encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not status_filter or rec.get("status") == status_filter:
+                matched.append(rec)
+    return jsonify({
+        "total": len(matched),
+        "offset": offset,
+        "limit": limit,
+        "items": matched[offset:offset + limit],
+    })
 
 
 @app.get("/api/dictionary")

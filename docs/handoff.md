@@ -173,3 +173,11 @@ ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖�
 - 新增 `app/flow-spec.md`（含 3 個通過驗證的完整範例），加入 `paths.FLOW_SPEC` 與 `scripts/build_release.py` 發布白名單。
 - 測試：`tests/test_rules.py` 涵蓋 A11、A12、範例驗證與資安邊界；`doctor` 與 `build_release.py` 確認通過。未升版號、未改 `CHANGELOG.md`（留到 PR 7）。未驗證：Windows、Edge、SAP、真實網站。
 
+### PR 2 `feat/flow-folders`
+- `app/webrelay/paths.py` 新增 `STATE`、`TRASH`，並在 `prepare()` 建立 `STATE`。
+- 修正 `BrowserHost.save()`：寫入 `settings.json` 時保留 `known_flows` 等既有欄位，不再整份覆寫。
+- 新增 `app/webrelay/model/folders.py`：`FlowFolderStore`（分組兩層、`id` 快取掃描 500 個流程 < 300 ms、壞檔列 `這個流程檔有問題`、草稿 `draft.yaml`、`previous/` 留 10 份、複製資料夾自動重配 `id`、刪除移至 `workspace/trash/` 不動 `output/`、分享預覽與 ZIP 只含 `flow.yaml`＋`files/`、匯入拒絕路徑越界／symlink／>200 檔／>100 MB）與 `HistoryStore`（SHA-256 鍵雜湊、超過 10 萬行壓縮）。
+- `app/webrelay/wiring.py`、`server.py` 接上資料夾流程與全部 v0.5.0 API（`/api/flows` 含 `kind`、`/api/flows2/*`、`/api/flows/check`、`/api/preview`、`/api/flows2/<id>/share`、`/api/flows2/import`、`/api/flows2/<id>/history/clear`、`/api/runs/<id>/items`）。
+- 測試：`tests/test_flow_folders.py`＋`test_api.py`＋`test_browser_host.py`＋`test_paths.py`＋`test_release.py` **38 passed, 1 skipped**；`build_release.py` 正常。未驗證：Windows、Edge、SAP、真實網站。
+
+
