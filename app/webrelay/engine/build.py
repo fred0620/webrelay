@@ -669,8 +669,11 @@ class BuildMixin:
                 self.say(T.BACK_ALREADY, step=loop.id)
             else:
                 try:
-                    self.driver.back()
-                    ok = self._at_build_anchor(loop.anchor)
+                    closed = self.driver.close_popup()
+                    ok = closed and self._at_build_anchor(loop.anchor)
+                    if not ok:
+                        self.driver.back()
+                        ok = self._at_build_anchor(loop.anchor)
                 except DriverError:
                     ok = False
                 if ok:

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>長清單（2000 列）｜效能測試（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/12-long.js" defer></script>
+</head>
+<body data-system="長清單效能測試">
+<main>
+  <h1>長清單（2000 列）</h1>
+  <div id="long-top" class="toolbar">
+    <label id="filter-label" for="filter-input">篩選</label>
+    <input id="filter-input" type="text" placeholder="輸入關鍵字">
+    <button id="target-btn" type="button" class="primary">匯出清單</button>
+  </div>
+  <p id="long-summary" class="summary"></p>
+  <table id="long-list" class="grid" aria-label="長清單">
+    <thead>
+      <tr id="long-head"></tr>
+    </thead>
+    <tbody id="long-body"></tbody>
+  </table>
+  <div id="long-bottom" class="toolbar bottom" hidden></div>
+</main>
+</body>
+</html>

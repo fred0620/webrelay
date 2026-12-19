@@ -11,6 +11,9 @@
     { num: "08", title: "假登入流程", desc: "輸入假帳號密碼登入後才顯示內容，純前端切換不送出。", href: "08-login.html" },
     { num: "09", title: "表格逐列 key in（資料迴圈）", desc: "預設只顯示 3 列輸入格，支援捲動與按「新增一列」擴充。", href: "09-keyin.html" },
     { num: "10", title: "複製憑證到另一頁貼上", desc: "在來源頁讀取憑證編號，切換到目標頁輸入並驗證。", href: "10-source.html" },
+    { num: "11", title: "背景輪詢清單", desc: "每 300 ms 發送背景請求不增刪節點，練習不會一直等網路閒置。", href: "11-polling.html" },
+    { num: "12", title: "長清單（2000 列）", desc: "動態產生 2000 列項目，測試定位與找同類的速度與 CPU。", href: "12-long.html" },
+    { num: "13", title: "新分頁文件清單", desc: "明細以新分頁開啟（含延遲 1.5 秒才開啟），練習關閉彈出分頁並保持登入狀態。", href: "13-newtab-list.html" },
   ];
 
   document.addEventListener("DOMContentLoaded", () => {

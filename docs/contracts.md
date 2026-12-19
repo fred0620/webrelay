@@ -23,6 +23,10 @@
 - 執行中選項目：multi 訊息，`payload.items: [{id, label}]`、`payload.defaults`。
 - SAP 點擊確認：choices 訊息，`payload.screenshot`（點之前的截圖網址）＋`payload.box`（截圖上的 `[x, y, w, h]`，以截圖像素為單位）。
 
+## 1.2 v0.3.1 新增
+
+- `driver.py`：`close_popup() -> bool`（若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，就關閉並切回原分頁回傳 `True`，否則回傳 `False`）；`wait_ready(timeout)` 在網頁端改為等 `domcontentloaded` 加上 DOM 無增刪節點 300 ms（上限 2 秒），不再等待 `networkidle`。
+
 ## 2. 不能違反的規則
 
 - 引擎只認 `Driver` Protocol，不 import `playwright`、`win32com`、`webview`。

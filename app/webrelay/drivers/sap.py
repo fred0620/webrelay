@@ -1189,6 +1189,10 @@ class SapDriver:
         self.key("F3")
         self.wait_ready(30)
 
+    def close_popup(self) -> bool:
+        """SAP GUI 沒有瀏覽器新分頁，回傳 False。"""
+        return False
+
     def page_signature(self) -> dict:
         title = str(_get(self._find("wnd[0]"), "Text", "") or "")
         return {"tcode": self._tcode(), "title": title}

@@ -46,6 +46,9 @@ def test_fake_driver_satisfies_protocol_and_simulates_redesign():
     driver.rename("export", "export-v2")
     match = driver.locate(Cues(id="export", label="匯出"))
     assert match.used == "label" and match.confidence < 1 and match.drift.id == "export-v2"
+    assert driver.close_popup() is False
+    driver.popup_openers.append("query")
+    assert driver.close_popup() is True and driver.screen == "query"
     try:
         driver.locate(Cues(id="nope"))
         raise AssertionError("應該找不到")

@@ -162,6 +162,20 @@ def strip_id(value: str | None) -> str:
     return value.removeprefix("#")
 
 
+def verify_hit(cues: Cues, label: str, text: str) -> bool:
+    """驗證 id 或 css 直接命中的元素是否仍與儲存的 label／text 相符。
+    stored cues 有 label 或 text 時，至少一條正規化相符才算通過；都沒有時直接通過。"""
+    want_label = normalize(cues.label)
+    want_text = normalize(cues.text)
+    if not want_label and not want_text:
+        return True
+    if want_label and normalize(label) == want_label:
+        return True
+    if want_text and normalize(text) == want_text:
+        return True
+    return False
+
+
 def match_cues(cues: Cues, items: list[Candidate],
                anchors: list[Rect] | None = None) -> tuple[str, list[Candidate]] | None:
     """依 id → label → role/text → css → near 的順序比對。
@@ -170,7 +184,7 @@ def match_cues(cues: Cues, items: list[Candidate],
     全部都對不到回 None。同一層有多個候選時，用其他線索相符的條數打分，取最高分。"""
     want_id = strip_id(cues.id)
     if want_id:
-        hits = [c for c in items if want_id in (c.id, c.testid)]
+        hits = [c for c in items if want_id in (c.id, c.testid) and verify_hit(cues, c.label, c.text)]
         if hits:
             return "id", _best(cues, hits)
     if cues.label:
@@ -191,7 +205,7 @@ def match_cues(cues: Cues, items: list[Candidate],
         if hits:
             return ("text" if cues.text else "role"), _best(cues, hits)
     if cues.css:
-        hits = [c for c in items if c.css_hit]
+        hits = [c for c in items if c.css_hit and verify_hit(cues, c.label, c.text)]
         if hits:
             return "css", _best(cues, hits)
     if cues.near and cues.near.label and anchors:

@@ -442,3 +442,272 @@ def test_locate_and_read_non_interactive_text_v1_and_v2(driver, demo_url):
     assert m2.drift is not None and m2.drift.id == "ref-code-v2"
     assert driver.read(m2.element.ref) == "VR-20261217-042"
 
+
+# ---------- v0.3.1 效能量測與新分頁 ----------
+
+def _descendant_browser_cpu() -> float:
+    """回傳目前行程底下所有 Chromium 子行程的累積 CPU 秒數（Linux /proc）。"""
+    import glob
+    children: dict[int, list[int]] = {}
+    comms: dict[int, str] = {}
+    for status_path in glob.glob("/proc/[0-9]*/status"):
+        try:
+            pid = int(status_path.split("/")[2])
+            ppid = -1
+            name = ""
+            with open(status_path, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("Name:"):
+                        name = line.split(":", 1)[1].strip().lower()
+                    elif line.startswith("PPid:"):
+                        ppid = int(line.split(":", 1)[1].strip())
+                        break
+            comms[pid] = name
+            children.setdefault(ppid, []).append(pid)
+        except (OSError, ValueError):
+            continue
+    stack = list(children.get(os.getpid(), []))
+    desc: list[int] = []
+    seen: set[int] = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        desc.append(pid)
+        stack.extend(children.get(pid, []))
+    browser_pids = [p for p in desc if "chrom" in comms.get(p, "")]
+    targets = browser_pids or desc
+    clk = os.sysconf("SC_CLK_TCK")
+    total = 0
+    for pid in targets:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                raw = fh.read()
+            rest = raw.rsplit(")", 1)[1].split()
+            total += int(rest[11]) + int(rest[12])
+        except (OSError, ValueError, IndexError):
+            continue
+    return total / clk
+
+
+def test_wait_ready_on_polling_page_and_dom_cap(driver, demo_url):
+    import time
+    driver.open(start(demo_url, "/demo/11-polling.html"))
+    t0 = time.monotonic()
+    driver.wait_ready(10)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.5, f"polling page wait_ready took {elapsed:.3f}s"
+
+    # 持續每 100 ms 新增 DOM 節點時，達到 2 秒上限仍會正常返回不丟錯
+    driver.page.evaluate("""() => {
+        window.__churn = setInterval(() => {
+            const s = document.createElement('span');
+            s.textContent = '.';
+            document.body.appendChild(s);
+        }, 100);
+    }""")
+    t1 = time.monotonic()
+    driver.wait_ready(10)
+    cap_elapsed = time.monotonic() - t1
+    driver.page.evaluate("() => clearInterval(window.__churn)")
+    assert 1.8 <= cap_elapsed <= 3.5, f"DOM churn cap took {cap_elapsed:.3f}s"
+
+
+def test_locate_by_id_on_2000_rows_median_under_50ms(driver, demo_url):
+    import statistics
+    import time
+    driver.open(start(demo_url, "/demo/12-long.html"))
+    driver.wait_ready(10)
+    cues = Cues(id="item-1500", label="項目 1500", text="項目 1500")
+    samples = []
+    for _ in range(9):
+        t0 = time.monotonic()
+        m = driver.locate(cues, timeout=5)
+        samples.append((time.monotonic() - t0) * 1000)
+        assert m.used == "id" and m.element.label == "項目 1500"
+        assert driver._last_locate_full_scans == 0  # noqa: SLF001
+    med = statistics.median(samples)
+    assert med < 50.0, f"median locate by id = {med:.1f} ms ({samples})"
+
+
+def test_locate_missing_element_2000_rows_scan_cap_and_low_cpu(driver, demo_url):
+    import sys
+    import time
+    driver.open(start(demo_url, "/demo/12-long.html"))
+    driver.wait_ready(10)
+    is_linux = sys.platform.startswith("linux")
+    cpu0 = _descendant_browser_cpu() if is_linux else 0.0
+    t0 = time.monotonic()
+    with pytest.raises(NotFound):
+        driver.locate(Cues(id="missing-id", label="不存在的項目"), timeout=10)
+    elapsed = time.monotonic() - t0
+    assert elapsed >= 9.5, f"missing locate returned too early: {elapsed:.2f}s"
+    assert driver._last_locate_full_scans <= 3  # noqa: SLF001
+    if is_linux:
+        cpu_pct = ((_descendant_browser_cpu() - cpu0) / max(elapsed, 0.001)) * 100
+        assert cpu_pct < 15.0, f"missing locate browser CPU = {cpu_pct:.1f}% (scans={driver._last_locate_full_scans})"  # noqa: SLF001
+
+    # 持續 DOM 變動時也要守住最多 3 次完整掃描
+    driver.page.evaluate("""() => {
+        window.__churn2 = setInterval(() => {
+            const s = document.createElement('span');
+            s.textContent = 'x';
+            document.body.appendChild(s);
+        }, 400);
+    }""")
+    try:
+        with pytest.raises(NotFound):
+            driver.locate(Cues(id="still-missing", label="還是不存在"), timeout=3)
+    finally:
+        driver.page.evaluate("() => clearInterval(window.__churn2)")
+    assert driver._last_locate_full_scans <= 3  # noqa: SLF001
+
+
+def test_similar_2000_rows_fast_and_viewport_geometry_only(driver, demo_url):
+    import time
+    driver.open(start(demo_url, "/demo/12-long.html"))
+    driver.wait_ready(10)
+    first_link = driver.locate(Cues(id="item-0001", label="項目 0001")).element.ref
+    t0 = time.monotonic()
+    items = driver.similar(first_link)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert elapsed_ms < 300.0, f"similar(2000 rows) took {elapsed_ms:.1f} ms"
+    assert len(items) == 2000
+    assert items[0].label == "項目 0001" and items[-1].label == "項目 2000"
+    assert items[0].box is not None
+    assert items[-1].box is None
+    assert items[0].cues.css == "#item-0001"
+
+    first_action = driver.locate(Cues(css="#long-list tbody tr:first-child a.open-doc")).element.ref
+    actions = driver.similar(first_action)
+    assert len(actions) == 2000
+    assert actions[0].label == "ITEM-0001" and actions[-1].label == "ITEM-2000"
+
+
+def test_locate_stolen_id_not_clicked_and_falls_through(driver, demo_url):
+    # 情況 A：原元素改了 id，舊 id 被別的按鈕搶走
+    go_result(driver, demo_url)
+    driver.page.evaluate("""() => {
+        const real = document.getElementById('export');
+        real.id = 'export-new';
+        const other = document.createElement('button');
+        other.id = 'export';
+        other.type = 'button';
+        other.textContent = '刪除';
+        real.parentElement.insertBefore(other, real);
+    }""")
+    cues = Cues(id="export", label="匯出", text="匯出", css="#export")
+    m = driver.locate(cues, timeout=2)
+    assert m.element.cues.id == "export-new"
+    assert m.used == "label" and m.confidence < 1
+    assert m.drift is not None and m.drift.id == "export-new"
+
+    # 情況 B：舊 id 被搶走，原元素已經消失
+    driver.page.evaluate("() => document.getElementById('export-new').remove()")
+    with pytest.raises(NotFound):
+        driver.locate(cues, timeout=0.4)
+
+    # 情況 B2：只有 css（沒有 id）被另一按鈕搶走且文字不符，不得誤點
+    with pytest.raises(NotFound):
+        driver.locate(Cues(css="#export", label="匯出", text="匯出"), timeout=0.4)
+
+    # 情況 B3：CSS 捷徑指向 role 不符的元素時，應退回完整掃描，不會直接誤點 wrong-link
+    driver.page.evaluate("""() => {
+        const wrong = document.createElement('a');
+        wrong.id = 'wrong-link';
+        wrong.href = '#';
+        wrong.textContent = '確認送出';
+        const right = document.createElement('button');
+        right.id = 'right-btn';
+        right.type = 'button';
+        right.textContent = '確認送出';
+        document.body.append(wrong, right);
+    }""")
+    with pytest.raises(Ambiguous):
+        driver.locate(Cues(id="old-send", label="確認送出", role="button", css="#wrong-link"), timeout=0.4)
+    m_role = driver.locate(
+        Cues(id="old-send", label="確認送出", role="button", type="button", css="#wrong-link"), timeout=2)
+    assert m_role.element.cues.id == "right-btn"
+
+    # 情況 C：輸入框只有 label（沒有 text）
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        const real = document.getElementById('customer');
+        real.id = 'customer-new';
+        const lbl = document.querySelector('label[for="customer"]');
+        if (lbl) lbl.setAttribute('for', 'customer-new');
+        const other = document.createElement('input');
+        other.id = 'customer';
+        other.type = 'text';
+        other.setAttribute('aria-label', '金額');
+        real.parentElement.insertBefore(other, real);
+    }""")
+    m_in = driver.locate(Cues(id="customer", label="客戶", css="#customer"), timeout=2)
+    assert m_in.element.cues.id == "customer-new"
+    assert m_in.used == "label" and m_in.drift is not None and m_in.drift.id == "customer-new"
+
+
+def test_redesigned_2000_row_page_v2_drift(driver, demo_url):
+    driver.open(start(demo_url, "/demo/12-long.html?v=2"))
+    driver.wait_ready(10)
+    m = driver.locate(Cues(id="target-btn", label="匯出清單", role="button", text="匯出清單", css="#target-btn"))
+    assert m.used == "label" and m.confidence < 1
+    assert m.element.cues.id == "target-btn-v2"
+    assert m.drift is not None and m.drift.id == "target-btn-v2"
+
+
+def test_click_instant_scroll_on_smooth_page_and_overlay_fallback(driver, demo_url):
+    driver.open(start(demo_url, "/demo/01-query.html"))
+    driver.page.evaluate("""() => {
+        document.documentElement.style.scrollBehavior = 'smooth';
+        const spacer = document.createElement('div');
+        spacer.style.height = '2400px';
+        const btn = document.createElement('button');
+        btn.id = 'far-btn';
+        btn.type = 'button';
+        btn.textContent = '遠處按鈕';
+        btn.addEventListener('click', () => { window.__farClicked = true; });
+        document.body.append(spacer, btn);
+    }""")
+    ref = driver.locate(Cues(id="far-btn", label="遠處按鈕")).element.ref
+    driver.click(ref)
+    assert driver.page.evaluate("() => !!window.__farClicked")
+
+    # 加上短暫遮罩驗證 elementFromPoint fallback 到 Playwright click 仍能點擊
+    driver.page.evaluate("""() => {
+        window.__farClicked = false;
+        const ov = document.createElement('div');
+        ov.id = 'temp-ov';
+        ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.01);';
+        document.body.appendChild(ov);
+        setTimeout(() => ov.remove(), 120);
+    }""")
+    driver.click(ref)
+    assert driver.page.evaluate("() => !!window.__farClicked")
+
+
+def test_close_popup_immediate_and_late_newtab(driver, demo_url):
+    driver.open(start(demo_url, "/demo/13-newtab-list.html"))
+    driver.wait_ready(10)
+    assert len(driver._context.pages) == 1  # noqa: SLF001
+
+    first_view = driver.locate(Cues(css="#doc-list tbody tr:nth-child(1) a.open-doc")).element.ref
+    driver.click(first_view)
+    dl = driver.locate(Cues(id="dl-pdf", label="下載 PDF"), timeout=5)
+    assert "02-detail.html" in driver.page.url and dl.element.label == "下載 PDF"
+    assert driver.close_popup() is True
+    assert len([p for p in driver._context.pages if not p.is_closed()]) == 1  # noqa: SLF001
+    assert "13-newtab-list.html" in driver.page.url
+    assert driver.close_popup() is False
+
+    # 第 3 筆會延遲 1.5 秒才 window.open 開新分頁
+    third_view = driver.locate(Cues(css="#doc-list tbody tr:nth-child(3) a.open-doc")).element.ref
+    driver.click(third_view)
+    dl3 = driver.locate(Cues(id="dl-pdf", label="下載 PDF"), timeout=5)
+    assert "doc-03" in driver.page.url and dl3.element.label == "下載 PDF"
+    assert driver.close_popup() is True
+    assert len([p for p in driver._context.pages if not p.is_closed()]) == 1  # noqa: SLF001
+    assert "13-newtab-list.html" in driver.page.url
+
+

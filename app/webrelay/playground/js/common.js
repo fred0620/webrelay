@@ -3,12 +3,17 @@
 (function () {
   const params = new URLSearchParams(location.search);
   const v2 = params.get("v") === "2";
+  const rawPoll = parseInt(params.get("poll") || "", 10);
+  const pollMs = Number.isFinite(rawPoll) && rawPoll >= 50 ? Math.min(5000, rawPoll) : null;
   if (v2) document.documentElement.classList.add("v2");
 
-  // 加上 v=2（改版）參數
+  // 加上 v=2（改版）與 poll（背景輪詢）參數
   const keep = (url) => {
-    if (!v2) return url;
-    return url + (url.includes("?") ? "&" : "?") + "v=2";
+    const extra = [];
+    if (v2 && !/[?&]v=/.test(url)) extra.push("v=2");
+    if (pollMs !== null && !/[?&]poll=/.test(url)) extra.push(`poll=${pollMs}`);
+    if (!extra.length) return url;
+    return url + (url.includes("?") ? "&" : "?") + extra.join("&");
   };
 
   // Park–Miller 亂數：同一個種子每次都一樣（Python 那邊用同樣的算法產生下載檔）
@@ -86,6 +91,20 @@
     return node;
   };
 
+  const startPoll = () => {
+    if (pollMs === null || document.getElementById("poll-status")) return;
+    let polls = 0;
+    const tick = () => {
+      polls += 1;
+      document.documentElement.setAttribute("data-polls", String(polls));
+      fetch(`files/report.csv?t=${Date.now()}`, { cache: "no-store" }).catch(() => {});
+    };
+    setInterval(tick, pollMs);
+  };
+
   window.PG = { params, v2, keep, orders, STATUSES, download, el };
-  document.addEventListener("DOMContentLoaded", header);
+  document.addEventListener("DOMContentLoaded", () => {
+    header();
+    startPoll();
+  });
 })();

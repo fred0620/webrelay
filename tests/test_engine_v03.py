@@ -684,3 +684,88 @@ def test_item_element_never_exposes_raw_token_in_marks_or_error(tmp_path):
     assert "@item" not in err.text and "目前這一個項目" in err.text
     h.session.answer(Answer(message=err.id, option="stop"))
     assert h.end() == "stopped"
+
+
+def test_elements_loop_uses_close_popup_and_closes_last_tab(tmp_path):
+    """0.3.1 §2.4：_return_to_anchor 先試 close_popup()，命中錨點就不再呼叫 back/reset；最後一項結束後也會關掉殘留新分頁。"""
+    class PopupListDriver(ElementsSiteDriver):
+        def __init__(self):
+            super().__init__()
+            self.screen_at_close = None
+            self.openers_at_close = None
+
+        def click(self, ref):
+            self._log("click", ref)
+            self._find_ref(ref)
+            if self.screen == "list" and ref.startswith("doc-"):
+                self.popup_openers.append("list")
+                self.screen = "detail"
+
+        def close(self):
+            self.screen_at_close = self.screen
+            self.openers_at_close = list(self.popup_openers)
+            super().close()
+
+    drv = PopupListDriver()
+    flow = Flow.from_dict({
+        "id": "el-pop", "name": "新分頁下載", "system": "web",
+        "start": {"system": "web", "url": "http://127.0.0.1/demo/list"},
+        "steps": [
+            {"id": "s1", "title": "開清單", "action": "open", "safe_point": True},
+            {"id": "s2", "title": "對項目重複", "action": "loop", "loop": "elements",
+             "item": "項目連結", "pick": "all",
+             "anchor": {"url": "http://127.0.0.1/demo/list", "marker": "項目連結"},
+             "steps": [
+                 {"id": "s3", "title": "開內頁", "action": "click", "element": "@item"},
+                 {"id": "s4", "title": "下載", "action": "download", "element": "下載",
+                  "args": {"filename": "doc.csv"}},
+             ]},
+        ],
+    })
+    h = Harness(tmp_path, flows=[flow], driver=drv, dictionary=_el_dict())
+    h.run("el-pop")
+    assert h.end() == "done"
+    assert ("back",) not in drv.calls
+    assert not any(c[0] == "reset" for c in drv.calls)
+    assert drv.calls.count(("close_popup",)) == 3
+    assert drv.screen_at_close == "list" and drv.openers_at_close == []
+
+
+def test_build_elements_loop_end_uses_close_popup(tmp_path):
+    """0.3.1 §2.4：建立精靈結束元素迴圈時，先試 close_popup()；命中錨點就不再呼叫 back()。"""
+    class PopupBuildDriver(fake.FakeDriver):
+        def __init__(self):
+            super().__init__()
+            self.screens["query"].extend([
+                _el("doc-1", "link", "文件1", (20, 300, 100, 20), role="link", text="文件1"),
+                _el("doc-2", "link", "文件2", (20, 330, 100, 20), role="link", text="文件2"),
+            ])
+
+        def back(self):
+            self._log("back")
+
+    drv = PopupBuildDriver()
+    h = Harness(tmp_path, dictionary={}, driver=drv)
+    h.build()
+    h.reply("取個名字", text="新分頁建立")
+    h.reply("哪個系統", option="web")
+    h.reply("網址", text="http://127.0.0.1/demo/02-list.html")
+    h.reply("下一步", option="loop_elements")
+    p = h.wait("請在畫面上點其中一個項目")
+    drv.push_user("doc-1")
+    h.reply("找得對嗎", changed_from=p.id, option="yes")
+    h.reply("取個名字", text="文件")
+    h.reply("執行時要怎麼選", option="all")
+    h.reply("下一步", option="auto")
+    h.reply("要我做什麼", option="click")
+    h.reply("請在畫面上點", option="use_item")
+    drv.popup_openers.append("query")
+    drv.screen = "result"
+    h.reply("沒做成", option="yes")
+    h.reply("下一步", option="end_loop")
+    h.reply("下一步", option="finish")
+    h.reply("流程建好了", option="save")
+    assert h.end() == "done"
+    assert ("close_popup",) in drv.calls
+    assert ("back",) not in drv.calls
+

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import os
 import re
@@ -55,6 +56,95 @@ RECORD_JS = (_HERE / "_web_record.js").read_text(encoding="utf-8")
 # 對單一元素執行 _web_scan.js 的某個模式（Playwright 的 handle.evaluate 會把元素當第一個參數傳入）
 ELEMENT_JS = f"(element, arg) => ({SCAN_JS})(Object.assign({{}}, arg, {{ element }}))"
 DESCRIBE_JS = f"(element) => ({SCAN_JS})({{ mode: 'describe', target: element }})"
+HIGHLIGHT_JS = """([ref, on]) => {
+  const el = document.querySelector(`[data-webrelay-ref="${ref}"]`);
+  if (!el) return false;
+  const KEY = "data-webrelay-outline";
+  if (on) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth)) {
+      el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+    if (!el.hasAttribute(KEY)) el.setAttribute(KEY, `${el.style.outline}|${el.style.outlineOffset}`);
+    el.style.outline = "3px solid #3b82f6";
+    el.style.outlineOffset = "2px";
+  } else if (el.hasAttribute(KEY)) {
+    const [outline, offset] = el.getAttribute(KEY).split("|");
+    el.style.outline = outline || "";
+    el.style.outlineOffset = offset || "";
+    el.removeAttribute(KEY);
+  }
+  return true;
+}"""
+RECT_JS = """(ref) => {
+  const el = document.querySelector(`[data-webrelay-ref="${ref}"]`);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const s = getComputedStyle(el);
+  const vis = r.width > 0 && r.height > 0
+    && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true }))
+    && s.visibility !== "hidden" && s.display !== "none";
+  return {
+    rect: [r.x, r.y, r.width, r.height],
+    visible: vis,
+    metrics: {
+      screenX: window.screenX, screenY: window.screenY,
+      outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+      innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+    },
+  };
+}"""
+CLICK_POINT_JS = """(ref) => {
+  const el = document.querySelector(`[data-webrelay-ref="${ref}"]`);
+  if (!el) return null;
+  if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") return { fallback: true };
+  const r0 = el.getBoundingClientRect();
+  if (r0.top < 0 || r0.bottom > window.innerHeight || r0.left < 0 || r0.right > window.innerWidth) {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  }
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return { fallback: true };
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { fallback: true };
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { fallback: true };
+  return { x, y };
+}"""
+MUT_WAIT_JS = """([since, waitMs, debounceMs]) => {
+  const st = window.__webrelayMut;
+  if (!st) return { status: "missing", seq: 0 };
+  if (debounceMs !== undefined) st.debounceMs = Math.max(0, Number(debounceMs));
+  if (st.seq > since) return { status: "mutated", seq: st.seq };
+  const ms = Math.max(10, Number(waitMs ?? 300));
+  if (st.waiter) {
+    const old = st.waiter;
+    st.waiter = null;
+    clearTimeout(old.timer);
+    old.resolve({ status: "tick", seq: st.seq });
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (st.waiter && st.waiter.resolve === resolve) st.waiter = null;
+      resolve({ status: "tick", seq: st.seq });
+    }, ms);
+    st.waiter = { resolve, timer };
+  });
+}"""
+MUT_STOP_JS = """() => {
+  const st = window.__webrelayMut;
+  if (st) {
+    if (st.observer) st.observer.disconnect();
+    clearTimeout(st.timer);
+    if (st.waiter) {
+      clearTimeout(st.waiter.timer);
+      st.waiter.resolve({ status: "stopped", seq: st.seq });
+    }
+    delete window.__webrelayMut;
+  }
+  return true;
+}"""
 RECORD_SCRIPT = f"(() => {{\nconst __webrelayScan = {SCAN_JS};\n{RECORD_JS}\n}})();"
 REPORT_BINDING = "__webrelayReport"
 
@@ -62,6 +152,9 @@ _REF = re.compile(r"w\d{1,9}")
 _TOKEN = re.compile(r"[a-z0-9]{1,16}")
 POLL_MS = 200
 MAX_EVENTS = 200
+MAX_FULL_SCANS = 3
+LOCATE_DEBOUNCE_MS = 250
+LOCATE_TICK_MS = 300
 
 
 def _closed(exc: Exception) -> bool:
@@ -124,6 +217,11 @@ class WebDriver:
         self._events: list[tuple[Any, dict]] = []
         self._watching = False
         self._intercept = False
+        self._record_installed = False
+        self._popup_openers: dict[Any, Any] = {}
+        self._click_opener: Any = None
+        self._click_time: float = 0.0
+        self._last_locate_full_scans: int = 0
 
     # ---------- 內部：瀏覽器與頁面 ----------
 
@@ -152,6 +250,10 @@ class WebDriver:
         self._ref_frames.clear()
         self._events.clear()
         self._watching = self._intercept = False
+        self._record_installed = False
+        self._popup_openers.clear()
+        self._click_opener = None
+        self._click_time = 0.0
         if context is not None:
             try:
                 context.close()
@@ -166,13 +268,23 @@ class WebDriver:
         if not self.headless:
             options["no_viewport"] = True   # 網頁跟著視窗大小走，move_window 之後才排得好
         context = browser.new_context(**options)
-        context.expose_binding(REPORT_BINDING, self._on_report)
-        context.add_init_script(script=RECORD_SCRIPT)
         context.on("page", self._on_page)
         self._context = context
         self._page = context.new_page()
 
     def _on_page(self, page: Any) -> None:
+        page.on("close", lambda _=None, p=page: self._popup_openers.pop(p, None))
+        if not self._watching and self._click_opener is not None and not self._click_opener.is_closed():
+            try:
+                opener = page.opener()
+            except PlaywrightError:
+                opener = None
+            # <a target="_blank" rel="noopener"> 會讓 page.opener() 回傳 None；
+            # 10 秒內的視窗視為同一次點擊延遲開啟（如 13-newtab-list 的 1.5s），非點擊動作會清除 _click_opener。
+            if opener is self._click_opener or (time.monotonic() - self._click_time) <= 10.0:
+                target_opener = opener if (opener is not None and not opener.is_closed()) else self._click_opener
+                self._popup_openers[page] = target_opener
+                self._click_opener = None
         self._page = page   # 網站開了新分頁時，之後的操作跟著新分頁
 
     def _on_report(self, source: dict, payload: Any) -> None:
@@ -259,7 +371,9 @@ class WebDriver:
         """掃描一次。回傳 (元素, 比對用候選, 相對位置標籤的位置)。"""
         frame, offset = self._frame(frame_sel)
         result = frame.evaluate(SCAN_JS, {"mode": "scan", "next": self._next_ref, "css": css,
-                                          "near": near, "id": elem_id})
+                                          "near": near, "id": elem_id, "asJson": True})
+        if isinstance(result, str):
+            result = json.loads(result)
         self._next_ref = max(self._next_ref, int(result["next"]))
         metrics = logic.Metrics.from_js(result["metrics"]) if not frame_sel else self._metrics()
         url = logic.strip_url(frame.url)
@@ -274,6 +388,14 @@ class WebDriver:
                 rect=(x, y, w, h), css_hit=bool(item.get("cssHit"))))
         anchors = [tuple(float(v) for v in a) for a in result.get("anchors") or []]
         return elements, candidates, anchors
+
+    def _frame_for_ref(self, ref: str) -> tuple[Any, str | None]:
+        """驗證 ref 並取得所在 frame，不呼叫 query_selector（避免 Playwright InjectedScript 開銷）。"""
+        if not isinstance(ref, str) or not _REF.fullmatch(ref):
+            raise NotFound("這個元素代號已經失效，請重新找元素")
+        frame_sel = self._ref_frames.get(ref)
+        frame = self._frame(frame_sel)[0]
+        return frame, frame_sel
 
     def _handle(self, ref: str) -> Any:
         """ref → 頁面上的元素。ref 失效（頁面換了）丟 NotFound，讓上層重新 locate。"""
@@ -305,12 +427,14 @@ class WebDriver:
 
     @_guarded("打不開起點網頁")
     def open(self, start: Start, timeout: float = 30) -> None:
+        self._click_opener = None
         self._new_context()
         self._goto(start, timeout)
         log.info("網頁已開啟")
 
     @_guarded("無法回到起點網頁")
     def reset(self, start: Start, timeout: float = 30) -> None:
+        self._click_opener = None
         self._new_context()   # 會先關掉舊的 context
         self._goto(start, timeout)
         log.info("網頁已重開")
@@ -333,15 +457,34 @@ class WebDriver:
 
     @_guarded("等待網頁時發生錯誤")
     def wait_ready(self, timeout: float = 30) -> None:
-        """等 load 與網路閒置；逾時就當作已經就緒（有些網站一直有背景連線）。"""
+        """等 domcontentloaded 與 DOM 無增刪節點 300 ms（上限 2 秒）；達到上限視為就緒。"""
         deadline = time.monotonic() + max(0.0, timeout)
-        page = self.page
-        try:
-            page.wait_for_load_state("load", timeout=max(1.0, timeout) * 1000)
-            remaining = max(0.5, deadline - time.monotonic())
-            page.wait_for_load_state("networkidle", timeout=remaining * 1000)
-        except PlaywrightTimeout:
-            log.info("等待網頁逾時，視為就緒")
+        for _ in range(4):
+            page = self.page
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=max(0.1, remaining) * 1000)
+            except PlaywrightTimeout:
+                log.info("等待網頁逾時，視為就緒")
+                return
+            remaining = deadline - time.monotonic()
+            cap_ms = min(2000, int(max(0.0, remaining) * 1000))
+            if cap_ms <= 0:
+                return
+            try:
+                page.evaluate(SCAN_JS, {"mode": "wait_quiet", "quietMs": 300, "capMs": cap_ms})
+            except PlaywrightTimeout:
+                log.info("等待網頁逾時，視為就緒")
+                return
+            except PlaywrightError as exc:
+                if _closed(exc):
+                    raise
+                continue
+            if self._page is not page and self._page is not None and not self._page.is_closed():
+                continue
+            return
 
     @_guarded("掃描畫面時發生錯誤")
     def scan(self, window: str | None = None) -> list[ScannedElement]:
@@ -356,55 +499,197 @@ class WebDriver:
         log.info("掃描完成 count=%d", len(elements))
         return elements
 
+    def _make_match(self, cues: Cues, element: ScannedElement, used: str) -> Match:
+        drift = None
+        if used != "id" and cues.id:
+            new = element.cues
+            drift = Cues(id=new.id, label=new.label, type=new.type, role=new.role, text=new.text,
+                         css=new.css, near=cues.near)
+        log.info("locate used=%s", used)
+        return Match(element=element, used=used, confidence=logic.CONFIDENCE[used], drift=drift)
+
+    def _fast_locate(self, frame_sel: str | None, cues: Cues) -> tuple[Match | None, bool]:
+        want_id = logic.strip_id(cues.id) or None
+        want_css = (cues.css or "").strip() or None
+        has_scan_cues = bool(cues.label or cues.text or cues.role or cues.type or (cues.near and cues.near.label))
+        if not want_id and not want_css:
+            return None, has_scan_cues
+        frame, offset = self._frame(frame_sel)
+        res = frame.evaluate(SCAN_JS, {
+            "mode": "fast_locate",
+            "id": want_id,
+            "css": want_css,
+            "wantLabel": cues.label or "",
+            "wantText": cues.text or "",
+            "next": self._next_ref,
+        })
+        self._next_ref = max(self._next_ref, int(res["next"]))
+        metrics_raw = res.get("metrics")
+        id_hit = res.get("idHit")
+        if id_hit and logic.verify_hit(cues, id_hit.get("label", ""), id_hit.get("text", "")):
+            metrics = self._metrics() if frame_sel else logic.Metrics.from_js(metrics_raw or {})
+            url = logic.strip_url(frame.url)
+            el = self._to_element(id_hit, metrics, offset, frame_sel, url)
+            return self._make_match(cues, el, "id"), False
+        css_hit = res.get("cssHit")
+        if css_hit and not res.get("cssSameAsId") and logic.verify_hit(cues, css_hit.get("label", ""), css_hit.get("text", "")):
+            role_ok = not cues.role or cues.role.lower() == str(css_hit.get("role") or "").lower()
+            type_ok = not cues.type or cues.type.lower() == str(css_hit.get("tag") or "").lower()
+            if role_ok and type_ok:
+                metrics = self._metrics() if frame_sel else logic.Metrics.from_js(metrics_raw or {})
+                url = logic.strip_url(frame.url)
+                el = self._to_element(css_hit, metrics, offset, frame_sel, url)
+                x, y, w, h = (float(v) for v in css_hit["rect"])
+                cand = logic.Candidate(
+                    ref=el.ref, id=css_hit.get("id", ""), testid=css_hit.get("testid", ""),
+                    label=css_hit.get("label", ""), role=css_hit.get("role", ""), tag=css_hit.get("tag", ""),
+                    text=css_hit.get("text", ""), rect=(x, y, w, h), css_hit=True)
+                matched = logic.match_cues(cues, [cand])
+                used = matched[0] if matched else "css"
+                return self._make_match(cues, el, used), False
+        needs_full = has_scan_cues or (int(res.get("idCount", 0)) > 1) or (int(res.get("cssCount", 0)) > 1)
+        return None, needs_full
+
+    def _full_locate(self, frame_sel: str | None, cues: Cues) -> Match | None:
+        near = cues.near.label if cues.near and cues.near.label else None
+        elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near,
+                                                   elem_id=logic.strip_id(cues.id) or None)
+        found = logic.match_cues(cues, candidates, anchors)
+        if not found:
+            return None
+        used, hits = found
+        by_ref = {e.ref: e for e in elements}
+        if len(hits) > 1:
+            log.info("locate 分不出來 used=%s candidates=%d", used, len(hits))
+            raise Ambiguous("畫面上有不只一個符合的元素，請指給我看是哪一個",
+                            [by_ref[h.ref] for h in hits])
+        return self._make_match(cues, by_ref[hits[0].ref], used)
+
     @_guarded("找元素時發生錯誤")
     def locate(self, cues: Cues, context: Context | None = None, timeout: float = 10) -> Match:
         frame_sel = context.frame if context else None
-        near = cues.near.label if cues.near and cues.near.label else None
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
+        want_id = logic.strip_id(cues.id) or None
+        want_css = (cues.css or "").strip() or None
+        self._last_locate_full_scans = 0
+        full_scans = 0
+        observed: dict[int, Any] = {}
+        seqs: dict[int, int] = {}
+
+        def _obs_frame() -> Any:
+            if frame_sel:
+                try:
+                    return self._frame(frame_sel)[0]
+                except (NotFound, PlaywrightError):
+                    pass
+            return self.page.main_frame
+
+        def _ensure_observer(frame: Any) -> int:
+            fid = id(frame)
+            if fid not in observed:
+                res = frame.evaluate(SCAN_JS, {"mode": "mut_install", "debounceMs": LOCATE_DEBOUNCE_MS})
+                observed[fid] = frame
+                seqs[fid] = int((res or {}).get("seq", 0))
+            return fid
+
+        def _stop_observers() -> None:
+            for frame in list(observed.values()):
+                try:
+                    frame.evaluate(MUT_STOP_JS)
+                except PlaywrightError:
+                    pass
+            observed.clear()
+            seqs.clear()
+
+        def _attempt(allow_full: bool) -> Match | None:
+            nonlocal full_scans
             try:
-                elements, candidates, anchors = self._scan(frame_sel, css=cues.css, near=near,
-                                                         elem_id=logic.strip_id(cues.id) or None)
-                found = logic.match_cues(cues, candidates, anchors)
+                match, needs_full = self._fast_locate(frame_sel, cues)
+                if match is not None:
+                    return match
+                if allow_full and needs_full and full_scans < MAX_FULL_SCANS:
+                    full_scans += 1
+                    self._last_locate_full_scans = full_scans
+                    return self._full_locate(frame_sel, cues)
             except NotFound:
-                found = None     # iframe 還沒出現
+                return None     # iframe 還沒出現
             except PlaywrightError as exc:
                 if _closed(exc):
                     raise
-                found = None     # 頁面正在換頁，等一下再掃
-            if found:
-                used, hits = found
-                by_ref = {e.ref: e for e in elements}
-                if len(hits) > 1:
-                    log.info("locate 分不出來 used=%s candidates=%d", used, len(hits))
-                    raise Ambiguous("畫面上有不只一個符合的元素，請指給我看是哪一個",
-                                    [by_ref[h.ref] for h in hits])
-                element = by_ref[hits[0].ref]
-                drift = None
-                if used != "id" and cues.id:
-                    new = element.cues
-                    drift = Cues(id=new.id, label=new.label, type=new.type, role=new.role, text=new.text,
-                                 css=new.css, near=cues.near)
-                log.info("locate used=%s", used)
-                return Match(element=element, used=used, confidence=logic.CONFIDENCE[used], drift=drift)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                log.info("locate 找不到")
-                raise NotFound("依線索找不到這個元素，畫面可能改版了")
-            self.page.wait_for_timeout(min(250, max(10, remaining * 1000)))
+                return None     # 頁面正在換頁，等一下再試
+            return None
+
+        try:
+            hit = _attempt(allow_full=True)
+            if hit is not None:
+                return hit
+            deadline = time.monotonic() + max(0.0, timeout)
+            waited = False
+            active_page = self.page
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if waited:
+                        hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS))
+                        if hit is not None:
+                            return hit
+                    log.info("locate 找不到")
+                    raise NotFound("依線索找不到這個元素，畫面可能改版了")
+                waited = True
+                if self.page is not active_page:
+                    _stop_observers()
+                    active_page = self.page
+                    try:
+                        active_page.wait_for_load_state("domcontentloaded",
+                                                        timeout=min(2.0, max(0.1, remaining)) * 1000)
+                    except (PlaywrightTimeout, PlaywrightError) as exc:
+                        if isinstance(exc, PlaywrightError) and not isinstance(exc, PlaywrightTimeout) and _closed(exc):
+                            raise
+                    hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
+                    if hit is not None:
+                        return hit
+                    continue
+                try:
+                    obs_frame = _obs_frame()
+                    fid = _ensure_observer(obs_frame)
+                    wait_ms = min(LOCATE_TICK_MS, max(10, int(remaining * 1000)))
+                    res = obs_frame.evaluate(MUT_WAIT_JS, [seqs[fid], wait_ms, LOCATE_DEBOUNCE_MS])
+                    if res and res.get("status") == "missing":
+                        observed.pop(fid, None)
+                        seqs.pop(fid, None)
+                        fid = _ensure_observer(obs_frame)
+                        res = obs_frame.evaluate(MUT_WAIT_JS, [seqs[fid], wait_ms, LOCATE_DEBOUNCE_MS])
+                except PlaywrightError as exc:
+                    if _closed(exc):
+                        raise
+                    _stop_observers()
+                    try:
+                        self.page.wait_for_load_state(
+                            "domcontentloaded", timeout=min(2.0, max(0.1, deadline - time.monotonic())) * 1000)
+                    except (PlaywrightTimeout, PlaywrightError) as inner:
+                        if isinstance(inner, PlaywrightError) and not isinstance(inner, PlaywrightTimeout) and _closed(inner):
+                            raise
+                    hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
+                    if hit is not None:
+                        return hit
+                    continue
+                if res and res.get("status") == "mutated":
+                    seqs[fid] = int(res.get("seq", seqs[fid]))
+                    if want_id or want_css or (full_scans < MAX_FULL_SCANS - 1):
+                        hit = _attempt(allow_full=(full_scans < MAX_FULL_SCANS - 1))
+                        if hit is not None:
+                            return hit
+        finally:
+            _stop_observers()
 
     @_guarded("無法標示元素")
     def highlight(self, ref: str, on: bool = True) -> None:
-        handle = self._handle(ref)
-        if on:
-            try:
-                handle.scroll_into_view_if_needed(timeout=3000)
-            except PlaywrightError:
-                pass
-        handle.evaluate(ELEMENT_JS, {"mode": "highlight", "on": bool(on)})
+        frame, _ = self._frame_for_ref(ref)
+        if not frame.evaluate(HIGHLIGHT_JS, [ref, bool(on)]):
+            raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
 
     @_guarded("無法輸入")
     def input(self, ref: str, value: str) -> None:
+        self._click_opener = None
         handle = self._handle(ref)
         info = handle.evaluate(ELEMENT_JS, {"mode": "options"})
         value = "" if value is None else str(value)
@@ -422,12 +707,30 @@ class WebDriver:
             handle.fill(value, timeout=10000)
         log.info("輸入完成 length=%d", len(value))
 
+    def _click_ref(self, ref: str) -> None:
+        frame, frame_sel = self._frame_for_ref(ref)
+        if frame_sel is None:
+            pt = frame.evaluate(CLICK_POINT_JS, ref)
+            if pt is None:
+                raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
+            if not pt.get("fallback"):
+                self.page.mouse.click(float(pt["x"]), float(pt["y"]))
+                return
+        self._handle(ref).click(timeout=10000)
+
     @_guarded("無法點擊")
     def click(self, ref: str) -> None:
-        self._handle(ref).click(timeout=10000)
+        self._click_opener = self.page
+        self._click_time = time.monotonic()
+        try:
+            self._click_ref(ref)
+        except Exception:
+            self._click_opener = None
+            raise
 
     @_guarded("無法按鍵")
     def key(self, name: str) -> None:
+        self._click_opener = None
         self.page.keyboard.press(logic.playwright_key(name))
 
     @_guarded("無法讀取")
@@ -457,7 +760,8 @@ class WebDriver:
 
     @_guarded("下載時發生錯誤")
     def download(self, ref: str, folder: Path, filename: str, timeout: float = 120) -> Path:
-        handle = self._handle(ref)
+        self._click_opener = None
+        self._frame_for_ref(ref)
         folder = Path(folder)
         if not folder.is_absolute():
             folder = self.output_dir / folder
@@ -465,7 +769,7 @@ class WebDriver:
         name = logic.safe_filename(filename)
         try:
             with self.page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
-                handle.click(timeout=10000)
+                self._click_ref(ref)
         except PlaywrightTimeout:
             raise DriverTimeout("等不到下載開始，請確認按的是下載按鈕") from None
         download = info.value
@@ -477,24 +781,44 @@ class WebDriver:
         log.info("下載完成 bytes=%d", target.stat().st_size)
         return target
 
-    def _set_intercept(self, on: bool) -> None:
-        """在目前分頁的每個框架設定錄製腳本要不要攔下點擊。"""
+    def _ensure_record(self) -> None:
+        """只在真的要錄製或指元素時才安裝錄製腳本，避免一般執行被每次點擊拖慢。"""
+        if self._context is None:
+            return
+        if not self._record_installed:
+            self._context.expose_binding(REPORT_BINDING, self._on_report)
+            self._context.add_init_script(script=RECORD_SCRIPT)
+            self._record_installed = True
+        for page in [p for p in self._context.pages if not p.is_closed()]:
+            for frame in page.frames:
+                try:
+                    frame.evaluate(RECORD_SCRIPT)
+                except PlaywrightError:
+                    pass   # 框架正在換頁
+
+    def _set_watch_state(self, watching: bool, intercept: bool) -> None:
+        """在目前分頁的每個框架更新錄製與攔截狀態（只傳兩個布林值）。"""
         if self._context is None:
             return
         for page in [p for p in self._context.pages if not p.is_closed()]:
             for frame in page.frames:
                 try:
-                    frame.evaluate(SCAN_JS, {"mode": "intercept", "on": bool(on)})
+                    frame.evaluate(
+                        "([w, i]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i; }",
+                        [bool(watching), bool(intercept)],
+                    )
                 except PlaywrightError:
                     pass   # 框架正在換頁
 
     @_guarded("無法開始錄製")
     def start_watch(self, intercept: bool = False) -> None:
         """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。"""
+        self._click_opener = None
         self._events.clear()
         self._intercept = bool(intercept)
         self._watching = True
-        self._set_intercept(self._intercept)
+        self._ensure_record()
+        self._set_watch_state(True, self._intercept)
         log.info("開始錄製 intercept=%s", self._intercept)
 
     def stop_watch(self) -> None:
@@ -502,11 +826,12 @@ class WebDriver:
         was = self._watching
         self._watching = False
         self._events.clear()
-        if self._intercept:
-            self._intercept = False
+        had_intercept = self._intercept
+        self._intercept = False
+        if self._record_installed and (was or had_intercept):
             try:
                 self._check_thread()
-                self._set_intercept(False)
+                self._set_watch_state(False, False)
             except Exception:  # noqa: BLE001 瀏覽器已關也沒關係
                 pass
         if was:
@@ -525,8 +850,7 @@ class WebDriver:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
-                if self._intercept:
-                    self._set_intercept(True)   # 換頁後新頁面也要攔
+                self._set_watch_state(True, self._intercept)   # 換頁後新頁面也要開著
                 self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
             frame, payload = self._events.pop(0)
         finally:
@@ -550,7 +874,12 @@ class WebDriver:
     def similar(self, ref: str) -> list[ScannedElement]:
         """同一個表格同一欄、同一個清單同層、相同路徑樣式的元素（含 ref 自己），依畫面順序。
         label 是辨認用的文字：項目自己的文字；同一排有重複的文字時，改用所在列第一個每列都不同的欄。"""
-        data = self._element_call(ref, "similar", next=self._next_ref)
+        frame, _ = self._frame_for_ref(ref)
+        data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "next": self._next_ref, "asJson": True})
+        if isinstance(data, str):
+            data = json.loads(data)
+        if data is None:
+            raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
         elements = self._items_to_elements(ref, data)
         keys = [str(item.get("key") or "") for item in data["items"]]
         rows = [item.get("row") or [] for item in data["items"]]
@@ -562,10 +891,36 @@ class WebDriver:
 
     @_guarded("無法回上一頁")
     def back(self) -> None:
-        response = self.page.go_back(wait_until="load", timeout=30000)
+        self._click_opener = None
+        response = self.page.go_back(wait_until="domcontentloaded", timeout=30000)
         if response is None and self.page.url in ("about:blank", ""):
             raise DriverError("沒有上一頁可以回去")
         self.wait_ready(10)
+
+    @_guarded("無法關閉新分頁")
+    def close_popup(self) -> bool:
+        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，關閉它並切回原分頁。"""
+        self._click_opener = None
+        if self._context is None or self._page is None or self._page.is_closed():
+            return False
+        page = self._page
+        opener = self._popup_openers.pop(page, None)
+        if opener is None or opener.is_closed():
+            return False
+        try:
+            page.close()
+        except PlaywrightError:
+            log.warning("關閉新分頁失敗")
+        if not page.is_closed():
+            self._popup_openers[page] = opener
+            return False
+        self._page = opener
+        try:
+            opener.bring_to_front()
+        except PlaywrightError:
+            pass
+        log.info("已關閉新分頁並切回原分頁")
+        return True
 
     @_guarded("無法讀取頁面資訊")
     def page_signature(self) -> dict:
@@ -592,6 +947,7 @@ class WebDriver:
 
     @_guarded("無法捲動表格")
     def scroll_table(self, cues: Cues, rows: int) -> None:
+        self._click_opener = None
         base = self._locate_any(cues, timeout=10)
         self._element_call(base.ref, "scroll", rows=int(rows))
         self.page.wait_for_timeout(100)
@@ -625,16 +981,24 @@ class WebDriver:
 
     @_guarded("無法取得元素位置")
     def screen_box(self, ref: str) -> Box | None:
+        if not isinstance(ref, str) or not _REF.fullmatch(ref):
+            return None
+        frame_sel = self._ref_frames.get(ref)
         try:
-            handle = self._handle(ref)
+            frame, offset = self._frame(frame_sel)
         except NotFound:
             return None
-        data = handle.evaluate(ELEMENT_JS, {"mode": "rect"})
-        frame_sel = self._ref_frames.get(ref)
-        offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
+        try:
+            data = frame.evaluate(RECT_JS, ref)
+        except PlaywrightError as exc:
+            if _closed(exc):
+                raise
+            return None
+        if data is None:
+            return None
         x, y, w, h = (float(v) for v in data["rect"])
         rect = (x + offset[0], y + offset[1], w, h)
-        metrics = self._metrics()
+        metrics = self._metrics() if frame_sel else logic.Metrics.from_js(data["metrics"])
         if not data["visible"] or not logic.in_viewport(rect, metrics):
             return None
         return logic.to_screen_box(rect, metrics)

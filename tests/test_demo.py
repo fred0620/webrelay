@@ -32,6 +32,9 @@ PAGES = [
     "/demo/09-keyin.html",
     "/demo/10-source.html",
     "/demo/10-target.html",
+    "/demo/11-polling.html",
+    "/demo/12-long.html",
+    "/demo/13-newtab-list.html",
 ]
 
 

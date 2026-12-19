@@ -102,6 +102,29 @@ def test_css_and_near_and_nothing():
     assert logic.match_cues(Cues(id="nope", label="沒有"), ITEMS) is None
 
 
+def test_verify_hit_combinations():
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "匯出", "匯出")
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), " 匯出： ", "Export")
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "Export", "匯出*")
+    assert not logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "刪除", "刪除")
+    assert logic.verify_hit(Cues(id="x", label="客戶"), "客戶：", "")
+    assert not logic.verify_hit(Cues(id="x", label="客戶"), "金額", "")
+    assert logic.verify_hit(Cues(id="x", text="確認"), "", "確認")
+    assert not logic.verify_hit(Cues(id="x", text="確認"), "", "取消")
+    assert logic.verify_hit(Cues(id="x"), "任何", "內容")
+
+
+def test_match_cues_rejects_stolen_id_and_css():
+    moved = [
+        cand("w1", id="export", label="刪除", role="button", tag="button", text="刪除", css_hit=True),
+        cand("w2", id="export-new", label="匯出", role="button", tag="button", text="匯出"),
+    ]
+    cues = Cues(id="export", label="匯出", text="匯出", css="#export")
+    assert logic.match_cues(cues, moved) == ("label", [moved[1]])
+    gone = [cand("w1", id="export", label="刪除", role="button", tag="button", text="刪除", css_hit=True)]
+    assert logic.match_cues(cues, gone) is None
+
+
 def test_pick_near_sides():
     anchor = [(20, 52, 60, 20)]
     assert [c.ref for c in logic.pick_near(anchor, "right", ITEMS)] == ["w2"]
