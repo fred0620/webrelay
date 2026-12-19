@@ -173,6 +173,8 @@ pre code { background:none; padding:0; }
 重新執行 <code>run.bat</code> 會接續完成。還是失敗時，刪除 <code>runtime</code> 資料夾再試一次。</p>
 <p><strong>側邊欄沒有出現，改開了瀏覽器</strong>
 這台電腦缺少 WebView2 或不能開桌面視窗，功能一樣，只是覆蓋模式不會畫框。執行 <code>run.bat doctor</code> 可以看原因。</p>
+<p><strong>覺得流程跑很慢</strong>
+先關掉 WebRelay，再到工具資料夾的網址列輸入 <code>cmd</code> 按 Enter，執行 <code>run.bat bench</code>。約 1 分鐘會列出這台電腦的速度、CPU 與記憶體，過程不會動到你的流程和檔案。把整段結果，連同 <code>workspace/logs/app.log</code>，傳給負責人。</p>
 <p><strong>瀏覽器沒有自動開啟</strong>
 看黑色視窗裡顯示的網址，例如 <code>http://127.0.0.1:8765</code>，貼到瀏覽器。</p>
 <p><strong>找不到 Edge 或 Chrome</strong>

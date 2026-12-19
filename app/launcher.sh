@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # macOS / Linux 啟動程式，由最外層的 run.sh 呼叫。主要給開發與測試用，
 # 自動更新只在 Windows 版（launcher.ps1）提供。
-# 用法：bash run.sh [run ... | doctor | version]
+# 用法：bash run.sh [run ... | doctor | bench | version]
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$APP_DIR")"

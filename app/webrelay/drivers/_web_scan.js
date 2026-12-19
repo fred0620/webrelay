@@ -8,13 +8,9 @@
 //   similar   arg.element 同一排的相似元素（同表格同欄、同清單同層、相同路徑樣式），設 ref
 //   slot      arg.element 所在表格同一欄第 arg.row 個看得見的列
 //   scroll    把 arg.element 所在表格的捲動區往下捲 arg.rows 列
-//   intercept   設定錄製腳本要不要攔下點擊（指元素時）
 //   wait_quiet  等 DOM 在 quietMs ms 內無增刪節點（上限 capMs ms），回傳 "quiet" 或 "cap"
 //   fast_locate 直接用 id / data-testid / css 找單一可見元素，不掃描整個頁面
-//   mut_install 在目前框架裝一個 MutationObserver（已有則沿用）
-//   mut_wait    等到 DOM 變動（250 ms debounce）或 waitMs 到期
-//   mut_stop    卸除 MutationObserver
-//   rect / read / table / options / highlight   對 arg.element 這一個元素
+//   read / table / options   對 arg.element 這一個元素
 (arg) => {
   const SELECTOR = [
     "input", "select", "textarea", "button", "a[href]", "table",
@@ -544,93 +540,6 @@
       metrics: m,
     };
   }
-  const ensureMut = (debounceMs, maxWaitMs) => {
-    const key = "__webrelayMut";
-    const deb = Math.max(0, Number(debounceMs ?? 250));
-    const maxW = Math.max(deb, Number(maxWaitMs ?? 500));
-    let st = window[key];
-    if (st) {
-      if (debounceMs !== undefined) st.debounceMs = deb;
-      if (maxWaitMs !== undefined) st.maxWaitMs = maxW;
-      return st;
-    }
-    st = { observer: null, seq: 0, timer: null, maxTimer: null, waiter: null, debounceMs: deb, maxWaitMs: maxW };
-    const fire = () => {
-      clearTimeout(st.timer);
-      clearTimeout(st.maxTimer);
-      st.timer = null;
-      st.maxTimer = null;
-      st.seq += 1;
-      if (st.waiter) {
-        const w = st.waiter;
-        st.waiter = null;
-        clearTimeout(w.timer);
-        w.resolve({ status: "mutated", seq: st.seq });
-      }
-    };
-    const root = document.documentElement || document;
-    if (root && typeof MutationObserver !== "undefined") {
-      st.observer = new MutationObserver((records) => {
-        let relevant = false;
-        for (const r of records) {
-          if (r.type === "attributes" && r.attributeName && r.attributeName.startsWith("data-webrelay-")) continue;
-          relevant = true;
-          break;
-        }
-        if (!relevant) return;
-        clearTimeout(st.timer);
-        st.timer = setTimeout(fire, st.debounceMs);
-        if (!st.maxTimer) {
-          st.maxTimer = setTimeout(fire, Math.max(st.debounceMs, st.maxWaitMs));
-        }
-      });
-      st.observer.observe(root, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        characterData: true,
-      });
-    }
-    window[key] = st;
-    return st;
-  };
-  if (mode === "mut_install") {
-    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
-    return { seq: st.seq };
-  }
-  if (mode === "mut_wait") {
-    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
-    const since = Number(arg.since ?? 0);
-    if (st.seq > since) return { status: "mutated", seq: st.seq };
-    const waitMs = Math.max(10, Number(arg.waitMs ?? 300));
-    if (st.waiter) {
-      const old = st.waiter;
-      st.waiter = null;
-      clearTimeout(old.timer);
-      old.resolve({ status: "tick", seq: st.seq });
-    }
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (st.waiter && st.waiter.resolve === resolve) st.waiter = null;
-        resolve({ status: "tick", seq: st.seq });
-      }, waitMs);
-      st.waiter = { resolve, timer };
-    });
-  }
-  if (mode === "mut_stop") {
-    const st = window.__webrelayMut;
-    if (st) {
-      if (st.observer) st.observer.disconnect();
-      clearTimeout(st.timer);
-      clearTimeout(st.maxTimer);
-      if (st.waiter) {
-        clearTimeout(st.waiter.timer);
-        st.waiter.resolve({ status: "stopped", seq: st.seq });
-      }
-      delete window.__webrelayMut;
-    }
-    return true;
-  }
   if (mode === "describe") {
     let el = arg.target;
     if (el && el.nodeType !== 1) el = el.parentElement;
@@ -932,11 +841,9 @@
     (box && box !== document.body ? box : document.scrollingElement).scrollBy(0, h * (arg.rows || 1));
     return true;
   }
-  if (mode === "intercept") { window.__webrelayIntercept = !!arg.on; return true; }
 
   const el = arg.element;
   if (!el) return null;
-  if (mode === "rect") return { rect: rectOf(el), visible: isVisible(el) };
   if (mode === "read") {
     const tag = tagOf(el);
     const value = valueOf(el, tag, typeOf(el));
@@ -949,20 +856,6 @@
       tag, type: typeOf(el), contenteditable: !!el.isContentEditable,
       options: tag === "select" ? Array.from(el.options).map((o) => ({ label: clean(o.label || o.text), value: o.value })) : [],
     };
-  }
-  if (mode === "highlight") {
-    const KEY = "data-webrelay-outline";
-    if (arg.on) {
-      if (!el.hasAttribute(KEY)) el.setAttribute(KEY, `${el.style.outline}|${el.style.outlineOffset}`);
-      el.style.outline = "3px solid #3b82f6";
-      el.style.outlineOffset = "2px";
-    } else if (el.hasAttribute(KEY)) {
-      const [outline, offset] = el.getAttribute(KEY).split("|");
-      el.style.outline = outline || "";
-      el.style.outlineOffset = offset || "";
-      el.removeAttribute(KEY);
-    }
-    return true;
   }
   return null;
 }

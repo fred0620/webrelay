@@ -141,6 +141,14 @@ python3 scripts/audit.py                              # 先檢查一次弱點（
 - `workspace/logs/app.log`（只有代號和數量，不含檔名與資料內容）
 - 可以的話，一份能重現問題、已去識別化的範例
 
+反映「很慢」時，另外請對方執行 `run.bat bench`（或 `run.bat bench --json`，結果在 `workspace/logs/bench.json`），再看 `app.log` 裡那次執行的 `timing` 那一行：
+
+```text
+timing session=x3-… kind=run total_ms=5300 open=2/900 wait=10/1200 locate=14/130 act=5/430 download=5/900 other_ms=1740
+```
+
+每一項是「次數/毫秒」：`open` 開啟與關閉網頁或 SAP、`wait` 等畫面好、`locate` 找元素、`act` 點選與輸入、`download` 下載、`read` 讀值、`show` 畫框與截圖、`user` 等使用者回答、`other_ms` 其他。bench 正常但流程的 `wait` 很大，通常是對方的網站慢；bench 也慢，就是那台電腦的問題。bench 的上限是以 Linux 測試機訂的，Windows 的數字先收集，不要直接當成錯誤。
+
 先請對方執行 `run.bat rollback`，確認是不是新版造成的。環境壞掉時，刪除 `runtime` 資料夾重新啟動即可，workspace 不受影響。
 
 ## 6. 緊急處理

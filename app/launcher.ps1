@@ -3,6 +3,7 @@
 # 用法（在最外層資料夾）：
 #   run.bat                     開啟網頁工具，開啟前會檢查更新
 #   run.bat doctor              檢查環境
+#   run.bat bench               速度測試（加上 --json 另存一份到 workspace\logs）
 #   run.bat version             顯示版本
 #   run.bat update              安裝資料夾裡的新版 ZIP
 #

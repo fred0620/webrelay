@@ -4,6 +4,7 @@
     python -m webrelay --browser      強制用瀏覽器開啟
     python -m webrelay doctor         檢查環境
     python -m webrelay sap-probe      SAP 診斷：連線、session、目前畫面前 30 個元素（不顯示欄位值）
+    python -m webrelay bench [--json] 速度測試：用內建測試場量速度、CPU 與記憶體
     python -m webrelay --version      顯示版本
 
 指令列模式不能停下來等使用者輸入。
@@ -14,7 +15,7 @@ import argparse
 import platform
 import sys
 
-REQUIRED = ("flask", "openpyxl", "playwright", "webview")  # 新增套件時加在這裡
+REQUIRED = ("flask", "openpyxl", "playwright", "psutil", "webview")  # 新增套件時加在這裡
 
 
 def _command_doctor(_args) -> int:
@@ -63,6 +64,12 @@ def _command_sap_probe(_args) -> int:
     return 0
 
 
+def _command_bench(args) -> int:
+    from .bench import run
+
+    return run(write_json=args.json)
+
+
 def main() -> int:
     from . import __version__
 
@@ -74,11 +81,15 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("doctor", help="檢查環境")
     commands.add_parser("sap-probe", help="SAP 診斷")
+    bench = commands.add_parser("bench", help="速度測試")
+    bench.add_argument("--json", action="store_true", help="另外寫一份 workspace/logs/bench.json")
     args = parser.parse_args()
     if args.command == "doctor":
         return _command_doctor(args)
     if args.command == "sap-probe":
         return _command_sap_probe(args)
+    if args.command == "bench":
+        return _command_bench(args)
     from .server import serve
 
     serve(args.port, open_browser=not args.no_browser, desktop=not args.browser)
