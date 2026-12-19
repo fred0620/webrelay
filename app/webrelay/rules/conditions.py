@@ -64,7 +64,7 @@ class PickResult:
     total_rows: int = 0
 
 
-def _eval_text(op: str, value: Any, target: Any) -> bool | None:
+def _eval_text(op: str, value: Any, target: Any, *, rule_name: str = "where.regex") -> bool | None:
     text = "" if value is None else str(value)
     norm_val = normalize_text(text)
     if op == "empty":
@@ -86,7 +86,7 @@ def _eval_text(op: str, value: Any, target: Any) -> bool | None:
         hit = norm_val.endswith(norm_target)
     elif base == "regex":
         pattern = "" if target is None else str(target)
-        hit = safe_search(pattern, text, rule_name=f"where.regex") is not None
+        hit = safe_search(pattern, text, rule_name=rule_name) is not None
     else:
         return None
     return (not hit) if negate else hit
@@ -160,8 +160,12 @@ def eval_condition(cond: Condition, value: Any, *, field_type: str = "text",
     """評估單一條件，回傳 True / False / None（無法判斷）。"""
     op = cond.op
     today = today or date.today()
+    if op == "between":
+        if field_type in ("number", "integer"):
+            return _eval_number(op, value, cond.value)
+        return _eval_date(op, value, cond.value, today=today, fmt=date_format)
     if op in TEXT_OPS:
-        return _eval_text(op, value, cond.value)
+        return _eval_text(op, value, cond.value, rule_name=f"{cond.field}.{op}")
     if op in DATE_OPS:
         return _eval_date(op, value, cond.value, today=today, fmt=date_format)
     if op in NUMBER_OPS:

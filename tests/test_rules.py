@@ -313,3 +313,58 @@ def test_regex_safety_limit_and_timeout():
     with pytest.raises(RegexTimeoutError) as exc:
         safe_search(r"^(a|aa)+$", "a" * 40 + "b", rule_name="危險規則")
     assert "危險規則" in str(exc.value)
+
+
+def test_between_date_and_number_and_reject_text():
+    flow = validate("""\
+webrelay: 1
+id: k3v9q2m7x4pd
+system: web
+start: {url: "https://example.com"}
+items:
+  from: page
+  row: "tr"
+  fields:
+    名稱: {css: "td:nth-of-type(1)"}
+    日期: {css: "td:nth-of-type(2)", type: date}
+    金額: {css: "td:nth-of-type(3)", type: number}
+  key: [名稱]
+pick:
+  mode: rules
+  match: all
+  where:
+    - {field: 日期, op: between, value: ["2026-01-01", "2026-06-30"]}
+    - {field: 金額, op: between, value: [100, 500]}
+each:
+  - read: {val: {css: ".v"}}
+""")
+    assert isinstance(flow, BatchFlow), flow
+    assert eval_condition(Condition("金額", "between", [100, 500]), "250", field_type="number") is True
+    assert eval_condition(Condition("金額", "between", [100, 500]), "600", field_type="number") is False
+    assert eval_condition(Condition("日期", "between", ["2026-01-01", "2026-06-30"]), "2026-03-15", field_type="date") is True
+    assert eval_condition(Condition("日期", "between", ["2026-01-01", "2026-06-30"]), "2026-09-01", field_type="date") is False
+
+    bad = validate("""\
+webrelay: 1
+id: k3v9q2m7x4pd
+system: web
+start: {url: "https://example.com"}
+items:
+  from: page
+  row: "tr"
+  fields:
+    名稱: {css: "td"}
+  key: [名稱]
+pick:
+  mode: rules
+  where:
+    - {field: 名稱, op: between, value: [1, 2]}
+each:
+  - read: {val: {css: ".v"}}
+""")
+    assert isinstance(bad, list) and any("between 只能用在日期或數字欄位" in p.message for p in bad)
+
+    with pytest.raises(RegexTimeoutError) as exc:
+        eval_condition(Condition("標題", "regex", r"^(a|aa)+$"), "a" * 40 + "b", field_type="text")
+    assert "標題.regex" in str(exc.value)
+

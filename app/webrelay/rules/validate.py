@@ -334,26 +334,28 @@ class _Validator:
                                 self.add(f"{cp}.op", f"不認得的比較方式「{op}」", sug)
                                 continue
                             # 型別與運算子檢查
-                            if op in DATE_OPS and ftype != "date":
+                            if op == "between":
+                                if ftype not in ("date", "number", "integer"):
+                                    self.add(f"{cp}.op", "between 只能用在日期或數字欄位", f"請在欄位「{cf}」加上 type: date 或 type: number")
+                                elif not isinstance(val, list) or len(val) != 2:
+                                    self.add(f"{cp}.value", "between 需要兩個值的清單：[起, 迄]")
+                                elif ftype == "date":
+                                    if parse_date(val[0]) is None or parse_date(val[1]) is None:
+                                        self.add(f"{cp}.value", "between 的日期格式不正確")
+                                else:
+                                    if parse_typed_number(val[0]) is None or parse_typed_number(val[1]) is None:
+                                        self.add(f"{cp}.value", "between 的上下限必須是數字")
+                            elif op in (DATE_OPS - {"between"}) and ftype != "date":
                                 self.add(f"{cp}.op", f"日期條件「{op}」只能用在 type: date 的欄位", f"請在欄位「{cf}」加上 type: date")
-                            if op in NUMBER_OPS and ftype not in ("number", "integer"):
+                            elif op in (NUMBER_OPS - {"between"}) and ftype not in ("number", "integer"):
                                 self.add(f"{cp}.op", f"數字條件「{op}」只能用在 number 或 integer 欄位", f"請在欄位「{cf}」加上 type: number")
-                            if op in ("regex", "not_regex"):
+                            elif op in ("regex", "not_regex"):
                                 err = check_regex(val)
                                 if err:
                                     self.add(f"{cp}.value", err)
                             elif op == "within":
                                 if not parse_within(str(val or "")):
                                     self.add(f"{cp}.value", "within 格式必須像 7 days、2 weeks 或 3 months")
-                            elif op == "between":
-                                if not isinstance(val, list) or len(val) != 2:
-                                    self.add(f"{cp}.value", "between 需要兩個值的清單：[起, 迄]")
-                                elif op in DATE_OPS and ftype == "date":
-                                    if parse_date(val[0]) is None or parse_date(val[1]) is None:
-                                        self.add(f"{cp}.value", "between 的日期格式不正確")
-                                elif op in NUMBER_OPS and ftype in ("number", "integer"):
-                                    if parse_typed_number(val[0]) is None or parse_typed_number(val[1]) is None:
-                                        self.add(f"{cp}.value", "between 的上下限必須是數字")
                             elif op in ("before", "after"):
                                 if parse_date(val) is None:
                                     self.add(f"{cp}.value", f"{op} 的日期格式不正確")
