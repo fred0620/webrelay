@@ -37,7 +37,7 @@ def test_reset_and_reopen(monkeypatch):
     a, b, c, other, popup = [Mock() for _ in range(5)]
     for page in (a, b, c, other, popup):
         page.is_closed.return_value = False
-    first.pages = [a, other]
+    first.pages = []
     first.new_page.side_effect = [a, b]
     blank = Mock(url="about:blank")
     blank.is_closed.return_value = False
@@ -45,6 +45,7 @@ def test_reset_and_reopen(monkeypatch):
     second.new_page.return_value = c
     monkeypatch.setattr(host, "_launch", Mock(side_effect=[first, second]))
     assert host.fresh_page() is a
+    first.pages = [a, other]
     host.track(popup)
     a.close.side_effect = lambda: first.new_page.call_count == 2 or pytest.fail("先開新分頁")
     assert host.fresh_page() is b
@@ -105,10 +106,11 @@ def test_dedicated_profile_survives_restart(tmp_path):
 
     if not installed_browsers() and not os.getenv("WEBRELAY_BROWSER"):
         pytest.skip("未安裝測試用瀏覽器")
-    for first in (True, False):
+    for first in (True, False, False, False):
         host = BrowserHost(root=tmp_path, headless=True)
         try:
             page = host.fresh_page()
+            assert page.context.pages == [page]
             page.route("https://example.test/**", lambda route: route.fulfill(body="<p>demo</p>", content_type="text/html"))
             page.goto("https://example.test/")
             if first:
@@ -122,3 +124,21 @@ def test_dedicated_profile_survives_restart(tmp_path):
                 assert page.evaluate("localStorage.getItem('remember')") == "yes"
         finally:
             host.close()
+
+
+def test_all_restored_pages_closed_but_later_user_tab_survives(monkeypatch):
+    host = BrowserHost()
+    context = Mock()
+    restored = [Mock() for _ in range(3)]
+    user, first, second = Mock(), Mock(), Mock()
+    for page in restored + [user, first, second]:
+        page.is_closed.return_value = False
+    context.pages = restored.copy()
+    context.new_page.side_effect = [first, second]
+    monkeypatch.setattr(host, "_launch", lambda: context)
+    host.fresh_page()
+    for page in restored:
+        page.close.assert_called_once()
+    context.pages = [first, user]
+    host.fresh_page()
+    user.close.assert_not_called()

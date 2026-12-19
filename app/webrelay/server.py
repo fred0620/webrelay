@@ -267,7 +267,7 @@ services = Services()
 def _browser_call(operation):
     from .contracts.driver import DriverError
 
-    if not getattr(services.engine, "browser_call", None):
+    if not getattr(services.engine, "browser_call", None) or getattr(services.engine, "_host", None) is None:
         return _error("瀏覽器服務尚未啟動", 503)
     try:
         return jsonify(services.engine.browser_call(operation))

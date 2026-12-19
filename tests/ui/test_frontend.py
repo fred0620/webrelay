@@ -5,6 +5,7 @@ UI_SCREENS=1 時把截圖存到 tests/ui/screens/ 給整合者檢查視覺。
 """
 from __future__ import annotations
 
+import pytest
 from playwright.sync_api import expect
 
 from uihelpers import wait_until
@@ -469,3 +470,40 @@ def test_gemini_14_15_item_picker_and_sap_boxed_screenshot(open_page, mock, mock
     expect(results).to_contain_text("略過")
     expect(results).to_contain_text("檢查沒過")
 
+
+@pytest.mark.parametrize("width", [400, 720])
+def test_browser_panel_and_picker(open_page, screens, width):
+    page = open_page(width=width, height=900)
+
+    def click(label):
+        page.get_by_role("button", name=label, exact=True).click()
+
+    click("變更")
+    expect(page.get_by_text("開啟專用視窗", exact=True)).to_be_visible()
+    screens(page, f"browser-dedicated-{width}")
+    click("清除登入紀錄")
+    expect(page.get_by_text("確認清除", exact=True)).to_be_visible()
+    screens(page, f"browser-clear-{width}")
+    click("取消")
+    page.locator("#browser-mode").select_option("attached")
+    expect(page.get_by_text("同意並連線", exact=True)).to_be_visible()
+    screens(page, f"browser-attached-{width}")
+    click("同意並連線")
+    expect(page.locator("#browser-mode")).to_have_count(0)
+    click("建立新流程")
+    click("網頁")
+    expect(page.get_by_text("貼上網址", exact=True)).to_be_visible()
+    expect(page.get_by_text("示範查詢", exact=True)).to_be_visible()
+    screens(page, f"browser-picker-{width}")
+
+def test_choose_login_file_with_keyboard(open_page):
+    page = open_page()
+    page.get_by_role("button", name="變更", exact=True).click()
+    page.get_by_role("button", name="其他… 帶入登入").click()
+    button = page.get_by_role("button", name="選擇檔案")
+    page.get_by_role("button", name="同意並從已開啟的瀏覽器選擇").press("Tab")
+    expect(button).to_be_focused()
+    assert button.evaluate("el => getComputedStyle(el).outlineStyle !== 'none'")
+    with page.expect_file_chooser() as chooser:
+        button.press("Enter")
+    chooser.value.set_files([])

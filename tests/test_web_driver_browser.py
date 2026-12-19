@@ -715,7 +715,7 @@ def test_close_popup_immediate_and_late_newtab(driver, demo_url):
 
     # 第 3 筆會延遲 1.5 秒才 window.open 開新分頁
     third_view = driver.locate(Cues(css="#doc-list tbody tr:nth-child(3) a.open-doc")).element.ref
-    driver.click(third_view)
+    assert driver.act(third_view).kind == "none"
     dl3 = driver.locate(Cues(id="dl-pdf", label="下載 PDF"), timeout=5)
     assert "doc-03" in driver.page.url and dl3.element.label == "下載 PDF"
     assert driver.close_popup() is True
@@ -983,3 +983,48 @@ def test_close_popup_closes_multiple_tabs_from_single_click(driver, demo_url):
     assert len([p for p in driver._context.pages if not p.is_closed()]) == 1  # noqa: SLF001
     assert "01-query.html" in driver.page.url
     assert driver.close_popup() is False
+
+
+@pytest.mark.parametrize("target", ["first", "second"])
+def test_locate_across_delayed_siblings(driver, demo_url, target):
+    driver.open(start(demo_url))
+    driver.page.evaluate("""() => {
+        const btn = document.createElement('button');
+        btn.id = 'siblings';
+        btn.textContent = '開啟';
+        btn.onclick = () => {
+            window.open('/wrapped-done?first');
+            setTimeout(() => window.open('/wrapped-done?second'), 140);
+        };
+        document.body.prepend(btn);
+    }""")
+    driver._context.add_init_script("""window.addEventListener('DOMContentLoaded', () => {
+        if (!location.search) return;
+        setTimeout(() => {
+            const btn = document.createElement('button');
+            btn.id = location.search.slice(1);
+            btn.textContent = btn.id;
+            document.body.append(btn);
+        }, 350);
+    });""")
+    driver.act(driver.locate(Cues(id="siblings")).element.ref)
+    assert driver.locate(Cues(id=target), timeout=4).element.ref
+    assert driver.page.url.endswith("?" + target)
+    assert driver.close_popup()
+
+
+def test_import_cookie_scope_in_chrome(shared_browser, tmp_path):
+    from webrelay.drivers.browser import BrowserHost
+    host = BrowserHost(root=tmp_path, browser=shared_browser)
+    try:
+        host.connect()
+        host.context.route("**/*", lambda route: route.fulfill(body="ok", content_type="text/html"))
+        raw = b".one.test\tTRUE\t/\tTRUE\t0\ta\t1\n.other.test\tTRUE\t/\tTRUE\t0\tb\t2"
+        preview = host.login_import.inspect(host, raw)
+        host.login_import.apply(host, preview["token"], ["one.test"])
+        page = host.context.new_page()
+        for domain, expected in [("www.one.test", "a=1"), ("app.one.test", "a=1"), ("other.test", "")]:
+            page.goto("https://" + domain + "/")
+            assert page.evaluate("document.cookie") == expected
+    finally:
+        host.close()

@@ -42,7 +42,9 @@ def normalize(row):
         return None
     if not math.isfinite(expires) or (expires != -1 and expires <= time.time()):
         return None
-    item = dict(name=name, value=value, path=path, domain=host, expires=expires,
+    host_only = row.get("hostOnly", not row["domain"].startswith("."))
+    scope = "." + host if host_only is False else host
+    item = dict(name=name, value=value, path=path, domain=scope, expires=expires,
                 secure=row.get("secure") is True, httpOnly=row.get("httpOnly") is True)
     same = SAME.get(str(row.get("sameSite")).lower()) if row.get("sameSite") else None
     if same:
@@ -66,8 +68,9 @@ def parse(raw):
                 fields = line.removeprefix("#HttpOnly_").split("\t")
                 if len(fields) != 7:
                     continue
-                site, _, path, secure, expires, name, value = fields
-                rows.append(dict(domain=site, name=name, value=value, path=path, httpOnly=private,
+                site, include_subdomains, path, secure, expires, name, value = fields
+                rows.append(dict(domain=site, hostOnly=include_subdomains != "TRUE", name=name,
+                                 value=value, path=path, httpOnly=private,
                                  secure=secure == "TRUE", expires=-1 if expires == "0" else expires))
         valid = [c for row in rows if (c := normalize(row))]
     except (UnicodeError, ValueError, RecursionError):
@@ -105,7 +108,7 @@ class LoginImport:
             raise DriverError("請先改用專用視窗")
         if raw is not None:
             self.rows = parse(raw)
-            counts = Counter(c["domain"] for c in self.rows)
+            counts = Counter(domain(c["domain"]) for c in self.rows)
         else:
             host.connect()
             try:
@@ -141,26 +144,35 @@ class LoginImport:
                 rows = []
                 for item in page.context.cookies(page.url):
                     cookie = normalize(item)
-                    if cookie and (cookie["domain"] == site or site.endswith("." + cookie["domain"])):
-                        cookie["domain"] = site
-                        rows.append(cookie)
+                    if cookie:
+                        scope = item["domain"]
+                        if scope == site or (scope.startswith(".") and (site == scope[1:] or site.endswith(scope))):
+                            cookie["domain"] = scope
+                            rows.append(cookie)
+                if not rows:
+                    raise DriverError("選取的網站沒有有效登入資料")
             else:
-                rows = [c for c in self.rows if c["domain"] in hosts and (c["expires"] == -1 or c["expires"] > time.time())]
-            if set(hosts) != {c["domain"] for c in rows}:
-                raise DriverError("選取的網站沒有有效登入資料")
+                rows = [c for c in self.rows if domain(c["domain"]) in hosts and (c["expires"] == -1 or c["expires"] > time.time())]
+                if set(hosts) != {domain(c["domain"]) for c in rows}:
+                    raise DriverError("選取的網站沒有有效登入資料")
         finally:
             self.discard()
         host.connect()
         host.context.add_cookies(rows)
         failed = []
+        unverified = []
         for site in dict.fromkeys(hosts):
             page = host.context.new_page()
             host.track(page)
             try:
                 page.goto("https://" + site + "/", wait_until="domcontentloaded", timeout=15000)
-                if urlsplit(page.url).hostname != site or any(
+                destination = urlsplit(page.url).hostname or ""
+                if (destination != site and not destination.endswith("." + site)) or any(
                         frame.locator('input[type="password"]:visible').count() for frame in page.frames):
                     failed.append(site)
             except Exception:
-                failed.append(site)
-        return {"needs_login": failed}
+                unverified.append(site)
+        result = {"needs_login": failed}
+        if unverified:
+            result["unverified"] = unverified
+        return result

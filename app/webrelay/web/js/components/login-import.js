@@ -18,6 +18,7 @@ export function LoginImport({ warning, disabled }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const fileInput = useRef(null);
   const mounted = useRef(false);
   const cancel = token => api.post(inspect, { cancel: true, token }).catch(() => {});
   useEffect(() => {
@@ -44,8 +45,9 @@ export function LoginImport({ warning, disabled }) {
       const result = await api.post("/api/browser/cookies/import", { token: preview.token, hosts: selected });
       const message = result.needs_login.length
         ? result.needs_login.join("、") + "：這個網站不接受帶入的登入，請在這裡登入一次。"
-        : "已開啟網站，請確認登入狀態。";
-      setNote(message + (preview.fromFile ? "請刪除原始登入檔案。" : ""));
+        : result.unverified ? "" : "已開啟網站，請確認登入狀態。";
+      const pending = result.unverified ? result.unverified.join("、") + "：無法確認登入狀態，請自行檢查。" : "";
+      setNote(message + pending + (preview.fromFile ? "請刪除原始登入檔案。" : ""));
     } finally { setPreview(null); }
   });
   return h("div", { className: "browser-panel" },
@@ -59,8 +61,11 @@ export function LoginImport({ warning, disabled }) {
       !preview ? h("div", { className: "browser-panel" },
         h("p", { className: "browser-note" }, warning),
         h(Btn, { size: "small", disabled: busy || disabled, onClick: () => choose(null) }, "同意並從已開啟的瀏覽器選擇"),
-        h("label", { className: "browser-note" }, "從檔案帶入（cookies.txt 或 JSON，最多 5 MB）",
-          h("input", { type: "file", accept: ".txt,.json", disabled: busy || disabled, className: "login-file",
+        h("label", { htmlFor: "login-file", className: "browser-note" }, "從檔案帶入（cookies.txt 或 JSON，最多 5 MB）"),
+        h(Btn, { size: "small", label: "選擇檔案", disabled: busy || disabled,
+          onClick: () => fileInput.current.click() }, "選擇檔案"),
+        h("div", { hidden: true },
+          h("input", { id: "login-file", ref: fileInput, type: "file", accept: ".txt,.json", disabled: busy || disabled,
             onChange: e => { const file = e.target.files[0]; e.target.value = ""; if (file) choose(file); } })))
         : h("div", { className: "browser-panel" },
           h("p", { className: "browser-note" }, "請在 5 分鐘內選擇網站。只會帶入已選取的網站。"),

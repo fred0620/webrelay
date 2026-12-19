@@ -135,4 +135,4 @@
 
 ### 登入匯入
 
-只在專用視窗使用。POST /api/browser/cookies/inspect 接受 application/octet-stream（UTF-8，最多 5 MB），或明確授權的 JSON 物件 source=browser、consent=true。檔案只回網站與筆數，瀏覽器只列 HTTPS 網站，選定前不讀取登入資料。回應含一次性 token，5 分鐘後失效。取消時傳 cancel=true 與原 token。POST /api/browser/cookies/import 接受 token 和 hosts，瀏覽器來源限一個網站，回傳 needs_login 網站清單。不得記錄或回傳 Cookie 值。
+只在專用視窗使用。POST /api/browser/cookies/inspect 接受 application/octet-stream（UTF-8，最多 5 MB），或明確授權的 JSON 物件 source=browser、consent=true。檔案只回網站與筆數，瀏覽器只列 HTTPS 網站，選定前不讀取登入資料。回應含一次性 token，5 分鐘後失效。取消時傳 cancel=true 與原 token。POST /api/browser/cookies/import 接受 token 和 hosts，瀏覽器來源限一個網站，回傳 needs_login 網站清單。連線失敗而無法判斷的網站另列於 unverified。不得記錄或回傳 Cookie 值。

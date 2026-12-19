@@ -12,7 +12,7 @@ from webrelay.engine import Engine
 
 def test_netscape_filter_and_limits():
     raw = b"#HttpOnly_.one.test\tTRUE\t/\tTRUE\t0\tkey\tdemo\nother.test\tFALSE\t/\tTRUE\t1\told\tbad"
-    assert parse(raw) == [dict(name="key", value="demo", domain="one.test", path="/",
+    assert parse(raw) == [dict(name="key", value="demo", domain=".one.test", path="/",
                                secure=True, httpOnly=True, expires=-1)]
     for value in (b"x" * (LIMIT + 1), b"[]", b'[{"domain":"bad/test","name":"k","value":"v"}]',
                   b'[{"domain":"-a.test","name":"k","value":"v"}]', b"invalid"):
@@ -58,7 +58,7 @@ def test_expiry_and_live_import(tmp_path):
     page = Mock(url="https://one.test/home", context=source)
     page.is_closed.return_value = False
     source.pages = [page, Mock(url="chrome://settings")]
-    source.cookies.return_value = [dict(domain="one.test", name="key", value="fake")]
+    source.cookies.return_value = [dict(domain=".one.test", name="key", value="fake")]
     manager = host.login_import
     preview = manager.inspect(host)
     source.cookies.assert_not_called()
@@ -74,3 +74,32 @@ def test_expiry_and_live_import(tmp_path):
     source.cookies.assert_called_once_with(page.url)
     assert connection.close.call_count == 2
     page.close.assert_not_called()
+    assert host.context.add_cookies.call_args.args[0][0]["domain"] == ".one.test"
+
+
+def test_file_scope_and_same_site_redirect(tmp_path):
+    host = BrowserHost(root=tmp_path)
+    host.context = Mock()
+    page = host.context.new_page.return_value
+    page.url = "https://www.one.test/"
+    page.frames = []
+    raw = json.dumps([dict(name=str(i), value="demo", **attrs) for i, attrs in enumerate([
+        {"domain": ".one.test"}, {"domain": "one.test", "hostOnly": False},
+        {"domain": ".one.test", "hostOnly": True}, {"domain": "other.test"}])]).encode()
+    preview = host.login_import.inspect(host, raw)
+    assert preview["hosts"][0] == {"host": "one.test", "count": 3}
+    result = host.login_import.apply(host, preview["token"], ["one.test"])
+    assert result["needs_login"] == []
+    assert [r["domain"] for r in host.context.add_cookies.call_args.args[0]] == [
+        ".one.test", ".one.test", "one.test"]
+    raw = b"one.test\tTRUE\t/\tTRUE\t0\ta\t1\n.one.test\tFALSE\t/\tTRUE\t0\tb\t2"
+    assert [c["domain"] for c in parse(raw)] == [".one.test", "one.test"]
+
+
+def test_network_error_is_not_login_rejection(tmp_path):
+    host = BrowserHost(root=tmp_path)
+    host.context = Mock()
+    host.context.new_page.return_value.goto.side_effect = TimeoutError()
+    preview = host.login_import.inspect(host, b"one.test\tTRUE\t/\tTRUE\t0\ta\t1")
+    assert host.login_import.apply(host, preview["token"], ["one.test"]) == {
+        "needs_login": [], "unverified": ["one.test"]}

@@ -290,6 +290,8 @@ class WebDriver:
         self._record_installed = set()
         self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
+        self._confirmed_hosts = {}
+        self._pinned = None
         self._click_seq: int = 0
         self._click_time: float = 0.0
         self._click_href = None
@@ -367,6 +369,8 @@ class WebDriver:
 
     @property
     def page(self) -> Any:
+        if self._pinned is not None:
+            return self._pinned
         if self._context is None:
             raise DriverError("瀏覽器還沒開啟，請先開啟起點網頁")
         if self._page is None or self._page.is_closed():
@@ -379,15 +383,19 @@ class WebDriver:
     def step_finished(self):
         self._initial = False
 
+    @_guarded("無法確認登入狀態")
     def login_needed(self, start):
         host = urlsplit(self._start_url).hostname
-        if self._initial and host and urlsplit(self.page.url).hostname != host:
+        actual = urlsplit(self.page.url).hostname
+        if self._initial and host and actual not in (host, self._confirmed_hosts.get(host)):
             return True
         return any(frame.locator('input[type="password"]:visible').count() for frame in self.page.frames)
 
+    @_guarded("無法重新開啟起點網頁")
     def resume_login(self, start):
         if self.page.url != self._start_url:
             self.page.goto(self._start_url, wait_until="domcontentloaded")
+        self._confirmed_hosts[urlsplit(self._start_url).hostname] = urlsplit(self.page.url).hostname
 
     def _goto(self, start: Start, timeout: float) -> None:
         url = (start.url or "").strip()
@@ -677,14 +685,17 @@ class WebDriver:
             for candidate in candidates:
                 if candidate.is_closed():
                     continue
-                self._page = candidate
+                self._pinned = self._page = candidate
                 remaining = max(0, deadline_all - time.monotonic())
                 try:
                     hit = self._locate_page(cues, context, remaining if len(candidates) == 1 else min(.12, remaining))
                 except NotFound:
                     continue
-                for tab in candidates:
-                    if tab != self.page and not tab.is_closed() and self._popup_openers.get(tab) == group and group:
+                finally:
+                    self._pinned = None
+                self._page = candidate
+                for tab in list(self._popup_openers):
+                    if tab != candidate and not tab.is_closed() and self._popup_openers.get(tab) == group and group:
                         tab.close()
                 return hit
             if time.monotonic() >= deadline_all:
@@ -774,25 +785,9 @@ class WebDriver:
                     log.info("locate 找不到")
                     raise NotFound("依線索找不到這個元素，畫面可能改版了")
                 waited = True
-                if self.page is not active_page:
-                    _stop_observers()
-                    active_page = self.page
-                    try:
-                        active_page.wait_for_load_state("domcontentloaded",
-                                                        timeout=min(2.0, max(0.1, remaining)) * 1000)
-                    except (PlaywrightTimeout, PlaywrightError) as exc:
-                        if isinstance(exc, PlaywrightError) and not isinstance(exc, PlaywrightTimeout) and _closed(exc):
-                            raise
-                    dirty_for_full = True
-                    try:
-                        _ensure_observer(_obs_frame())
-                    except PlaywrightError as exc:
-                        if _closed(exc):
-                            raise
-                    hit = _attempt(allow_full=True)
-                    if hit is not None:
-                        return hit
-                    continue
+                if self._page is not active_page:
+                    # 新分頁到達，交回外層重新列舉同一點擊的候選。
+                    raise NotFound("分頁已變更")
                 try:
                     obs_frame = _obs_frame()
                     fid, installed = _ensure_observer(obs_frame)
@@ -910,7 +905,7 @@ class WebDriver:
         self._context.on("page", opened)
         try:
             self.click(ref)
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + (2 if expect else .24)
             while True:
                 tabs = [t for t in children if not t.is_closed() and t.url not in ("", "about:blank")]
                 if tabs:
