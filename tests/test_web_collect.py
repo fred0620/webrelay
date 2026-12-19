@@ -659,11 +659,12 @@ output:
     assert list(wb["月營收"].values)[1:] == [(c, f"{i} 月", i * 100) for c in "ABC" for i in range(1, 13)]
 
 
-def test_a28_guard_and_duplicate_fields():
+@pytest.mark.parametrize("word", "存檔 儲存 送出 刪除 簽核 過帳 核准 確認 申請 更新 新增 匯入 save submit delete".split())
+def test_a28_guard_and_duplicate_fields(word):
     from webrelay.contracts.batch import PageStep
     from webrelay.rules.steps import confirm_click
     from webrelay.rules import validate
-    step = PageStep("click", css="#button", text="儲存")
+    step = PageStep("click", css="#button", text=word)
     prompts = []
     explanations = []
     assert confirm_click(step, lambda q, choices: prompts.append(q) or choices[0], explanations.append) is None
@@ -678,12 +679,13 @@ start: {url: "https://example.org"}
 items: {from: page, row: tr, fields: {代碼: {css: td}}, key: [代碼]}
 pick: {mode: all}
 each:
-  - click: {css: "#button", text: 儲存}
+  - click: {css: "#button", text: WORD}
   - read: {代碼: {css: b}}
 """
+    body = body.replace("WORD", word)
     problems = validate(body)
     assert "query: true" in str(problems) and "重複" in str(problems)
-    assert not isinstance(validate(body.replace("儲存}", "儲存, query: true}").replace("read: {代碼", "read: {公司")), list)
+    assert not isinstance(validate(body.replace(word + "}", word + ", query: true}").replace("read: {代碼", "read: {公司")), list)
 
 
 def test_a30_pause(collector, demo_url, tmp_path):
@@ -805,3 +807,87 @@ each:
     assert bool(result.warnings) == partial
     assert [r.values["項目"] for r in result.results[0].children["明細"]] == [
         f"項目 {i}" for i in range(1, 4 if partial else 10)]
+
+
+@pytest.mark.parametrize("fragment,wait,equal", [
+    ("", True, False), ("#query", True, False), ("", False, False), ("", True, True),
+])
+def test_inline_query_values(collector, demo_url, tmp_path, fragment, wait, equal):
+    from webrelay.contracts.batch import PageStep
+
+    collector.open_url(demo_url + "/demo/02-list.html")
+    page = """<meta charset=utf-8><button id=prepare onclick="formBox.hidden=false">開啟查詢</button>
+      <div id=formBox hidden><input id=code><button id=query>查詢</button></div><div id=res></div>
+      <script>query.onclick = () => {
+        const c = code.value;
+        setTimeout(() => {
+          res.innerHTML = '<div id=result><b id=name>公司' + CODE + '</b></div>';
+        }, 800);
+      };</script>""".replace("CODE", "(c === 'B' ? 'A' : c)" if equal else "c")
+    collector.page.route("**/inline*", lambda route: route.fulfill(content_type="text/html", body=page))
+    flow = _form(demo_url)
+    flow.start.url = demo_url + "/inline" + fragment
+    flow.each[1] = PageStep("click", css="#query", then="none")
+    if not wait:
+        del flow.each[2]
+    flow.run.trial = 4
+    expected = [(c, "公司" + ("A" if equal and c == "B" else c)) for c in "ABCD"]
+    actual = []
+    for trial in (True, False):
+        if fragment:
+            flow.run.between_items = "reload"
+        result = _run_steps(collector, tmp_path, flow, "ABCD", run=str(trial), trial=trial)
+        assert result.results, result
+        actual.append([(r.values["代碼"], r.values.get("公司")) for r in result.results])
+    assert actual == [expected, expected]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_late_result_tab(collector, demo_url, tmp_path, stop):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.route("**/22-form.js", lambda r: r.fulfill(content_type="application/javascript", body="""
+        document.querySelector('#prepare').onclick = () => document.querySelector('#form').hidden = false;
+        document.querySelector('#query').onclick = () => {
+            console.log('waiting');
+            setTimeout(() => window.open('23-company.html?code=' + document.querySelector('#code').value), 3000);
+        };
+    """))
+    event = threading.Event()
+    started = []
+
+    def waiting(msg):
+        if msg.text == "waiting":
+            started.append(time.monotonic())
+            if stop:
+                threading.Timer(.3, event.set).start()
+
+    collector.page.on("console", waiting)
+    result = _run_steps(collector, tmp_path, _form(demo_url), ["A"], callbacks={"stop_event": event})
+    if stop:
+        assert result.status == "stopped" and time.monotonic() - started[0] < 1.3
+    else:
+        assert result.ok == 1 and result.results[0].values["公司"] == "公司 A", result
+        assert len(collector.page.context.pages) == 1
+
+
+def test_resume_download_all(collector, demo_url, tmp_path, monkeypatch):
+    flow = _company(demo_url, '  - download: {css: "#files a:nth-child(-n+4)", all: true, filename: "{代碼}_{檔序}.pdf"}')
+    event = threading.Event()
+    fetch = collector.fetch_url
+    requested = []
+
+    def interrupt(url, *args, **kwargs):
+        response = fetch(url, *args, **kwargs)
+        requested.append(url)
+        if len(requested) == 6:
+            event.set()
+        return response
+
+    monkeypatch.setattr(collector, "fetch_url", interrupt)
+    result = _run_steps(collector, tmp_path, flow, "ABC", callbacks={"stop_event": event})
+    assert result.status == "stopped" and len(list(tmp_path.glob("*.pdf"))) == 6
+    result = _run_steps(collector, tmp_path, flow, resume=True)
+    assert result.ok == 3, result
+    assert sorted(p.name for p in tmp_path.glob("*.pdf")) == [f"{c}_{i}.pdf" for c in "ABC" for i in range(1, 5)]
+    assert len(requested) == len(set(requested)) == 12
+    assert result.results[1].files == [f"B_{i}.pdf" for i in range(1, 5)]
