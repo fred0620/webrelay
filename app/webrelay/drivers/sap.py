@@ -193,7 +193,7 @@ class _Raw:
         self.id = _rel(str(_get(obj, "Id", "")))
         self.type = _type_key(obj)
         self.name = str(_get(obj, "Name", "") or "")
-        self.text = str(_get(obj, "Text", "") or "") if self.type not in ("GuiGridView", "GuiTableControl") else ""
+        self.text = str(_get(obj, "Text", "") or "") if self.type not in ("GuiGridView", "GuiTableControl", "GuiPasswordField") else ""
         self.tooltip = str(_get(obj, "Tooltip", "") or "")
         self.left = int(_get(obj, "ScreenLeft", 0) or 0)
         self.top = int(_get(obj, "ScreenTop", 0) or 0)
@@ -1000,6 +1000,8 @@ class SapDriver:
         focus = _get(wnd, "GuiFocus")
         wid = _rel(str(_get(wnd, "Id", "")))
         fid = _rel(str(_get(focus, "Id", ""))) if focus is not None else ""
+        if focus is not None and _type_key(focus) == "GuiPasswordField":
+            return wid, "", "", 0
         ftext = str(_get(focus, "Text", "") or "") if focus is not None else ""
         if focus is not None and _type_key(focus) == "GuiGridView":   # ALV：換格子也算一個操作
             ftext = f"{_get(focus, 'CurrentCellRow', '')}:{_get(focus, 'CurrentCellColumn', '')}"
@@ -1097,15 +1099,20 @@ class SapDriver:
             return action
         return None
 
+    def login_needed(self, start):
+        return False
+
     def _diff(self, before: tuple, now: tuple) -> UserAction | None:
         wid0, fid0, text0, screen0 = before
         wid, fid, text, screen = now
+        if not screen or not screen0:
+            return None
         if fid == fid0 and wid == wid0:
             if screen != screen0:
                 # 同一個欄位打完字按 Enter 或按鈕，畫面換了
                 if fid0 and text != text0:
                     obj = self._sess().FindById(fid0, False)
-                    if obj is not None and _type_key(obj) in FIELD_TYPES:
+                    if obj is not None and _type_key(obj) in FIELD_TYPES - {"GuiPasswordField"}:
                         return UserAction(kind="input", element=self._scanned(fid0, obj), value=text)
                 return UserAction(kind="key", element=None, value=None)
             if fid and text != text0:
@@ -1115,7 +1122,7 @@ class SapDriver:
             return None   # 還在同一個欄位（可能正在打字）
         if fid0 and wid == wid0:
             old = self._sess().FindById(fid0, False)
-            if old is not None and _type_key(old) in FIELD_TYPES and str(_get(old, "Text", "")) != text0:
+            if old is not None and _type_key(old) in FIELD_TYPES - {"GuiPasswordField"} and str(_get(old, "Text", "")) != text0:
                 return UserAction(kind="input", element=self._scanned(fid0, old), value=str(_get(old, "Text", "")))
         obj = self._sess().FindById(fid, False) if fid else None
         if obj is not None:
