@@ -478,40 +478,44 @@
     });
   }
 
-  function getDataRowAt(rowSelector, rowIndex) {
-    if (!rowSelector) return null;
-    const rows = queryAllDeep(rowSelector).filter(isDataRow);
-    return (rowIndex >= 0 && rowIndex < rows.length) ? rows[rowIndex] : null;
+  function findRow([selector, fields, expected]) {
+    const rows = queryAllDeep(selector).filter(isDataRow);
+    const values = JSON.parse(collectBatch(selector, fields, 0, rows.length)).rows;
+    const matches = rows.filter((_, i) => Object.keys(expected).every(k => values[i][k] === expected[k]));
+    return matches.length === 1 ? matches[0] : null;
   }
 
-  function markRowTarget(rowSelector, rowIndex, css, token) {
-    const row = getDataRowAt(rowSelector, rowIndex);
+  function markRowTarget(identity, css, token) {
+    const row = findRow(identity);
     if (!row) return false;
     const target = css ? (queryAllDeep(css, row)[0] || null) : row;
     if (!target) return false;
     target.setAttribute("data-webrelay-target", String(token));
+    // 等待可點擊期間，虛擬清單可能已經重用同一個節點。
+    const guard = event => {
+      if (findRow(identity) !== row || !row.contains(target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    target.addEventListener("click", guard, {capture: true, once: true});
+    target.__wrGuard = guard;
     return true;
   }
 
   function clearRowTarget(token) {
     const sel = `[data-webrelay-target="${cssEscapeIdent(String(token))}"]`;
     for (const el of queryAllDeep(sel)) {
+      el.removeEventListener("click", el.__wrGuard, true);
+      delete el.__wrGuard;
       el.removeAttribute("data-webrelay-target");
     }
     return true;
   }
 
-  function readFields(fieldsSpec, rootSelector, rowIndex) {
-    let root = document;
-    if (rootSelector) {
-      if (typeof rowIndex === "number") {
-        root = getDataRowAt(rootSelector, rowIndex);
-        if (!root) return JSON.stringify({});
-      } else {
-        root = queryAllDeep(rootSelector)[0] || null;
-        if (!root) return JSON.stringify({});
-      }
-    }
+  function readFields(fieldsSpec, identity) {
+    const root = identity ? findRow(identity) : document;
+    if (!root) return JSON.stringify(null);
     const out = {};
     for (const [name, spec] of Object.entries(fieldsSpec || {})) {
       const css = spec.css || "";
@@ -565,6 +569,7 @@
     inferRow,
     collectBatch,
     scrollStep,
+    findScrollContainer,
     readFields,
     markRowTarget,
     clearRowTarget,

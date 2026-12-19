@@ -258,3 +258,80 @@ def test_more_scroll_non_virtualized_over_500(collector, demo_url):
     assert len(lazy_rows) == 520, f"got {len(lazy_rows)}"
     assert len({r["code"] for r in lazy_rows}) == 520
 
+
+
+def _paged(collector, demo_url, delay=0):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    html = """<main></main><button>下一頁</button><script>
+    let n = 0;
+    function render() {
+      document.querySelector('main').innerHTML = [1,2,3].map(i => {
+        const k = String(n*3+i);
+        return '<div class="row"><b>'+k+'</b><a download="test.pdf" href="data:application/pdf,'+k+'">下載</a></div>';
+      }).join('');
+      document.querySelector('button').disabled = n === 2;
+    }
+    document.querySelector('button').onclick = () => {
+      n++;
+      if (DELAY) history.pushState({}, '', '?p='+n);
+      setTimeout(render, DELAY);
+    };
+    render();
+    </script>""".replace("DELAY", str(delay))
+    collector.page.route("**/test-pages*", lambda r: r.fulfill(content_type="text/html", body=html))
+    collector.page.goto(demo_url + "/test-pages")
+    return ItemsSpec(from_kind="page", row=".row", fields={"id": FieldSpec(css="b")},
+                     key=["id"], more=MoreSpec(next="button"))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a24_download_contents(collector, demo_url, tmp_path, reverse):
+    from webrelay.contracts.batch import DownloadAction
+    spec = _paged(collector, demo_url)
+    rows = [(b, r) for b in collector.collect(spec) for r in b.rows]
+    assert len(rows) == 9
+    for i in sorted(range(9), reverse=reverse):
+        batch, raw = rows[i]
+        item = Item(i, raw=raw, row_ref=i, page_url=batch.page_url)
+        path = collector.download_item(DownloadAction(css="a"), tmp_path, raw["id"], item=item, timeout=3)
+        assert path.read_text() == raw["id"]
+
+
+@pytest.mark.parametrize("delay", [800, 7000])
+def test_a25_wait_for_rows(collector, demo_url, delay):
+    spec = _paged(collector, demo_url, delay)
+    assert [r["id"] for b in collector.collect(spec) for r in b.rows] == list("123456789")
+
+
+def test_virtual_key_and_missing_row(collector, demo_url):
+    collector.open_url(demo_url + "/demo/15-virtual.html?count=60")
+    spec = ItemsSpec(from_kind="page", row=".v-row", fields={"id": FieldSpec(css=".code")},
+                     key=["id"], more=MoreSpec(scroll=True, max_items=60))
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert len(rows) == 60
+    for i in [0, 58, 25]:
+        assert collector.read_fields(spec.fields, item=Item(i, raw=rows[i])) == rows[i]
+    with pytest.raises(DriverError, match="清單上找不到這一筆"):
+        collector.read_fields(spec.fields, item=Item(0, raw={"id": "gone"}))
+
+
+def test_a27_login_in_detail(collector, demo_url):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.open_item(Item(0), OpenAction(then="tab"), direct_url=demo_url + "/demo/02-list.html")
+    collector._detail_page.set_content('<input type="password">')
+    assert collector.login_needed()
+    assert not collector._detail_page.is_closed()
+
+
+def test_page_timeout_and_item_metadata(collector, demo_url, monkeypatch):
+    from webrelay.contracts.batch import BatchFlow
+    from webrelay.rules.conditions import evaluate_pick
+    spec = _paged(collector, demo_url, 7000)
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", .2)
+    batches = collector.collect(spec)
+    assert len(next(batches).rows) == 3
+    with pytest.raises(DriverError, match="第 2 頁沒有載入完成"):
+        next(batches)
+    item = Item(3, raw={"id": "4"}, page=2, page_url=demo_url)
+    chosen = evaluate_pick([item], BatchFlow(id="abc", items=spec)).selected[0].item
+    assert (chosen.page, chosen.page_url) == (2, demo_url)

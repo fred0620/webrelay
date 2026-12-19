@@ -40,6 +40,7 @@ from ..rules.dates import parse_date
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
+PAGE_TIMEOUT = 30.0
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
 _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
 
@@ -101,6 +102,10 @@ def _eval_json(scope: Any, expr: str, arg: Any = None) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+class PageLoadError(DriverError):
+    """下一頁未穩定，交由執行器決定重試或使用已收集資料。"""
+
+
 class WebCollectDriver:
     """包住現有 WebDriver 的批次收集驅動，不改動既有 0.3 行為。"""
 
@@ -126,16 +131,55 @@ class WebCollectDriver:
         if not ready:
             scope.evaluate(COLLECT_JS)
 
+    def _row_identity(self, scope, item):
+        spec = self._spec
+        key = self._row_key(item.raw, spec)
+        if not key and not item.raw and item.row_ref is not None:
+            # 舊呼叫者只傳收集時的參照，先轉回快照的辨認欄。
+            if 0 <= item.row_ref < len(self._keys):
+                key = self._keys[item.row_ref]
+        if not key or key not in self._locations:
+            raise DriverError("清單上找不到這一筆")
+        page_no, url, scroll = self._locations[key]
+        fields = {k: {"css": spec.fields[k].css, "attr": spec.fields[k].attr}
+                  for k in (spec.key or spec.fields)}
+
+        def find():
+            for batch in self._collect_page_batches(scope, spec, page_no):
+                for row in batch.rows:
+                    if self._row_key(row, spec) == key:
+                        return [spec.row, fields, {k: row[k] for k in fields}]
+            return None
+
+        identity = find()
+        if identity:
+            return identity
+        if scroll is not None:
+            scope.evaluate("([sel,y]) => window.__webrelayCollect.findScrollContainer(sel).scrollTop = y",
+                           [spec.row, scroll])
+            self._list_page.wait_for_timeout(120)
+        elif spec.more and spec.more.next:
+            if url and url != self._first_url and scope.url != url:
+                scope.goto(url, wait_until="domcontentloaded")
+                identity = find()
+                if identity:
+                    return identity
+            scope.goto(self._first_url, wait_until="domcontentloaded")
+            for n in range(2, page_no + 1):
+                if not self._advance(scope, spec, n):
+                    break
+        identity = find()
+        if not identity:
+            raise DriverError("清單上找不到這一筆")
+        return identity
+
     def _locate_in_row(self, scope: Any, css: str, item: Item | None):
         if not self._last_row_sel or item is None:
             return scope.locator(css).first if css else scope.locator("body").first, None
-        self._inject(scope)
-        row_idx = item.row_ref if isinstance(item.row_ref, int) else item.index
+        identity = self._row_identity(scope, item)
         token = f"wr-{uuid.uuid4().hex[:12]}"
-        ok = bool(scope.evaluate(
-            "([rowSel, idx, css, tok]) => window.__webrelayCollect.markRowTarget(rowSel, idx, css, tok)",
-            [self._last_row_sel, row_idx, css or "", token],
-        ))
+        ok = scope.evaluate(
+            "args => window.__webrelayCollect.markRowTarget(...args)", [identity, css or "", token])
         if not ok:
             raise DriverError("找不到這一筆對應的網頁元素")
         return scope.locator(f'[data-webrelay-target="{token}"]').first, token
@@ -234,6 +278,22 @@ class WebCollectDriver:
         return build_key_text(list(row.values()))
 
     def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:
+        self._spec = spec
+        self._keys = []
+        self._locations = {}
+        scope = self._target_frame(self.page, spec.frame)
+        self._first_url = scope.url
+        for batch in self._collect_batches(spec):
+            scroll = None
+            if spec.more and spec.more.scroll:
+                scroll = scope.evaluate("sel => window.__webrelayCollect.findScrollContainer(sel).scrollTop", spec.row)
+            for row in batch.rows:
+                key = self._row_key(row, spec)
+                self._keys.append(key)
+                self._locations[key] = (batch.page, batch.page_url, scroll)
+            yield batch
+
+    def _collect_batches(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:
         page = self._active_page(False)
         self._list_page = page
         self._last_frame_sel = spec.frame
@@ -331,50 +391,38 @@ class WebCollectDriver:
 
         # more.next 分頁模式
         max_pages = int(more.max_pages or 50)
-        seen_pages: set[tuple[str, str]] = set()
         for page_no in range(1, max_pages + 1):
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
-            first_key = ""
-            page_url = ""
-            for b in batches:
-                page_url = b.page_url or page.url
-                if b.rows and not first_key:
-                    first_key = self._row_key(b.rows[0], spec)
-            sig = (page_url, first_key)
-            if page_no > 1 and sig in seen_pages:
+            if page_no == max_pages and batches:
+                batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
+            yield from batches
+            if page_no == max_pages or not self._advance(scope, spec, page_no + 1):
                 return
-            seen_pages.add(sig)
-            for idx, b in enumerate(batches):
-                if page_no == max_pages and idx == len(batches) - 1:
-                    b.limit_reached = f"已達 {max_pages} 頁上限"
-                yield b
-            if page_no >= max_pages:
-                return
-            res = _eval_json(scope, "sel => window.__webrelayCollect.clickNextControl(sel)", more.next or "")
-            if res.get("status") != "clicked":
-                return
-            # 等第一列 key 或網址變化
-            deadline = time.monotonic() + 5.0
-            changed = False
-            while time.monotonic() < deadline:
-                page.wait_for_timeout(100)
-                try:
-                    self._inject(scope)
-                    cur_url = page.url
-                    probe = _eval_json(
-                        scope,
-                        "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
-                        [spec.row or "", {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}, 0, 1],
-                    )
-                    rows = probe.get("rows") or []
-                    cur_key = self._row_key(rows[0], spec) if rows else ""
-                    if cur_url != page_url or cur_key != first_key:
-                        changed = True
-                        break
-                except Exception:  # noqa: BLE001 框架換頁中
-                    continue
-            if not changed:
-                return
+
+    def _advance(self, scope, spec, page_no):
+        def rows():
+            return [r for batch in self._collect_page_batches(scope, spec, page_no) for r in batch.rows]
+
+        before = rows()
+        result = _eval_json(scope, "sel => window.__webrelayCollect.clickNextControl(sel)", spec.more.next)
+        if result.get("status") != "clicked":
+            return False
+        deadline = time.monotonic() + PAGE_TIMEOUT
+        last = None
+        while time.monotonic() < deadline:
+            self._list_page.wait_for_timeout(75)
+            try:
+                current = rows()
+            except Exception:  # 換頁期間，不能把舊的穩定時間算進來
+                last = None
+                continue
+            if not current or current == before:
+                last = None
+            elif current != last:
+                last, since = current, time.monotonic()
+            elif time.monotonic() - since >= .3:
+                return True
+        raise PageLoadError(f"第 {page_no} 頁沒有載入完成")
 
     def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
                   timeout: float = 30) -> str:
@@ -457,16 +505,12 @@ class WebCollectDriver:
         scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
         self._inject(scope)
         payload = {k: {"css": v.css, "attr": v.attr} for k, v in fields.items()}
-        root_sel = None
-        row_idx = None
+        identity = None
         if not on_detail and self._last_row_sel and item is not None:
-            root_sel = self._last_row_sel
-            row_idx = item.row_ref if isinstance(item.row_ref, int) else item.index
-        data = _eval_json(
-            scope,
-            "([fields, root, rowIdx]) => window.__webrelayCollect.readFields(fields, root, rowIdx)",
-            [payload, root_sel, row_idx],
-        )
+            identity = self._row_identity(scope, item)
+        data = _eval_json(scope, "args => window.__webrelayCollect.readFields(...args)", [payload, identity])
+        if data is None:
+            raise DriverError("清單上找不到這一筆")
         return {k: str(v) for k, v in data.items()}
 
     def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
@@ -601,12 +645,14 @@ class WebCollectDriver:
 
     def login_needed(self) -> bool:
         try:
-            return bool(self._web._password_visible())
+            return any(f.locator('input[type="password"]:visible').count() for f in self._active_page(True).frames)
         except Exception:  # noqa: BLE001
             return False
 
     def wait_for_login(self, url: str | None = None, timeout: float = 30) -> None:
-        if url:
+        if self._detail_page is not None:
+            self._detail_page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+        elif url:
             self.open_url(url, timeout=timeout)
         else:
             self._web.wait_ready(timeout)
