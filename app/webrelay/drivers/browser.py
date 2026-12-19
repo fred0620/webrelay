@@ -75,9 +75,18 @@ class BrowserHost:
     def save(self):
         if self.settings_file:
             data = self.settings()
+            existing = {}
+            try:
+                loaded = json.loads(self.settings_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                pass
+            existing["browser"] = data["browser"]
+            existing["recent_hosts"] = data["recent_hosts"]
             tmp = self.settings_file.with_suffix(".tmp")
             tmp.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps({k: data[k] for k in ("browser", "recent_hosts")}), encoding="utf-8")
+            tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.settings_file)
 
     def configure(self, body):
