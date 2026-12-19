@@ -227,6 +227,9 @@ class SessionBase:
     def _abandon(self, msg: Message) -> None:
         """停止時，把還在等回答的訊息標成已回答，前端就不會把它當成還要回答。"""
         if not msg.answered:
+            if msg.payload.get("tab_picker"):
+                msg.options.clear()
+                msg.text = "已取消選擇"
             msg.answered = True
             self.update(msg)
 
@@ -317,6 +320,9 @@ class SessionBase:
             if problem:
                 self.say(problem)
                 return False
+            if msg.payload.get("tab_picker"):
+                msg.options.clear()
+                msg.text = "已選擇起點"
             msg.answered = True
             self.update(msg)
             self.post("say", self._echo(msg, ans), role="user")
@@ -367,6 +373,8 @@ class SessionBase:
             ans.values = values
 
     def _echo(self, msg: Message, ans: Answer) -> str:
+        if msg.payload.get("tab_picker"):
+            return "貼上網址" if ans.option == "paste" else "使用已開啟的分頁"
         labels = {o.id: o.label for o in msg.options}
         if msg.kind == "text":
             return ans.text or ""

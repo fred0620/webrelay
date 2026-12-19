@@ -14,7 +14,7 @@ CATEGORY = {
     "open": "open", "reset": "open", "close": "open",
     "wait_ready": "wait",
     "locate": "locate", "scan": "locate", "similar": "locate", "table_slot": "locate",
-    "input": "act", "click": "act", "key": "act", "back": "act", "close_popup": "act", "scroll_table": "act",
+    "act": "act", "input": "act", "click": "act", "key": "act", "back": "act", "close_popup": "act", "scroll_table": "act",
     "special": "act",
     "download": "download",
     "read": "read", "read_table": "read",

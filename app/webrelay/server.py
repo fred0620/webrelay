@@ -264,6 +264,51 @@ class Services:
 services = Services()
 
 
+def _browser_call(operation):
+    from .contracts.driver import DriverError
+
+    if not getattr(services.engine, "browser_call", None):
+        return _error("瀏覽器服務尚未啟動", 503)
+    try:
+        return jsonify(services.engine.browser_call(operation))
+    except RuntimeError:
+        return _error("請先完成或停止目前的流程", 409)
+    except DriverError as exc:
+        return _error(str(exc))
+    except Exception:
+        return _error("瀏覽器操作失敗，請重新連線或確認資料夾權限")
+
+
+@app.route("/api/settings", methods=["GET", "PUT"])
+def browser_settings():
+    if request.method == "PUT":
+        data = _json_body()
+        return _browser_call(lambda host: host.configure(data))
+    return _browser_call(lambda host: host.settings())
+
+
+@app.post("/api/browser/connect")
+def browser_connect():
+    consent = _json_body().get("consent") is True
+
+    def connect(host):
+        host.connect(consent)
+        return host.settings()
+    return _browser_call(connect)
+
+
+@app.get("/api/tabs")
+def browser_tabs():
+    return _browser_call(lambda host: host.list_tabs())
+
+
+@app.post("/api/browser/clear")
+def browser_clear():
+    if _json_body().get("confirm") is not True:
+        return _error("請先確認要清除專用視窗的登入紀錄")
+    return _browser_call(lambda host: host.clear())
+
+
 def configure(store, engine, hub, derive) -> None:
     services.store, services.engine, services.hub, services.derive = store, engine, hub, derive
 

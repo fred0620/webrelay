@@ -19,6 +19,7 @@ Engine 實作 contracts.ports.Engine：開始建立精靈（start_build）或執
 from __future__ import annotations
 
 import time
+from concurrent.futures import Future
 import queue
 import threading
 from pathlib import Path
@@ -121,6 +122,20 @@ class Engine:
             self._host.pump()
             self._next_pump = time.monotonic() + 0.24
 
+    def _ensure_worker(self):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._work, name="webrelay-worker", daemon=True)
+            self._worker.start()
+
+    def browser_call(self, operation):
+        with self._lock:
+            if self._closing or (self._session and not self._session.ended):
+                raise RuntimeError(BUSY)
+            self._ensure_worker()
+            result = Future()
+            self._jobs.put((operation, result))
+        return result.result()
+
     def _work(self):
         try:
             while True:
@@ -131,6 +146,15 @@ class Engine:
                     continue
                 if job is None:
                     break
+                if isinstance(job, tuple):
+                    operation, result = job
+                    try:
+                        result.set_result(operation(self._host))
+                    except Exception as exc:
+                        result.set_exception(exc)
+                    finally:
+                        del operation, result, job
+                    continue
                 threading.current_thread().name = f"webrelay-{job.id}"
                 try:
                     job._run_thread()
@@ -186,9 +210,7 @@ class Engine:
                 raise RuntimeError(BUSY)
             session = make()
             self._session = session
-            if self._worker is None:
-                self._worker = threading.Thread(target=self._work, name="webrelay-worker", daemon=True)
-                self._worker.start()
+            self._ensure_worker()
             session.start()
         return session
 

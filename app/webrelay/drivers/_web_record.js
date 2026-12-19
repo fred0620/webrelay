@@ -5,6 +5,7 @@
 // 不回報密碼欄位的內容，一般打字也不回報（只回報 Enter、Esc、F1–F12 與 Ctrl／Alt 組合鍵）。
 if (window.__webrelayRecordInstalled) return;
 window.__webrelayRecordInstalled = true;
+window.__webrelayWatching = false;
 
 const send = (payload) => {
   try {
