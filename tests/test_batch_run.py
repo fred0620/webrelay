@@ -394,3 +394,103 @@ each:
         col.close()
         host.close()
         httpd.shutdown()
+
+
+def test_audit_regressions_click_orig_name_and_rerun_failed(tmp_path):
+    # Major #7：點擊下載保留 suggested_filename 作為 {原檔名}
+    flow = validate("""\
+webrelay: 1
+id: dl0000000000
+system: web
+start: {url: "https://example.com"}
+items:
+  from: page
+  row: "tr"
+  fields:
+    code: {css: "td"}
+  key: [code]
+pick: {mode: all}
+each:
+  - download: {css: "a.dl", filename: "{原檔名}_{序號:3}"}
+""")
+    drv = FakeBatchDriver(rows=[{"code": "A1"}])
+    res = BatchRunner(drv).run(flow, run_id="dl1", runs_dir=tmp_path / "runs", output_dir=tmp_path / "out_dl")
+    assert res.ok == 1
+    assert res.results[0].files == ["fake-doc_001.pdf"]
+
+    # Major #8：rerun_failed_from 保留舊結果寫入新 items.jsonl，且略過新出現的項目
+    rf_flow = validate("""\
+webrelay: 1
+id: rf0000000000
+system: web
+start: {url: "https://example.com"}
+items:
+  from: page
+  row: "tr"
+  fields:
+    id: {css: "td"}
+  key: [id]
+pick: {mode: all}
+each:
+  - read: {val: {css: ".v"}}
+""")
+    runs_dir = tmp_path / "runs"
+    drv1 = FakeBatchDriver(rows=[{"id": "1"}, {"id": "2"}], fail_keys={"2"})
+    r1 = BatchRunner(drv1).run(rf_flow, run_id="run1", runs_dir=runs_dir, output_dir=tmp_path / "out_rf")
+    assert r1.ok == 1 and r1.failed == 1
+
+    # 第二次執行多了第 3 筆（id=3），rerun_failed_from 必須只重跑 index=1，並把 index=0 寫進新 items.jsonl、index=2 標 skipped
+    drv2 = FakeBatchDriver(rows=[{"id": "1"}, {"id": "2"}, {"id": "3"}])
+    r2 = BatchRunner(drv2).run(
+        rf_flow, run_id="run2", runs_dir=runs_dir, output_dir=tmp_path / "out_rf",
+        rerun_failed_from=runs_dir / "run1" / "items.jsonl",
+    )
+    assert r2.ok == 2 and r2.failed == 0 and r2.skipped == 1
+    read_calls = [c for c in drv2.calls if c[0] == "read_fields"]
+    assert read_calls == [("read_fields", "2")]
+    lines = [json.loads(line) for line in (runs_dir / "run2" / "items.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    statuses = {entry["index"]: entry["status"] for entry in lines}
+    assert statuses == {0: "ok", 1: "ok", 2: "skipped"}
+
+
+def test_real_chrome_read_without_open_per_row(tmp_path):
+    from werkzeug.serving import make_server
+
+    import webrelay.server as server
+    from webrelay.drivers.browser import BrowserHost
+    from webrelay.drivers.web import WebDriver
+    from webrelay.drivers.web_collect import WebCollectDriver
+
+    httpd = make_server("127.0.0.1", 0, server.app, threaded=True)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    host = BrowserHost(headless=True, root=tmp_path / "browser")
+    web = WebDriver(output_dir=tmp_path / "out", headless=True, host=host)
+    col = WebCollectDriver(web)
+    try:
+        flow = validate(f"""\
+webrelay: 1
+id: rowread00000
+system: web
+start: {{url: "{base}/demo/02-list.html"}}
+items:
+  from: page
+  row: "#doc-body > tr"
+  fields:
+    名稱: {{css: "td:nth-of-type(1)"}}
+  key: [名稱]
+pick: {{mode: all}}
+each:
+  - read:
+      標題: {{css: "td:nth-of-type(1)"}}
+""")
+        res = BatchRunner(col).run(flow, run_id="rr", runs_dir=tmp_path / "runs", output_dir=tmp_path / "out_rr")
+        assert res.ok >= 5
+        titles = [r.values["標題"] for r in res.results if r.status == "ok"]
+        assert len(set(titles)) == len(titles), f"expected distinct per-row values, got {titles}"
+    finally:
+        col.close()
+        host.close()
+        httpd.shutdown()
+

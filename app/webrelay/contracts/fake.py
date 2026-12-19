@@ -483,10 +483,12 @@ class FakeBatchDriver:
             return dict(self.detail_values[key])
         return {k: f"val-{key}" for k in fields}
 
-    def download_item(self, action, folder: Path, filename: str, *, on_detail=False, item=None, timeout=120) -> Path:
+    def download_item(self, action, folder: Path, filename: str, *, on_detail=False, item=None, timeout=120,
+                      name_resolver=None) -> Path:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / (filename if "." in filename else f"{filename}.pdf")
+        resolved = name_resolver("fake-doc.pdf") if name_resolver is not None else filename
+        path = folder / (resolved if "." in resolved else f"{resolved}.pdf")
         path.write_bytes(b"%PDF-1.4 fake")
         self.calls.append(("download_item", path.name))
         return path

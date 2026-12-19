@@ -91,6 +91,19 @@ def test_level1_template_copies_styles_and_warns_unmatched(tmp_path):
     assert ows["B3"].number_format == "#,##0.00"
     out_wb.close()
 
+    # 若第 2 列寫入文字（例如資料異常空白/文字），第 3 列仍需保留樣板原本的數值格式
+    out_path2, _ = write_batch_table(
+        [{"代碼": "00123", "金額": "無法解析"}, {"代碼": "00124", "金額": 500}],
+        flow,
+        tmp_path / "out",
+        flow_dir=flow_dir,
+        now=datetime(2026, 12, 19),
+    )
+    out_wb2 = load_workbook(out_path2)
+    assert out_wb2.active["B2"].number_format == "@"
+    assert out_wb2.active["B3"].number_format == "#,##0.00"
+    out_wb2.close()
+
 
 def test_level1_template_rejections(tmp_path):
     flow_dir = tmp_path / "flow"

@@ -179,13 +179,28 @@ def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: P
                 if col_idx not in matched:
                     raw_h = ws.cell(row=1, column=col_idx).value
                     warnings.append(f"樣板欄位「{raw_h}」沒有對應資料，將留空")
-            style_row = [ws.cell(row=2, column=c) for c in range(1, ws.max_column + 1)]
+            style_snapshot = []
+            for c in range(1, ws.max_column + 1):
+                sc = ws.cell(row=2, column=c)
+                if sc.has_style:
+                    style_snapshot.append((
+                        copy(sc.font), copy(sc.fill), copy(sc.border),
+                        copy(sc.alignment), sc.number_format, copy(sc.protection),
+                    ))
+                else:
+                    style_snapshot.append(None)
             for r_offset, rec in enumerate(rows):
                 r_idx = 2 + r_offset
-                for c_idx in range(1, len(style_row) + 1):
+                for c_idx, snap in enumerate(style_snapshot, start=1):
                     cell = ws.cell(row=r_idx, column=c_idx)
-                    if r_offset > 0:
-                        _copy_row_style(style_row[c_idx - 1], cell)
+                    if r_offset > 0 and snap is not None:
+                        font, fill, border, alignment, num_fmt, protection = snap
+                        cell.font = copy(font)
+                        cell.fill = copy(fill)
+                        cell.border = copy(border)
+                        cell.alignment = copy(alignment)
+                        cell.number_format = num_fmt
+                        cell.protection = copy(protection)
                     if c_idx in matched:
                         src_key, f_type = matched[c_idx]
                         _set_cell_value(cell, rec.get(src_key), field_type=f_type)

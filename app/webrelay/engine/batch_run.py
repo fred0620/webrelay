@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from ..contracts.batch import (
     BatchDriver,
@@ -178,7 +179,7 @@ def _download_with_retry(
                 now=now,
                 seq=seq,
                 flow_name=flow_name,
-                orig_filename=res.suggested_filename or Path(url).name,
+                orig_filename=res.suggested_filename or Path(urlsplit(url).path).name,
             )
             final_name = with_suffix_from(clean_filename(final_name), res.suggested_filename)
             target = unique_path(dest_folder, final_name)
@@ -350,6 +351,7 @@ class BatchRunner:
             if flow.items.from_kind == "list" and flow.items.url:
                 url = expand_url(flow.items.url, cleaned, now=run_now, seq=seq, flow_name=flow_name)
                 self.driver.open_url(url)
+                on_detail = True
                 if self.driver.login_needed():
                     raise _LoginRequired()
 
@@ -365,7 +367,7 @@ class BatchRunner:
                         if cand.startswith(("http://", "https://")):
                             direct_url = cand
                     opened_mode = self.driver.open_item(item, action, direct_url=direct_url)
-                    on_detail = opened_mode in ("same", "tab")
+                    on_detail = True
                     if self.driver.login_needed():
                         raise _LoginRequired()
                 elif isinstance(action, ReadAction):
@@ -414,16 +416,33 @@ class BatchRunner:
                         # attached 模式退回點擊下載；有 css 也退回點擊下載
                         if not action.css:
                             raise UserError(err or "下載失敗")
-                    final_name = expand_filename(
-                        action.filename or "{原檔名}",
+                    tmpl = action.filename or "{原檔名}"
+                    fallback_name = expand_filename(
+                        tmpl,
                         res.values,
                         now=run_now,
                         seq=seq,
                         flow_name=flow_name,
                         orig_filename="download",
                     )
-                    saved = self.driver.download_item(action, output_dir, final_name, on_detail=on_detail, item=item)
+
+                    def _resolve_name(suggested: str | None, _tmpl: str = tmpl, _vals: dict[str, Any] = dict(res.values)) -> str:
+                        expanded = expand_filename(
+                            _tmpl,
+                            _vals,
+                            now=run_now,
+                            seq=seq,
+                            flow_name=flow_name,
+                            orig_filename=suggested or "download",
+                        )
+                        return with_suffix_from(clean_filename(expanded), suggested)
+
+                    saved = self.driver.download_item(
+                        action, output_dir, fallback_name, on_detail=on_detail, item=item,
+                        name_resolver=_resolve_name,
+                    )
                     if not saved.is_file() or saved.stat().st_size <= 0:
+                        saved.unlink(missing_ok=True)
                         raise UserError("下載的檔案是空的")
                     res.files.append(saved.name)
             res.status = "ok"
@@ -437,7 +456,7 @@ class BatchRunner:
             res.reason = str(exc) if isinstance(exc, UserError) else "處理這一筆時發生錯誤"
             return res
         finally:
-            if on_detail:
+            if on_detail and opened_mode in ("same", "tab"):
                 try:
                     self.driver.close_item(opened_mode)
                 except Exception:  # noqa: BLE001
@@ -551,12 +570,28 @@ class BatchRunner:
                 prev_r = previous.get(idx)
                 if prev_r is not None:
                     summary.results.append(prev_r)
+                    _append_jsonl(items_path, prev_r)
                     if prev_r.status == "ok":
                         summary.ok += 1
                         table_rows.append(dict(prev_r.values))
                     elif prev_r.status == "skipped":
                         summary.skipped += 1
-                    continue
+                    elif prev_r.status == "undecided":
+                        summary.undecided += 1
+                else:
+                    skipped_new = ItemResult(
+                        index=idx,
+                        key=entry.item.key,
+                        key_values=list(entry.item.key_values),
+                        status="skipped",
+                        reason="只重跑上次失敗的項目",
+                        raw_values=dict(entry.item.raw),
+                        values=dict(entry.cleaned),
+                    )
+                    summary.skipped += 1
+                    summary.results.append(skipped_new)
+                    _append_jsonl(items_path, skipped_new)
+                continue
 
             # 繼續上次（A13）：已完成（ok / skipped / failed）的不重做
             if resume and idx in previous and previous[idx].status in ("ok", "skipped", "failed"):
