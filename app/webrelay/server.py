@@ -309,6 +309,29 @@ def browser_clear():
     return _browser_call(lambda host: host.clear())
 
 
+@app.post("/api/browser/cookies/inspect")
+def inspect_login():
+    from .drivers.login_import import LIMIT
+
+    if request.mimetype == "application/octet-stream":
+        if request.content_length is None or request.content_length > LIMIT:
+            return _error("檔案不可超過 5 MB", 413)
+        raw = request.stream.read(LIMIT + 1)
+        return _browser_call(lambda host: host.login_import.inspect(host, raw))
+    body = _json_body()
+    if body.get("cancel") is True:
+        return _browser_call(lambda host: host.login_import.cancel(body.get("token")))
+    if body.get("source") != "browser" or body.get("consent") is not True:
+        return _error("請確認只帶入自己的登入資料")
+    return _browser_call(lambda host: host.login_import.inspect(host))
+
+
+@app.post("/api/browser/cookies/import")
+def import_login():
+    data = _json_body()
+    return _browser_call(lambda host: host.login_import.apply(host, data.get("token"), data.get("hosts")))
+
+
 def configure(store, engine, hub, derive) -> None:
     services.store, services.engine, services.hub, services.derive = store, engine, hub, derive
 

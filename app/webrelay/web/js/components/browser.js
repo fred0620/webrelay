@@ -1,4 +1,5 @@
 import { h, useEffect, useState } from "../h.js";
+import { LoginImport } from "./login-import.js";
 import { api } from "../api.js";
 import { Btn, Notice, SelectField } from "./ui.js";
 
@@ -59,6 +60,7 @@ export function BrowserPanel() {
           onClick: connect }, busy ? "處理中…" : attached ? "同意並連線" : "開啟專用視窗")),
       same && data.recent_hosts.length > 0 && h(Btn, { size: "small", disabled: busy,
         onClick: () => update(() => api.put("/api/settings", { recent_hosts: [] })) }, "清除最近網站"),
+      same && !attached && !clear && h(LoginImport, { warning, disabled: busy }),
       same && !attached && (clear ? h("div", { className: "browser-panel" },
         h("p", { className: "browser-note" }, "將關閉專用視窗並刪除它的登入資料及網站設定，無法復原。"),
         h("div", { className: "browser-row" },

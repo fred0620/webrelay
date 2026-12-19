@@ -157,6 +157,8 @@ class Engine:
                     continue
                 threading.current_thread().name = f"webrelay-{job.id}"
                 try:
+                    if self._host and hasattr(self._host, "login_import"):
+                        self._host.login_import.discard()
                     job._run_thread()
                 finally:
                     job._done.set()
