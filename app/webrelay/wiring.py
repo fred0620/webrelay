@@ -78,7 +78,7 @@ def build_engine(store, base_url: str = "", shell=None):
     from .engine import Engine
     from .outputs import make_output
 
-    host = BrowserHost()
+    host = BrowserHost().load(paths.SETTINGS)
 
     def drivers(system):
         options = {"host": host} if system == "web" else {}

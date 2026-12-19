@@ -307,6 +307,11 @@ class WebDriver:
         self.stop_watch()
         if self._context is not None:
             self._context.remove_listener("page", self._on_page)
+        for page in self._record_installed:
+            if not page.is_closed():
+                self._host.recorders[page] = None
+        self._host.tabs.clear()
+        self._host.selected = None
         self._context = self._page = None
         self._ref_frames.clear()
         self._events.clear()
@@ -333,7 +338,13 @@ class WebDriver:
         linked = (owner is None and self._click_opener is not None
                   and self._click_href and page.url == self._click_href
                   and time.monotonic() - self._click_time <= 10)
-        if not linked and owner not in self._host.pages:
+        if self._host.mode == "attached":
+            group = (self._click_opener, self._click_seq)
+            if (owner is None or self._click_opener is None or self._click_opener.is_closed()
+                    or time.monotonic() - self._click_time > 10
+                    or (owner is not self._click_opener and self._popup_openers.get(owner) != group)):
+                return
+        if not linked and owner not in self._host.pages and not (owner and owner == self._host.selected):
             return
         self._host.track(page)
         if self._watching:
@@ -508,6 +519,19 @@ class WebDriver:
             "內嵌框架（iframe）裡的元素，位置以框架的外框估算。",
         ])
 
+    def list_tabs(self):
+        return self._host.list_tabs()
+
+    def select_tab(self, key):
+        page = self._host.select(key)
+        self._thread = threading.get_ident()
+        self._page, self._context = page, page.context
+        self._context.on("page", self._on_page)
+        self._initial = True
+        self._start_url = page.url
+        self._host.remember(page.url)
+        return page.url
+
     @_guarded("打不開起點網頁")
     def open(self, start: Start, timeout: float = 30) -> None:
         self._click_opener = None
@@ -515,6 +539,7 @@ class WebDriver:
         self._initial = True
         self._start_url = start.url
         self._goto(start, timeout)
+        self._host.remember(start.url)
         log.info("網頁已開啟")
 
     @_guarded("無法回到起點網頁")
@@ -970,12 +995,21 @@ class WebDriver:
 
     def _install_record(self, page):
         if page not in self._record_installed:
-            page.expose_binding(REPORT_BINDING, self._on_report)
-            page.add_init_script(script=RECORD_SCRIPT)
+            registry = self._host.recorders
+            if page not in registry:
+                def report(source, payload):
+                    callback = registry.get(page)
+                    if callback:
+                        callback(source, payload)
+                page.expose_binding(REPORT_BINDING, report)
+                page.add_init_script(script=RECORD_SCRIPT)
+                page.on("close", lambda _: registry.pop(page, None))
+            registry[page] = self._on_report
             self._record_installed.add(page)
 
     def _ensure_record(self) -> None:
-        for page in list(self._host.pages):
+        pages = [self._host.selected] if self._host.selected else list(self._host.pages)
+        for page in pages:
             if page.is_closed():
                 continue
             self._install_record(page)
@@ -1217,7 +1251,8 @@ class WebDriver:
         return logic.window_box_from(self._metrics())
 
     def move_window(self, box: Box) -> None:
-        """用 CDP 搬動瀏覽器視窗。做不到（例如瀏覽器不支援）就略過。"""
+        if self._host.mode == "attached":
+            return
         try:
             self._check_thread()
             page = self.page

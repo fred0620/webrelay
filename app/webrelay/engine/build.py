@@ -106,6 +106,22 @@ class BuildMixin:
         while True:
             start = Start(system=system)
             if system == T.WEB:
+                tabs = getattr(self.driver, "list_tabs", lambda: [])()
+                key = "paste"
+                if tabs:
+                    options = [T.opt(t["id"], t["title"] or t["host"], hint=t["host"]) for t in tabs]
+                    key = self.choose("要從哪個分頁開始？", options + [T.opt("paste", "貼上網址")],
+                                      payload={"tab_picker": True})
+                if key != "paste":
+                    try:
+                        start.url = self.driver.select_tab(key)
+                        self.flow.start = start
+                        self._login(start)
+                        title = "開啟網頁"
+                        break
+                    except DriverError as exc:
+                        self.say(str(exc))
+                        continue
                 start.url = self.ask_text(T.ASK_URL)
                 title = "開啟網頁"
             else:

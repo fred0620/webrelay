@@ -130,6 +130,10 @@ uv run --project app python scripts/build_release.py     # 打包
 ## v0.4.0 PR 2
 
 判別點擊結果、登入後重試原定位、略過網頁與 SAP 密碼欄位。真實瀏覽器及公司環境待驗收。
+
+## v0.4.0 PR 3
+
+加入瀏覽器設定與分頁選擇，限制既有瀏覽器操作範圍。真實瀏覽器及公司環境待驗收。
 ### 驗收修正 #17
 
 清除專用視窗啟動時還原的分頁，改以 BrowserHost 計時並保留五秒門檻。真實 Chrome 結果見 PR 留言。
@@ -137,3 +141,7 @@ uv run --project app python scripts/build_release.py     # 打包
 ### 驗收修正 #18
 
 限制登入提示與無事件等待、重新列舉同組分頁，更新規格 §3–4 和 500 ms 速度測試。真實 Chrome 結果見 PR 留言。
+
+### 驗收修正 #19
+
+保留換頁首擊，補瀏覽器假服務、無 host 回應與兩種寬度的畫面測試。真實 Chrome 結果見 PR 留言。
