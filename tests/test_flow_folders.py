@@ -302,3 +302,43 @@ def test_broken_flow_id_is_deterministic_sha256(env):
     entry = next(e for e in store.scan() if e.name == "損毀流程")
     assert entry.broken is True
     assert entry.id == expected
+
+
+def test_edit_draft_survives_cached_scan(env):
+    store, _, _ = env
+    entry = store.save(_sample_yaml(), name="報表")
+    assert not store.scan()[0].to_summary().get("has_draft")
+    store.save_draft("unfinished:", name="報表")
+    current, = store.scan()
+    assert current.to_summary()["has_draft"] and not current.draft
+    assert current.to_detail()["has_draft"]
+    store.save(_sample_yaml(entry.id), name="報表", flow_id=entry.id)
+    assert not store.scan()[0].has_draft
+
+
+def _archive(*names):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("flow.yaml", _sample_yaml())
+        for name in names:
+            z.writestr("files/" + name, b"test")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("names", [("CON.txt",), ("a:b.txt",), ("bad./x",), ("x ",),
+                                   ("A.txt", "a.TXT"), ("a", "A/x"), ("COM¹.xlsx",)])
+def test_reject_windows_names(env, names):
+    store, _, _ = env
+    with pytest.raises(UserError):
+        store.import_zip(_archive(*names))
+    assert not list(store.flows_dir.iterdir())
+
+
+def test_import_write_failure_leaves_no_flow(env, monkeypatch):
+    store, _, _ = env
+    def fail(*args):
+        raise OSError("full")
+    monkeypatch.setattr("webrelay.model.folders._atomic_write_bytes", fail)
+    with pytest.raises(OSError):
+        store.import_zip(_archive("a.txt"))
+    assert not list(store.flows_dir.iterdir())
