@@ -520,6 +520,7 @@ class BuildMixin:
         _, actions = self.ask_point(T.ASK_MANUAL, options=T.MANUAL_OPTIONS, record=True,
                                     step=next_step_id(self.flow))
         actions = [a for a in actions if a.element is not None or (a.kind == "key" and a.value)]
+        actions = [a for a in actions if not self._password(a)]
         chosen: list[str] = []
         if actions:
             options = [T.opt(f"a{i}", _describe(a)) for i, a in enumerate(actions, start=1)]
@@ -545,7 +546,13 @@ class BuildMixin:
     def _manual_step(self, text: str) -> Step:
         return Step(title=f"人工：{text}"[:40], action="manual", mode="manual", text=text)
 
-    def _from_action(self, action: UserAction) -> Step:
+    @staticmethod
+    def _password(action):
+        return action.element and (action.element.cues.type or "").lower() in ("password", "guipasswordfield")
+
+    def _from_action(self, action: UserAction) -> Step | None:
+        if self._password(action):
+            return None
         if action.kind == "key":
             return Step(title=f"按 {action.value}", action="key", args={"key": action.value})
         name = self.name_element(action.element)

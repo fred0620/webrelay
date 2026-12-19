@@ -245,7 +245,7 @@ class RunMixin:
         return step_id
 
     def _reset_and_mark_open(self) -> int:
-        self.driver.reset(self.flow.start)
+        self.reset_start(self.flow.start)
         self.saved.clear()
         self.last_file = None
         self.table_offset = 0
@@ -282,7 +282,7 @@ class RunMixin:
             if r == 0:
                 start_j = 0
             else:
-                self.driver.reset(self.flow.start)
+                self.reset_start(self.flow.start)
                 self.table_offset = 0
                 self.table_btn_done.clear()
                 self._table_row_index = 0
@@ -475,7 +475,7 @@ class RunMixin:
         if how == "back":
             self.driver.back()
         elif how == "reopen":
-            self.driver.reset(self._reopen_start(loop))
+            self.reset_start(self._reopen_start(loop))
         elif how == "replay":
             self._replay_pre_loop(top_i, base)
         else:   # auto

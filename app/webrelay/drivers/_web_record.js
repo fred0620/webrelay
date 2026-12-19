@@ -32,14 +32,14 @@ for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclic
 }
 
 window.addEventListener("click", (event) => {
-  if (window.__webrelayWatching === false) return;
+  if (window.__webrelayWatching === false || event.target?.type === "password") return;
   const intercepted = blockIfPointing(event);
   const info = mark(event.target);
   if (info) send({ kind: "click", intercepted, ...info });
 }, true);
 
 document.addEventListener("change", (event) => {
-  if (window.__webrelayWatching === false) return;
+  if (window.__webrelayWatching === false || event.target?.type === "password") return;
   const info = mark(event.target);
   if (info) send({ kind: "input", value: info.item.value, ...info });
 }, true);
@@ -59,7 +59,7 @@ const keyName = (event) => {
 };
 
 document.addEventListener("keydown", (event) => {
-  if (window.__webrelayWatching === false) return;
+  if (window.__webrelayWatching === false || event.target?.type === "password") return;
   const name = keyName(event);
   if (!name) return;
   const info = mark(event.target);
