@@ -1,7 +1,7 @@
 """Session 的共用基礎：工作執行緒、回答佇列、訊息與事件、標記、快照、測試輔助。
 
 執行緒模型：
-- 每個 session 一條自己的工作執行緒；所有 driver 呼叫（含建立 driver）都在這條執行緒上，
+- 所有 session 共用一條工作執行緒；所有 driver 呼叫（含建立 driver）都在這條執行緒上，
   因為 Playwright sync API 與 SAP COM 都綁定建立它的執行緒。
 - answer()／stop()／set_view() 從 HTTP 執行緒呼叫：answer 只把回答放進佇列；stop 只設旗標；
   set_view 只改狀態並發 state 事件。三者都不碰 driver。
@@ -58,11 +58,11 @@ class SessionBase:
         self._cursor: tuple[int, int] | None = None
         self.timings = Timings()
         self._asked_at: float | None = None
-        self._thread = threading.Thread(target=self._run_thread, name=f"webrelay-{self.id}", daemon=True)
+        self._done = threading.Event()
 
     # ---------- 給 HTTP 執行緒呼叫 ----------
     def start(self) -> None:
-        self._thread.start()
+        self.engine._jobs.put(self)
 
     def answer(self, answer: Answer) -> None:
         with self._lock:
@@ -108,8 +108,7 @@ class SessionBase:
                 self._cond.wait(min(left, 0.05))
 
     def wait_until_ended(self, timeout: float = 5) -> None:
-        self._thread.join(timeout)
-        if self._thread.is_alive():
+        if not self._done.wait(timeout):
             raise TimeoutError("session 沒有結束")
 
     # ---------- 事件 ----------
@@ -214,6 +213,7 @@ class SessionBase:
                 try:
                     ans = self._q.get(timeout=self.POLL)
                 except queue.Empty:
+                    self.engine.pump()
                     continue
                 if self._accept(msg, ans, validate):
                     return ans

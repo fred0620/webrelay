@@ -62,6 +62,7 @@ def live(tmp_path, monkeypatch):
         if message is not None and "草稿" in message["text"]:
             _answer(client, message, "no")
         session.wait_until_ended(30)
+    engine.shutdown()
     server.configure(None, None, None, None)
     httpd.shutdown()
 

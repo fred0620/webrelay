@@ -97,15 +97,8 @@ class Harness:
         return old.id if old else None
 
     def close(self):
-        """測試結束：停止 session（建立中停止會先問草稿，再按一次停止就結束）。"""
-        for _ in range(3):
-            if self.session is None or self.session.ended:
-                return
-            self.session.stop()
-            try:
-                self.session.wait_until_ended(1)
-            except TimeoutError:
-                continue
+        """停止 session 並釋放工作執行緒。"""
+        self.engine.shutdown()
 
     def end(self, timeout=5):
         self.session.wait_until_ended(timeout)

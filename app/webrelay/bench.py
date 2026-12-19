@@ -165,14 +165,17 @@ def run_flow(base: str, page: str, folder: Path, browser: str | None = None) -> 
 
     engine = Engine(store, drivers, make_output(), folder / "runs", output)
     started = time.monotonic()
-    session = engine.start_run(_no_events, FLOW_ID, [{}], "auto")
-    while not session.ended:
-        # 出錯時引擎會停下來等人回答，這裡沒有人，直接結束
-        if session.state.status == "failed" or time.monotonic() - started > FLOW_TIMEOUT:
-            session.stop()
-            session.wait_until_ended(30)
-            raise UserError(FLOW_FAILED)
-        time.sleep(0.02)
+    try:
+        session = engine.start_run(_no_events, FLOW_ID, [{}], "auto")
+        while not session.ended:
+            # 出錯時引擎會停下來等人回答，這裡沒有人，直接結束
+            if session.state.status == "failed" or time.monotonic() - started > FLOW_TIMEOUT:
+                session.stop()
+                session.wait_until_ended(30)
+                raise UserError(FLOW_FAILED)
+            time.sleep(0.02)
+    finally:
+        engine.shutdown()
     total = time.monotonic() - started
     files = len(list(output.rglob("*.pdf")))
     if session.state.status != "done" or files != 5:
