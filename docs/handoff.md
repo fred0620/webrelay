@@ -126,3 +126,7 @@ uv run --project app python scripts/build_release.py     # 打包
 - 獨立檢查跑過 30 項引擎與組裝測試。依回饋處理初始空白頁、noopener 連結、bench 結束時關閉引擎。新增 tests/test_browser_host.py，更新 reset 整合測試。
 - 本機 Python 3.12、Playwright 1.65.2。排除 UI、真瀏覽器測試檔及後端端對端測試檔後，514 項通過、2 項跳過、2 項排除。排除項為真實重啟與 bench 錯誤訊息。後者因沙箱禁止監聽本機埠而失敗，模擬 make_server 後單測通過。Chrome 與 Chromium 均未能在沙箱內啟動。
 - 待驗收：完整測試、benchmark、雙流程共用瀏覽器、登入重啟、縮放、網站權限、UI 異常退出與殘留程序。公司電腦 RemoteDebuggingAllowed、Windows、Edge、SSO 尚未確認。接續工作見 docs/specs/0.4.0.md §8 PR 2–4。
+
+## v0.4.0 PR 2
+
+判別點擊結果、登入後重試原定位、略過網頁與 SAP 密碼欄位。真實瀏覽器及公司環境待驗收。

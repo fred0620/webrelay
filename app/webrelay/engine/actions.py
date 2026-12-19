@@ -34,7 +34,13 @@ class ActionsMixin:
                min_confidence: float | None = None) -> Match:
         element = self.element_of(name)
         cues = _filter_cues(self.overrides.get(name) or element.cues, allowed_cues)
-        match = self.driver.locate(cues, element.context, timeout=timeout)
+        while True:
+            try:
+                match = self.driver.locate(cues, element.context, timeout=timeout)
+                break
+            except NotFound:
+                if not self._login(self.flow.start):
+                    raise
         if min_confidence is not None and match.confidence < float(min_confidence):
             raise NotFound(f"找到的「{name}」信心度不足")
         return match
@@ -178,7 +184,7 @@ class ActionsMixin:
         elif action == "input":
             driver.input(ref, self.value_of(step.value, values))
         elif action == "click":
-            driver.click(ref)
+            getattr(driver, "act", driver.click)(ref)
         elif action == "key":
             driver.key(str(args.get("key", "Enter")))
         elif action == "read":
@@ -205,6 +211,8 @@ class ActionsMixin:
             pass
         if outcome == "done" and args.get("wait_ready") and action not in ("wait", "check", "manual", "loop"):
             driver.wait_ready(timeout=float(args.get("timeout", 30)))
+        if action != "open" and hasattr(driver, "step_finished"):
+            driver.step_finished()
         return outcome
 
     def open_start(self) -> None:
@@ -217,6 +225,23 @@ class ActionsMixin:
         else:
             self.driver.open(start)
         self.driver.wait_ready()
+        self._login(start)
+
+    def reset_start(self, start):
+        self.driver.reset(start)
+        self._login(start)
+
+    def _login(self, start):
+        needed = getattr(self.driver, "login_needed", None)
+        paused = False
+        while needed and needed(start):
+            paused = True
+            choice = self.choose("看起來要先登入。請在瀏覽器登入，好了按「繼續」。",
+                                 [T.opt("continue", "繼續"), T.opt("stop", "停止")])
+            if choice == "stop":
+                raise Stopped()
+            self.driver.resume_login(start)
+        return paused
 
     def _check_file(self, path) -> None:
         path = Path(path)

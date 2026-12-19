@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import functools
 import json
 import logging
@@ -253,6 +254,12 @@ def _guarded(message: str):
     return wrap
 
 
+@dataclass(frozen=True)
+class Outcome:
+    kind: str
+    download: Any = None
+
+
 class WebDriver:
     """網頁驅動。
 
@@ -357,6 +364,19 @@ class WebDriver:
                 raise DriverError("瀏覽器視窗已經關閉，請重新開始")
             self._page = pages[-1]
         return self._page
+
+    def step_finished(self):
+        self._initial = False
+
+    def login_needed(self, start):
+        host = urlsplit(self._start_url).hostname
+        if self._initial and host and urlsplit(self.page.url).hostname != host:
+            return True
+        return any(frame.locator('input[type="password"]:visible').count() for frame in self.page.frames)
+
+    def resume_login(self, start):
+        if self.page.url != self._start_url:
+            self.page.goto(self._start_url, wait_until="domcontentloaded")
 
     def _goto(self, start: Start, timeout: float) -> None:
         url = (start.url or "").strip()
@@ -484,6 +504,8 @@ class WebDriver:
     def open(self, start: Start, timeout: float = 30) -> None:
         self._click_opener = None
         self._new_page()
+        self._initial = True
+        self._start_url = start.url
         self._goto(start, timeout)
         log.info("網頁已開啟")
 
@@ -491,6 +513,8 @@ class WebDriver:
     def reset(self, start: Start, timeout: float = 30) -> None:
         self._click_opener = None
         self._new_page()
+        self._initial = True
+        self._start_url = start.url
         self._goto(start, timeout)
         log.info("網頁已重開")
 
@@ -617,6 +641,31 @@ class WebDriver:
 
     @_guarded("找元素時發生錯誤")
     def locate(self, cues: Cues, context: Context | None = None, timeout: float = 10) -> Match:
+        deadline_all = time.monotonic() + max(0, timeout)
+        while True:
+            current = self.page
+            group = self._popup_openers.get(current)
+            candidates = [current]
+            if group:
+                candidates += [t for t, g in list(self._popup_openers.items())
+                               if g == group and t != current and not t.is_closed()]
+            for candidate in candidates:
+                if candidate.is_closed():
+                    continue
+                self._page = candidate
+                remaining = max(0, deadline_all - time.monotonic())
+                try:
+                    hit = self._locate_page(cues, context, remaining if len(candidates) == 1 else min(.12, remaining))
+                except NotFound:
+                    continue
+                for tab in candidates:
+                    if tab != self.page and not tab.is_closed() and self._popup_openers.get(tab) == group and group:
+                        tab.close()
+                return hit
+            if time.monotonic() >= deadline_all:
+                raise NotFound("依線索找不到這個元素，畫面可能改版了")
+
+    def _locate_page(self, cues, context, timeout):
         frame_sel = context.frame if context else None
         self._last_locate_full_scans = 0
         full_scans = 0
@@ -812,6 +861,52 @@ class WebDriver:
         handle = self._handle(ref)
         self._click_href = handle.evaluate("el => el.closest('a[href]')?.href")
         handle.click(timeout=10000)
+
+    @_guarded("無法點擊")
+    def act(self, ref: str, expect=None) -> Outcome:
+        source = self.page
+        events = []
+
+        def navigation(frame):
+            if frame == source.main_frame:
+                events.append(Outcome("same"))
+
+        def download(item):
+            events.append(Outcome("download", item))
+
+        def opened(tab):
+            if tab in self._popup_openers:
+                tab.on("download", download)
+                children.append(tab)
+
+        children = []
+        source.on("framenavigated", navigation)
+        source.on("download", download)
+        self._context.on("page", opened)
+        try:
+            self.click(ref)
+            deadline = time.monotonic() + 2
+            while True:
+                tabs = [t for t in children if not t.is_closed() and t.url not in ("", "about:blank")]
+                if tabs:
+                    same = [t for t in tabs if urlsplit(t.url).hostname == urlsplit(source.url).hostname]
+                    self._page = (same or tabs)[-1]
+                    if not any(e.kind == "tab" for e in events):
+                        events.append(Outcome("tab"))
+                for outcome in events:
+                    if outcome.kind == "tab" and not tabs:
+                        continue
+                    if not expect or expect == outcome.kind:
+                        return outcome
+                if time.monotonic() >= deadline:
+                    return Outcome("none")
+                self.page.wait_for_timeout(40)
+        finally:
+            self._context.remove_listener("page", opened)
+            source.remove_listener("framenavigated", navigation)
+            source.remove_listener("download", download)
+            for tab in children:
+                tab.remove_listener("download", download)
 
     @_guarded("無法點擊")
     def click(self, ref: str) -> None:
