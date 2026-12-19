@@ -291,6 +291,7 @@ class WebDriver:
         self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
         self._confirmed_hosts = {}
+        self._confirmed_password_pages = set()
         self._pinned = None
         self._click_seq: int = 0
         self._click_time: float = 0.0
@@ -383,18 +384,31 @@ class WebDriver:
     def step_finished(self):
         self._initial = False
 
+    def _password_visible(self):
+        return any(frame.locator('input[type="password"]:visible').count() for frame in self.page.frames)
+
+    def _start_key(self):
+        url = urlsplit(self._start_url)
+        return url.hostname, url.path or "/"
+
     @_guarded("無法確認登入狀態")
-    def login_needed(self, start):
+    def login_needed(self, start, *, missing_target=False):
         host = urlsplit(self._start_url).hostname
         actual = urlsplit(self.page.url).hostname
         if self._initial and host and actual not in (host, self._confirmed_hosts.get(host)):
             return True
-        return any(frame.locator('input[type="password"]:visible').count() for frame in self.page.frames)
+        if not missing_target and self._start_key() in self._confirmed_password_pages:
+            return False
+        return self._password_visible()
 
     @_guarded("無法重新開啟起點網頁")
     def resume_login(self, start):
         if self.page.url != self._start_url:
             self.page.goto(self._start_url, wait_until="domcontentloaded")
+        if self._password_visible():
+            self._confirmed_password_pages.add(self._start_key())
+        else:
+            self._confirmed_password_pages.discard(self._start_key())
         self._confirmed_hosts[urlsplit(self._start_url).hostname] = urlsplit(self.page.url).hostname
 
     def _goto(self, start: Start, timeout: float) -> None:
@@ -675,13 +689,31 @@ class WebDriver:
     @_guarded("找元素時發生錯誤")
     def locate(self, cues: Cues, context: Context | None = None, timeout: float = 10) -> Match:
         deadline_all = time.monotonic() + max(0, timeout)
+        group = None
+        seen_popups = set()
+        include_opener = False
         while True:
-            current = self.page
-            group = self._popup_openers.get(current)
-            candidates = [current]
+            if group is None:
+                current = self.page
+                group = self._popup_openers.get(current)
+                candidates = [current]
+            # 尋找途中，較新的點擊才開的分頁到了（例如在彈窗裡按按鈕，晚一點又開一頁），改找那一組。
+            newer = max(self._popup_openers.values(), key=lambda g: g[1], default=None)
+            if group and newer and newer[1] > group[1]:
+                group, seen_popups, include_opener = newer, set(), False
             if group:
-                candidates += [t for t, g in list(self._popup_openers.items())
-                               if g == group and t != current and not t.is_closed()]
+                # 關閉事件會移除分頁紀錄，保留本次點擊的群組，避免改找無關分頁。
+                candidates = [t for t, g in self._popup_openers.items() if g == group and not t.is_closed()]
+                if self._page in candidates:
+                    candidates.remove(self._page)
+                    candidates.insert(0, self._page)
+                if seen_popups.difference(candidates):
+                    include_opener = True
+                seen_popups.update(candidates)
+                if include_opener and not group[0].is_closed():
+                    candidates.append(group[0])
+                if not candidates:
+                    raise DriverError("瀏覽器已經關閉，請重新開始")
             for candidate in candidates:
                 if candidate.is_closed():
                     continue
@@ -691,6 +723,11 @@ class WebDriver:
                     hit = self._locate_page(cues, context, remaining if len(candidates) == 1 else min(.12, remaining))
                 except NotFound:
                     continue
+                except PlaywrightError as exc:
+                    if not group or not _closed(exc):
+                        raise
+                    include_opener = True
+                    break
                 finally:
                     self._pinned = None
                 self._page = candidate

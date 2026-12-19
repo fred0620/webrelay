@@ -37,7 +37,7 @@ class ActionsMixin:
         try:
             match = self.driver.locate(cues, element.context, timeout=timeout)
         except NotFound:
-            if not self._login(self.flow.start):
+            if not self._login(self.flow.start, missing_target=True):
                 raise
             match = self.driver.locate(cues, element.context, timeout=timeout)
         if min_confidence is not None and match.confidence < float(min_confidence):
@@ -230,7 +230,7 @@ class ActionsMixin:
         self.driver.reset(start)
         self._login(start)
 
-    def _login(self, start):
+    def _login(self, start, *, missing_target=False):
         needed = getattr(self.driver, "login_needed", None)
         if not needed:
             return False
@@ -238,7 +238,7 @@ class ActionsMixin:
         while True:
             try:
                 if not confirmed:
-                    if not needed(start):
+                    if not needed(start, missing_target=missing_target):
                         return False
                     choice = self.choose("看起來要先登入。請在瀏覽器登入，好了按「繼續」。",
                                          [T.opt("continue", "繼續"), T.opt("stop", "停止")])
