@@ -452,8 +452,13 @@ class WebCollectDriver:
 
         # more.next 分頁模式
         max_pages = int(more.max_pages or 50)
+        seen_pages = set()
         for page_no in range(1, max_pages + 1):
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
+            signature = tuple(tuple(row.items()) for batch in batches for row in batch.rows)
+            if signature in seen_pages:
+                return
+            seen_pages.add(signature)
             if page_no == max_pages and batches:
                 batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
             yield from batches

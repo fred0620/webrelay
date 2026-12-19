@@ -485,3 +485,16 @@ def test_login_confirm_detail_host(collector, demo_url, tmp_path):
     result = BatchRunner(collector, on_login_needed=lambda i: prompts.append(i.index) or True).run(
         flow, run_id="x", runs_dir=tmp_path, output_dir=tmp_path)
     assert result.ok == 4 and prompts == [0]
+
+
+def test_page_cycle(collector, demo_url):
+    spec = _paged(collector, demo_url)
+    spec.more.max_pages = 5
+    collector.page.evaluate("""() => {
+      document.querySelector('button').onclick = () => {
+        n = (n+1)%3; render(); document.querySelector('button').disabled = false;
+      };
+    }""")
+    batches = list(collector.collect(spec))
+    assert [b.page for b in batches] == [1, 2, 3]
+    assert not any(b.limit_reached for b in batches)
