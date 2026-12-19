@@ -1,7 +1,7 @@
 "use strict";
 (function () {
   const TOTAL = parseInt(window.PG.params.get("count") || "60", 10) || 60;
-  const BATCH = 15;
+  const BATCH = Math.max(1, parseInt(window.PG.params.get("batch") || "15", 10) || 15);
   let loaded = 0;
   let loading = false;
 

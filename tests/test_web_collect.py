@@ -9,7 +9,7 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 
 import webrelay.server as server
-from webrelay.contracts.batch import FieldSpec, ItemsSpec, MoreSpec
+from webrelay.contracts.batch import FieldSpec, Item, ItemsSpec, MoreSpec, OpenAction
 from webrelay.contracts.driver import DriverError
 from webrelay.contracts.model import Start
 from webrelay.drivers.browser import BrowserHost
@@ -185,3 +185,76 @@ def test_demo_flaky_429_endpoint(demo_url, collector, tmp_path):
     r2 = collector.fetch_url(f"{demo_url}/demo/api/flaky-429/item1?fails=1&retry_after=1", tmp_path / "a.pdf")
     assert r2.ok and r2.status == 200 and r2.size > 0
     assert (tmp_path / "a.pdf").is_file()
+
+
+def test_cjk_totals_and_row_scoped_read(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    collector.page.set_content("""
+      <table id="t"><tbody>
+        <tr><td class="name">合計表說明</td><td class="val">10</td></tr>
+        <tr><td class="name">項目一</td><td class="val">20</td></tr>
+        <tr><td class="name">項目二</td><td class="val">30</td></tr>
+        <tr><td class="name">合計</td><td class="val">60</td></tr>
+        <tr><td class="name">合計 100</td><td class="val">100</td></tr>
+        <tr><td class="name">總計：</td><td class="val">160</td></tr>
+      </tbody></table>
+    """)
+    spec = ItemsSpec(
+        from_kind="page",
+        row="#t tbody tr",
+        fields={"name": FieldSpec(css=".name"), "val": FieldSpec(css=".val")},
+    )
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert [r["name"] for r in rows] == ["合計表說明", "項目一", "項目二"]
+
+    # Major #1：read_fields 在 on_detail=False 時必須依 item.row_ref 讀各自那一列
+    r0 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(0, row_ref=0))
+    r1 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(1, row_ref=1))
+    r2 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(2, row_ref=2))
+    assert [r0["val"], r1["val"], r2["val"]] == ["10", "20", "30"]
+
+
+def test_open_item_same_page_new_tab_and_then_none(collector, demo_url):
+    # same-page click via action.css 不應再丟出 TimeoutError
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    spec = ItemsSpec(from_kind="page", row="#doc-body > tr", fields={"title": FieldSpec(css="td")})
+    list(collector.collect(spec))
+    mode_same = collector.open_item(Item(0, row_ref=0), OpenAction(css="a"))
+    assert mode_same in ("same", "tab")
+    collector.close_item(mode_same)
+
+    # direct_url + then="none" 不可開新分頁
+    tabs_before = len(collector.page.context.pages)
+    mode_none = collector.open_item(
+        Item(0, raw={"url": f"{demo_url}/demo/02-list.html"}),
+        OpenAction(field="url", then="none"),
+        direct_url=f"{demo_url}/demo/02-list.html",
+    )
+    assert mode_none == "none"
+    assert len(collector.page.context.pages) == tabs_before
+
+    # action.css 開新分頁時需追蹤該分頁（host.track）
+    collector.page.set_content(
+        f'<ul class="links"><li><a href="{demo_url}/demo/02-list.html" target="_blank">go</a></li></ul>'
+    )
+    list(collector.collect(ItemsSpec(from_kind="page", row="ul.links > li", fields={"t": FieldSpec(css="a")})))
+    mode_tab = collector.open_item(Item(0, row_ref=0), OpenAction(css="a"))
+    assert mode_tab == "tab"
+    if getattr(collector._web, "_host", None) is not None:
+        assert collector._detail_page in collector._web._host.pages
+    collector.close_item("tab")
+
+
+def test_more_scroll_non_virtualized_over_500(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/14-lazy.html?count=520&batch=200")
+    lazy_spec = ItemsSpec(
+        from_kind="page",
+        row="#lazy-list > li.lazy-item",
+        fields={"code": FieldSpec(css=".code"), "title": FieldSpec(css=".title")},
+        more=MoreSpec(scroll=True, max_items=1000),
+        key=["code"],
+    )
+    lazy_rows = [r for b in collector.collect(lazy_spec) for r in b.rows]
+    assert len(lazy_rows) == 520, f"got {len(lazy_rows)}"
+    assert len({r["code"] for r in lazy_rows}) == 520
+

@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
 from ..contracts.batch import (
@@ -108,6 +110,7 @@ class WebCollectDriver:
         self._detail_page: Any = None
         self._list_page: Any = None
         self._last_frame_sel: str | None = None
+        self._last_row_sel: str | None = None
 
     @property
     def page(self) -> Any:
@@ -122,6 +125,28 @@ class WebCollectDriver:
         ready = scope.evaluate("() => Boolean(window.__webrelayCollect)")
         if not ready:
             scope.evaluate(COLLECT_JS)
+
+    def _locate_in_row(self, scope: Any, css: str, item: Item | None):
+        if not self._last_row_sel or item is None:
+            return scope.locator(css).first if css else scope.locator("body").first, None
+        self._inject(scope)
+        row_idx = item.row_ref if isinstance(item.row_ref, int) else item.index
+        token = f"wr-{uuid.uuid4().hex[:12]}"
+        ok = bool(scope.evaluate(
+            "([rowSel, idx, css, tok]) => window.__webrelayCollect.markRowTarget(rowSel, idx, css, tok)",
+            [self._last_row_sel, row_idx, css or "", token],
+        ))
+        if not ok:
+            raise DriverError("找不到這一筆對應的網頁元素")
+        return scope.locator(f'[data-webrelay-target="{token}"]').first, token
+
+    def _clear_mark(self, scope: Any, token: str | None) -> None:
+        if not token:
+            return
+        try:
+            scope.evaluate("tok => window.__webrelayCollect.clearRowTarget(tok)", token)
+        except Exception:  # noqa: BLE001 頁面可能已導航
+            pass
 
     def _target_frame(self, page: Any, frame_sel: str | None) -> Any:
         if not frame_sel:
@@ -143,6 +168,7 @@ class WebCollectDriver:
         from ..contracts.model import Start
 
         self.close_item("tab")
+        self._last_row_sel = None
         self._web.open(Start(system="web", url=url), timeout=timeout)
         self._list_page = self._web.page
 
@@ -211,6 +237,7 @@ class WebCollectDriver:
         page = self._active_page(False)
         self._list_page = page
         self._last_frame_sel = spec.frame
+        self._last_row_sel = spec.row
         scope = self._target_frame(page, spec.frame)
         self._inject(scope)
         more = spec.more
@@ -224,6 +251,8 @@ class WebCollectDriver:
             seen_keys: set[str] = set()
             total_emitted = 0
             stagnant = 0
+            moved_without_new = 0
+            fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
             while total_emitted < max_items:
                 new_rows: list[dict[str, str]] = []
                 last_url = None
@@ -245,6 +274,7 @@ class WebCollectDriver:
                 if new_rows:
                     total_emitted += len(new_rows)
                     stagnant = 0
+                    moved_without_new = 0
                     yield CollectedBatch(
                         rows=new_rows,
                         page=1,
@@ -254,22 +284,32 @@ class WebCollectDriver:
                     )
                     if total_emitted >= max_items:
                         return
-                # 捲動清單本身的可捲動容器，最多等 3 秒看有沒有新 key 出現
+                # 捲動清單本身的可捲動容器，最多等 3 秒看有沒有新 key 出現（掃描所有批次，超過 500 列也能偵測）
                 scroll_info = _eval_json(scope, "sel => window.__webrelayCollect.scrollStep(sel)", spec.row or "")
-                deadline = time.monotonic() + 3.0
+                still_scrolling = bool(scroll_info.get("moved") and not scroll_info.get("atBottom"))
+                deadline = time.monotonic() + (0.15 if still_scrolling else 3.0)
                 got_more = False
                 while time.monotonic() < deadline:
                     page.wait_for_timeout(120)
                     self._inject(scope)
-                    probe = _eval_json(
-                        scope,
-                        "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
-                        [spec.row or "", {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}, 0, BATCH_LIMIT],
-                    )
-                    for r in probe.get("rows") or []:
-                        rk = self._row_key(r, spec)
-                        if rk and rk not in seen_keys:
-                            got_more = True
+                    off = 0
+                    while True:
+                        probe = _eval_json(
+                            scope,
+                            "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)",
+                            [spec.row or "", fields_payload, off, BATCH_LIMIT],
+                        )
+                        probe_rows = probe.get("rows") or []
+                        probe_total = int(probe.get("total", 0))
+                        for r in probe_rows:
+                            rk = self._row_key(r, spec)
+                            if rk and rk not in seen_keys:
+                                got_more = True
+                                break
+                        if got_more or not probe_rows:
+                            break
+                        off += len(probe_rows)
+                        if off >= probe_total:
                             break
                     if got_more:
                         break
@@ -279,6 +319,10 @@ class WebCollectDriver:
                             break
                 if got_more:
                     stagnant = 0
+                    moved_without_new = 0
+                elif still_scrolling and moved_without_new < 200:
+                    moved_without_new += 1
+                    continue
                 else:
                     stagnant += 1
                     if stagnant >= 2:
@@ -337,11 +381,11 @@ class WebCollectDriver:
         list_page = self._list_page or self._web.page
         target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
         if target_url and target_url.startswith(("http://", "https://")):
-            if action.then == "same":
+            if action.then in ("same", "none"):
                 list_page.goto(target_url, wait_until="domcontentloaded", timeout=timeout * 1000)
                 self._web.wait_ready(timeout)
                 self._detail_page = list_page
-                return "same"
+                return action.then
             if self._detail_page is None or self._detail_page.is_closed():
                 self._detail_page = list_page.context.new_page()
                 if getattr(self._web, "_host", None) is not None:
@@ -353,25 +397,41 @@ class WebCollectDriver:
                 pass
             return "tab"
 
-        if action.css:
+        if action.css is not None:
             scope = self._target_frame(list_page, self._last_frame_sel)
-            # 依 row_ref 或 index 點擊元素，觀察是同頁導航或新分頁
-            with list_page.context.expect_page(timeout=1500) as maybe_tab:
+            before_url = list_page.url
+            opened_tabs: list[Any] = []
+
+            def _on_page(new_page: Any) -> None:
+                opened_tabs.append(new_page)
+
+            el, tok = self._locate_in_row(scope, action.css, item)
+            list_page.context.on("page", _on_page)
+            try:
+                el.click(timeout=timeout * 1000)
+                deadline = time.monotonic() + 1.5
+                while not opened_tabs and time.monotonic() < deadline:
+                    if list_page.url != before_url:
+                        break
+                    list_page.wait_for_timeout(50)
+            except Exception as exc:
+                raise DriverError("無法點開這一筆的明細頁") from exc
+            finally:
+                list_page.context.remove_listener("page", _on_page)
+                self._clear_mark(scope, tok)
+            if opened_tabs:
+                tab = opened_tabs[0]
+                if getattr(self._web, "_host", None) is not None:
+                    self._web._host.track(tab)
+                self._detail_page = tab
                 try:
-                    el = scope.locator(action.css).nth(item.row_ref or 0)
-                    el.click(timeout=timeout * 1000)
-                except Exception as exc:
-                    raise DriverError("無法點開這一筆的明細頁") from exc
-                try:
-                    tab = maybe_tab.value
-                    self._detail_page = tab
                     tab.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
-                    return "tab"
-                except Exception:
+                except Exception:  # noqa: BLE001
                     pass
+                return "tab"
             self._web.wait_ready(timeout)
             self._detail_page = list_page
-            return "same"
+            return "none" if action.then == "none" else "same"
         return "none"
 
     def close_item(self, then: str) -> None:
@@ -397,36 +457,65 @@ class WebCollectDriver:
         scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
         self._inject(scope)
         payload = {k: {"css": v.css, "attr": v.attr} for k, v in fields.items()}
+        root_sel = None
+        row_idx = None
+        if not on_detail and self._last_row_sel and item is not None:
+            root_sel = self._last_row_sel
+            row_idx = item.row_ref if isinstance(item.row_ref, int) else item.index
         data = _eval_json(
             scope,
-            "([fields, root]) => window.__webrelayCollect.readFields(fields, root)",
-            [payload, None],
+            "([fields, root, rowIdx]) => window.__webrelayCollect.readFields(fields, root, rowIdx)",
+            [payload, root_sel, row_idx],
         )
         return {k: str(v) for k, v in data.items()}
 
     def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
-                      on_detail: bool = False, item: Item | None = None, timeout: float = 120) -> Path:
+                      on_detail: bool = False, item: Item | None = None, timeout: float = 120,
+                      name_resolver: Callable[[str | None], str] | None = None) -> Path:
         page = self._active_page(on_detail)
         scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        name = clean_filename(filename or "download")
-        with page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
-            if action.css:
-                scope.locator(action.css).first.click(timeout=timeout * 1000)
-            elif action.field and item is not None:
-                url = item.raw.get(action.field, "")
-                if url:
-                    page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
-            else:
-                raise DriverError("找不到下載按鈕")
+        tok: str | None = None
+        try:
+            with page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
+                if action.css is not None:
+                    if on_detail:
+                        (scope.locator(action.css).first if action.css else scope.locator("body").first).click(timeout=timeout * 1000)
+                    else:
+                        el, tok = self._locate_in_row(scope, action.css, item)
+                        el.click(timeout=timeout * 1000)
+                elif action.field and item is not None:
+                    url = item.raw.get(action.field, "")
+                    if url:
+                        page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+                else:
+                    raise DriverError("找不到下載按鈕")
+        finally:
+            self._clear_mark(scope, tok)
         dl = info.value
         if dl.failure():
             raise DriverError("下載沒有完成")
-        name = with_suffix_from(name, dl.suggested_filename)
-        target = unique_path(folder, name)
-        dl.save_as(target)
-        return target
+        suggested = dl.suggested_filename
+        tmp_path = folder / f".tmp-dl-{uuid.uuid4().hex[:8]}"
+        try:
+            dl.save_as(tmp_path)
+            if not tmp_path.is_file() or tmp_path.stat().st_size <= 0:
+                raise DriverError("下載的檔案是空的")
+            head = tmp_path.read_bytes()[:128]
+            expect_non_html = not (suggested or "").lower().endswith((".html", ".htm"))
+            if expect_non_html and _looks_like_html(head, ""):
+                raise DriverError("下載到網頁而不是檔案")
+            if name_resolver is not None:
+                resolved = clean_filename(name_resolver(suggested))
+            else:
+                resolved = with_suffix_from(clean_filename(filename or "download"), suggested)
+            target = unique_path(folder, resolved)
+            os.replace(tmp_path, target)
+            return target
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def fetch_url(self, url: str, dest: Path, *, timeout: float = 60,
                   expect_non_html: bool = True) -> FetchResult:

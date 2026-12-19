@@ -4,7 +4,7 @@
 (function () {
   "use strict";
 
-  const TOTAL_RE = /^(?:合計|小計|總計|總金額|total|subtotal|grand\s*total)\b/i;
+  const TOTAL_RE = /^(?:(?:合計|小計|總計|總金額)(?:$|[\s:：(\[（【\d.,，])|(?:total|subtotal|grand\s*total)\b)/i;
   const GEN_TOKEN_RE = /\d{5,}|^[a-f0-9]{8,}$|__[a-z0-9]{5,}$|css-[a-z0-9]{5,}$|sc-[a-z0-9]{5,}$/i;
 
   function hasShadow(root) {
@@ -478,8 +478,40 @@
     });
   }
 
-  function readFields(fieldsSpec, rootSelector) {
-    const root = rootSelector ? (queryAllDeep(rootSelector)[0] || document) : document;
+  function getDataRowAt(rowSelector, rowIndex) {
+    if (!rowSelector) return null;
+    const rows = queryAllDeep(rowSelector).filter(isDataRow);
+    return (rowIndex >= 0 && rowIndex < rows.length) ? rows[rowIndex] : null;
+  }
+
+  function markRowTarget(rowSelector, rowIndex, css, token) {
+    const row = getDataRowAt(rowSelector, rowIndex);
+    if (!row) return false;
+    const target = css ? (queryAllDeep(css, row)[0] || null) : row;
+    if (!target) return false;
+    target.setAttribute("data-webrelay-target", String(token));
+    return true;
+  }
+
+  function clearRowTarget(token) {
+    const sel = `[data-webrelay-target="${cssEscapeIdent(String(token))}"]`;
+    for (const el of queryAllDeep(sel)) {
+      el.removeAttribute("data-webrelay-target");
+    }
+    return true;
+  }
+
+  function readFields(fieldsSpec, rootSelector, rowIndex) {
+    let root = document;
+    if (rootSelector) {
+      if (typeof rowIndex === "number") {
+        root = getDataRowAt(rootSelector, rowIndex);
+        if (!root) return JSON.stringify({});
+      } else {
+        root = queryAllDeep(rootSelector)[0] || null;
+        if (!root) return JSON.stringify({});
+      }
+    }
     const out = {};
     for (const [name, spec] of Object.entries(fieldsSpec || {})) {
       const css = spec.css || "";
@@ -534,6 +566,8 @@
     collectBatch,
     scrollStep,
     readFields,
+    markRowTarget,
+    clearRowTarget,
     listFingerprint,
     clickNextControl,
     queryAllDeep,
