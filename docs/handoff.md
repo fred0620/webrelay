@@ -6,7 +6,17 @@
 
 `feat/collect-steps` 從 `main` 的 `ff456de` 開出。#24–#27、#29 已合併。#28 外觀通過，仍用假資料，留給 5d 與 PR 6。**先等 Claude 驗收 5b，不合併、不開 5c。**
 
-### PR #30 驗收修正（等待 Claude 複驗）
+### PR #30 第二次驗收修正（等待 Claude 複驗）
+
+依 [第二次驗收留言](https://github.com/fred0620/webrelay/pull/30#issuecomment-7873453328)，先合入含 #31 的 `main`（`117c9e7`，合併提交 `e025ef7`），再提交重現測試 `743c6f0`，最後修正於 `d75de13`。修正前 11 項新增查詢測試中 9 項失敗，Chrome 讀到「公司DEFAULT」、`A_1.pdf` 內含 `DEFAULT-1`，沒有預設資料時明細表四筆全空。
+
+- 同頁表單保留逐筆重載與 `enter`。點選前按框架記錄下一次 `click` 或 `open` 前要讀取的欄位、明細列與附件。只比較這些目標的文字、指定屬性和連結，等待非空的新內容穩定 300 ms。原本有資料且 5 秒仍相同，繼續並記「內容沒有變」。原本沒有資料最多等 30 秒，輪詢中可停止，出現 `wait.no_data` 即結束該筆並記「查無資料」。
+- 省略 `wait` 的 `read_table`、`download.all` 和 `read` 共用上述等待。Chrome 測試按代碼比對值、明細及附件位元組，也涵蓋先顯示載入中、結果在既有或點選後才建立的 iframe、查無資料與中止。
+- A28 依 #31 驗證 12 個中文詞及 18 個英文詞，英文忽略大小寫，拆開非字母及 camelCase 後比對整字。檢查按鈕文字、value、aria-label、title、label 及選擇器末段。父層名稱與 address、news、important、design 不觸發確認。
+
+Linux、headless Google Chrome 159.0.8154.112，`d75de13` 全套 **795 通過、1 略過、1 失敗**（521.58 秒）。Windows 換版測試略過。既有 `test_locate_missing_element_2000_rows_scan_cap_and_low_cpu` 在 DOM 持續變動時掃描 4 次，上限 3 次。單獨重跑 3 次均通過，這輪沒有改動 `drivers/web.py` 或該測試。獨立執行 bench 的 12 項限值全部通過，一般／輪詢／新分頁下載 5 份為 4.0／4.1／4.3 秒，2,000 列收集 95 毫秒。未驗證 Windows、Edge、公司電腦、真實網站或跨網域查詢 iframe。保持 PR #30 開啟，等待 Claude 複驗，未開始 5c。
+
+### PR #30 第一次驗收修正（已通過）
 
 依 [驗收留言](https://github.com/fred0620/webrelay/pull/30#issuecomment-7872986909) 先提交重現測試 `d6638e2`，再修正四點。下列內容更新原 5b 的試跑與續跑行為。
 
