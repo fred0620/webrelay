@@ -8,7 +8,7 @@ from .variables import expand_url
 
 
 def needs_query_confirmation(*clues):
-    return any(re.search(r"存檔|儲存|送出|刪除|簽核|save|submit|delete", str(c or ""), re.I) for c in clues)
+    return any(re.search(r"存檔|儲存|送出|刪除|簽核|過帳|核准|確認|申請|更新|新增|匯入|save|submit|delete", str(c or ""), re.I) for c in clues)
 
 
 def confirm_click(step, ask, explain=None):
