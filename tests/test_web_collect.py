@@ -335,3 +335,92 @@ def test_page_timeout_and_item_metadata(collector, demo_url, monkeypatch):
     item = Item(3, raw={"id": "4"}, page=2, page_url=demo_url)
     chosen = evaluate_pick([item], BatchFlow(id="abc", items=spec)).selected[0].item
     assert (chosen.page, chosen.page_url) == (2, demo_url)
+
+
+@pytest.mark.parametrize("click", [False, True, "stream", "navigate"])
+def test_cancel_slow_download(collector, demo_url, tmp_path, click):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, DownloadAction
+
+    stop = threading.Event()
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if click == "navigate":
+                threading.Timer(.1, stop.set).start()
+                time.sleep(2)
+                return
+            self.send_response(200)
+            if click == "stream":
+                self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "attachment; filename=slow.pdf")
+            self.end_headers()
+            if click == "stream":
+                self.wfile.write(b"%PDF" * 4096)
+                self.wfile.flush()
+            threading.Timer(.1, stop.set).start()
+            time.sleep(2)
+            self.wfile.write(b"pdf")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Slow) as httpd:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        collector.open_url(demo_url + "/demo/02-list.html")
+        flow = BatchFlow(id="cancel", items=ItemsSpec(from_kind="list", key=["url"]),
+                         each=[DownloadAction(field="url")])
+        if click == "navigate":
+            flow.items.url = f"http://127.0.0.1:{httpd.server_port}/slow.pdf"
+        elif click:
+            collector.page.set_content(f'<a href="http://127.0.0.1:{httpd.server_port}/slow.pdf">download</a>')
+            flow.each = [DownloadAction(css="a")]
+        started = time.monotonic()
+        result = BatchRunner(collector, stop_event=stop).run(
+            flow, run_id="test", runs_dir=tmp_path, output_dir=tmp_path / "out",
+            input_rows=[{"url": f"http://127.0.0.1:{httpd.server_port}/slow.pdf"}])
+        elapsed = time.monotonic() - started
+        httpd.shutdown()
+        assert elapsed < 1.1 and result.status == "stopped"
+        assert not list((tmp_path / "out").glob(".tmp-*"))
+
+
+def test_a27_runner_login_and_missing(collector, demo_url, tmp_path):
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, ReadAction
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.context.route("**/private", lambda r: r.fulfill(
+        content_type="text/html", body='<input type="password">'))
+    collector.page.set_content(f'<div class="row"><a href="{demo_url}/private">go</a></div>')
+    flow = BatchFlow(id="a27", items=ItemsSpec(from_kind="page", row=".row", key=["url"],
+                     fields={"url": FieldSpec(css="a", attr="href")}),
+                     each=[OpenAction(field="url", then="tab"),
+                           ReadAction({"value": FieldSpec(css="b"), "missing": FieldSpec(css="em")})])
+    prompts = []
+
+    def login(item):
+        tab = collector._detail_page
+        prompts.append(tab is not None and not tab.is_closed())
+        tab.set_content("<b>已登入</b>")
+        return True
+
+    result = BatchRunner(collector, on_login_needed=login).run(
+        flow, run_id="login", runs_dir=tmp_path, output_dir=tmp_path)
+    assert prompts == [True] and result.ok == 1
+    assert result.results[0].values["value"] == "已登入"
+    assert result.results[0].flagged == {"missing": "找不到"}
+
+
+def test_a24_batch_reverse_order_and_plan(collector, demo_url, tmp_path):
+    import json
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, DownloadAction, OrderSpec
+    spec = _paged(collector, demo_url)
+    flow = BatchFlow(id="order", items=spec, each=[DownloadAction(css="a", filename="{id}")])
+    flow.pick.order = OrderSpec(by="id", desc=True)
+    result = BatchRunner(collector).run(flow, run_id="order", runs_dir=tmp_path, output_dir=tmp_path)
+    assert result.ok == 9
+    assert [r.key for r in result.results] == list("987654321")
+    for r in result.results:
+        assert (tmp_path / (r.key + ".pdf")).read_text() == r.key
+    plan = [json.loads(line) for line in (tmp_path / "order/plan.jsonl").read_text().splitlines()]
+    assert [r["page"] for r in plan] == [3, 3, 3, 2, 2, 2, 1, 1, 1]
+    assert all(r["page_url"].endswith("/test-pages") for r in plan)
