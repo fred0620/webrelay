@@ -19,6 +19,13 @@ const OWN = {
   rerun: [["path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }], ["path", { d: "M3 3v5h5" }]],
   cursor: [["path", { d: "M4 4l7 17 2.5-7.5L21 11z" }]],
   loop: [["path", { d: "M17 2l4 4-4 4" }], ["path", { d: "M3 11v-1a4 4 0 0 1 4-4h14" }], ["path", { d: "M7 22l-4-4 4-4" }], ["path", { d: "M21 13v1a4 4 0 0 1-4 4H3" }]],
+  code: [["path", { d: "M8 9l-3 3 3 3M16 9l3 3-3 3M14 6l-4 12" }]],
+  share: [["path", { d: "M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" }], ["path", { d: "M12 15V4M8 8l4-4 4 4" }]],
+  download: [["path", { d: "M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" }], ["path", { d: "M12 4v11M8 11l4 4 4-4" }]],
+  filter: [["path", { d: "M4 6h16M7 12h10M10 18h4" }]],
+  copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M5 15H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1" }]],
+  "arrow-up": [["path", { d: "M12 19V5M6 11l6-6 6 6" }]],
+  "arrow-down": [["path", { d: "M12 5v14M6 13l6 6 6-6" }]],
 };
 
 /** <Icon name size />：裝飾用，aria-hidden；按鈕的名稱另外給。 */

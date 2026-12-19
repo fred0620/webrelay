@@ -41,10 +41,13 @@ def test_page_has_same_csp_as_server(client):
 
 def test_flows_list_and_detail(client):
     flows = client.get("/api/flows").get_json()
-    assert {f["id"] for f in flows} == {"demo-orders", "sap-open-orders", "monthly-report"}
+    ids = {f["id"] for f in flows}
+    assert {"demo-orders", "sap-open-orders", "monthly-report", "k3v9q2m7x4pd", "f8m2c4p9q1xw", "d4r7t2n8b5yk", "b1x9k3v7m2zq"} <= ids
     demo = next(f for f in flows if f["id"] == "demo-orders")
-    assert set(demo) == {"id", "name", "system", "steps", "updated_at", "updated_by", "last_run"}
-    assert demo["steps"] == 5 and demo["last_run"]["status"] == "done"
+    assert set(demo) == {"id", "name", "kind", "system", "steps", "updated_at", "updated_by", "last_run"}
+    assert demo["kind"] == "legacy" and demo["steps"] == 5 and demo["last_run"]["status"] == "done"
+    broken = next(f for f in flows if f["id"] == "b1x9k3v7m2zq")
+    assert broken["broken"] is True and broken["error"] == "這個流程檔有問題" and len(broken["problems"]) == 2
 
     detail = client.get("/api/flows/sap-open-orders").get_json()
     assert detail["flow"]["name"] == "SAP：未清訂單匯出"

@@ -21,8 +21,9 @@ def start_run(page, mock_url, rows=3, mode="auto"):
 
 def test_home_lists_flows(open_page, screens):
     page = open_page()
-    flows = page.get_by_role("list", name="流程清單")
-    expect(flows.get_by_role("listitem")).to_have_count(3)
+    flows = page.get_by_role("list", name="流程清單", exact=True)
+    expect(flows.get_by_role("listitem")).to_have_count(4)
+    expect(flows).to_contain_text("課程檔案")
     expect(flows).to_contain_text("示範：查客戶訂單")
     expect(flows).to_contain_text("SAP：未清訂單匯出")
     expect(flows).to_contain_text("還沒執行過")
@@ -40,6 +41,7 @@ def test_home_lists_flows(open_page, screens):
 def test_build_conversation_flow(open_page, mock, screens):
     page = open_page()
     page.get_by_role("button", name="建立新流程").click()
+    page.get_by_role("button", name="其他（舊版）").click()
     expect(page.locator(".bar__flow")).to_have_text("建立新流程")
 
     # choices → 按選項
@@ -98,6 +100,7 @@ def test_build_conversation_flow(open_page, mock, screens):
 def test_reconnect_rebuilds_without_duplicates(open_page, mock):
     page = open_page()
     page.get_by_role("button", name="建立新流程").click()
+    page.get_by_role("button", name="其他（舊版）").click()
     page.get_by_role("button", name="網頁", exact=True).click()
     expect(page.get_by_role("textbox")).to_be_visible()
     before = page.locator(".chat-log .ss-bubble").count()
@@ -261,6 +264,7 @@ def test_marks_layer_draws_at_screen_coordinates(open_page, mock, mock_url, scre
 def test_double_escape_sends_stop(open_page, mock):
     page = open_page()
     page.get_by_role("button", name="建立新流程").click()
+    page.get_by_role("button", name="其他（舊版）").click()
     expect(page.get_by_role("button", name="網頁", exact=True)).to_be_visible()
     page.keyboard.press("Escape")
     page.wait_for_timeout(800)
@@ -371,6 +375,7 @@ def test_flow_editor_variable_rename_propagates_all_references(open_page, mock):
 def test_gemini_13_full_string_pattern_and_comma_number(open_page, mock, mock_url):
     page = open_page()
     page.get_by_role("button", name="建立新流程").click()
+    page.get_by_role("button", name="其他（舊版）").click()
     wait_until(lambda: mock.session is not None and mock.session.waiting == "m2")
     mock.session.script.clear()
     mock.emit("message", {
@@ -401,6 +406,7 @@ def test_gemini_13_full_string_pattern_and_comma_number(open_page, mock, mock_ur
 def test_gemini_14_15_item_picker_and_sap_boxed_screenshot(open_page, mock, mock_url):
     page = open_page()
     page.get_by_role("button", name="建立新流程").click()
+    page.get_by_role("button", name="其他（舊版）").click()
     wait_until(lambda: mock.session is not None and mock.session.waiting == "m2")
     mock.session.script.clear()
 
@@ -491,6 +497,7 @@ def test_browser_panel_and_picker(open_page, screens, width):
     click("同意並連線")
     expect(page.locator("#browser-mode")).to_have_count(0)
     click("建立新流程")
+    page.get_by_role("button", name="其他（舊版）").click()
     click("網頁")
     expect(page.get_by_text("貼上網址", exact=True)).to_be_visible()
     expect(page.get_by_text("示範查詢", exact=True)).to_be_visible()

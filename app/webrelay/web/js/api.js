@@ -53,6 +53,18 @@ export const flows = {
   parse: (id, text) => api.post(`/api/flows/${enc(id)}/parse`, { text }),
 };
 
+export const flows2 = {
+  get: (id) => api.get(`/api/flows2/${enc(id)}`),
+  save: (id, body) => api.put(`/api/flows2/${enc(id)}`, body),
+  del: (id) => api.del(`/api/flows2/${enc(id)}`),
+  check: (yaml) => api.post("/api/flows/check", { yaml }),
+  preview: (body) => api.post("/api/preview", body),
+  share: (id, preview = true) => api.post(`/api/flows2/${enc(id)}/share`, { preview }),
+  clearHistory: (id) => api.post(`/api/flows2/${enc(id)}/history/clear`, { confirm: true }),
+};
+
+export const tabs = () => api.get("/api/tabs");
+
 export const dictionary = {
   get: () => api.get("/api/dictionary"),
   decide: (id, approve) => api.post(`/api/dictionary/pending/${enc(id)}`, { approve }),

@@ -101,6 +101,70 @@ LAST_RUNS = {
     "sap-open-orders": {"status": "failed", "ended_at": _now(-1, 11, 8)},
 }
 
+V05_SAMPLE_YAML = """webrelay: 1
+id: k3v9q2m7x4pd
+description: 每週下載課程講義
+system: web
+start: {url: "https://example.com/course/101"}
+items:
+  from: page
+  row: "table#files tbody tr"
+  fields:
+    名稱: {css: "td:nth-of-type(2) a"}
+    日期: {css: "td:nth-of-type(3)", type: date}
+    連結: {css: "td:nth-of-type(2) a", attr: href}
+  more: {next: "a.next", max_pages: 50}
+  key: [連結]
+pick:
+  mode: rules
+  match: all
+  where:
+    - {field: 名稱, op: starts_with, value: A}
+    - {field: 日期, op: within, value: 3 months}
+  only_new: {retry_failed: true}
+each:
+  - open: {field: 連結, then: tab}
+  - read:
+      金額: {css: "#total", clean: [{after: "NT$"}, digits], type: number}
+  - download: {css: "a.pdf", filename: "{原檔名}_{日期時間}", then: download}
+output:
+  table: {file: "課程檔案_{日期}.xlsx", columns: [名稱, 日期, 金額], template: null}
+run: {trial: 3, stop_after_failures: 3, delay_ms: 0}
+"""
+
+V05_FLOWS = [
+    {
+        "id": "k3v9q2m7x4pd", "name": "課程檔案", "group": "", "kind": "collect", "system": "web",
+        "steps": 3, "description": "每週下載 A 開頭且 3 個月內的課程講義",
+        "broken": False, "error": None, "problems": [], "draft": False,
+        "updated_at": _now(0, 16, 4), "updated_by": None,
+        "last_run": {"status": "done", "ended_at": _now(0, 16, 4)},
+    },
+    {
+        "id": "f8m2c4p9q1xw", "name": "各部門報表", "group": "財務", "kind": "collect", "system": "web",
+        "steps": 2, "description": "每月彙整部門費用表與明細金額",
+        "broken": False, "error": None, "problems": [], "draft": False,
+        "updated_at": _now(-2, 14, 20), "updated_by": None,
+        "last_run": {"status": "done", "ended_at": _now(-2, 14, 20)},
+    },
+    {
+        "id": "d4r7t2n8b5yk", "name": "廠商清單（未完成）", "group": "財務", "kind": "collect", "system": "web",
+        "steps": 1, "description": "尚未試做的草稿",
+        "broken": False, "error": None, "problems": [], "draft": True,
+        "updated_at": _now(0, 11, 15), "updated_by": None, "last_run": None,
+    },
+    {
+        "id": "b1x9k3v7m2zq", "name": "公告附檔備份", "group": "行政", "kind": "collect", "system": "web",
+        "steps": 0, "description": None,
+        "broken": True, "error": "這個流程檔有問題",
+        "problems": [
+            {"path": "start.url", "line": 4, "message": "網址必須是 http:// 或 https:// 開頭"},
+            {"path": "each[0].download.filename", "line": 12, "message": "不認得的變數 {未知欄}"},
+        ],
+        "draft": False, "updated_at": _now(-5, 9, 30), "updated_by": None, "last_run": None,
+    },
+]
+
 
 def _png(width: int, height: int) -> bytes:
     """畫一張像瀏覽器畫面的小圖（工具列、側邊、幾列表格），當作出錯截圖。"""
@@ -608,10 +672,64 @@ def make_app(mock: Mock | None = None) -> Flask:
     @app.get("/api/flows")
     def flows():
         with mock.lock:
-            items = [{"id": f.id, "name": f.name, "system": f.system, "steps": _count(f.steps),
+            items = [{"id": f.id, "name": f.name, "kind": "legacy", "system": f.system, "steps": _count(f.steps),
                       "updated_at": f.updated_at, "updated_by": f.updated_by, "last_run": LAST_RUNS.get(f.id)}
                      for f in mock.flows.values()]
+            items.extend(copy.deepcopy(V05_FLOWS))
         return jsonify(items)
+
+    @app.get("/api/flows2/<flow_id>")
+    def flow2_get(flow_id):
+        found = next((f for f in V05_FLOWS if f["id"] == flow_id), None)
+        if not found:
+            return error("找不到這個流程", 404)
+        return jsonify({
+            "id": found["id"], "name": found["name"], "group": found["group"],
+            "yaml": V05_SAMPLE_YAML, "flow": None, "broken": found["broken"],
+            "error": found.get("error"), "problems": found["problems"], "draft": found["draft"], "files": [],
+        })
+
+    @app.put("/api/flows2/<flow_id>")
+    def flow2_put(flow_id):
+        body = request.get_json(silent=True) or {}
+        return jsonify({"id": flow_id, "name": body.get("name", "新流程"), "group": body.get("group", ""),
+                        "yaml": body.get("yaml", V05_SAMPLE_YAML), "broken": False, "problems": [], "draft": False})
+
+    @app.delete("/api/flows2/<flow_id>")
+    def flow2_del(flow_id):
+        return jsonify({"ok": True})
+
+    @app.post("/api/flows/check")
+    def flow_check():
+        body = request.get_json(silent=True) or {}
+        text = str(body.get("yaml", ""))
+        if "webrelay: 1" not in text:
+            return jsonify({"ok": False, "problems": [{"path": "webrelay", "line": 1, "message": "webrelay 版本必須是 1"}]})
+        return jsonify({"ok": True, "problems": []})
+
+    @app.post("/api/preview")
+    def flow_preview():
+        return jsonify({
+            "ok": True,
+            "items": [
+                {"index": 0, "key": "https://example.com/doc/1", "status": "selected", "reason": None, "values": {"名稱": "A_數學講義_01"}, "flagged": {}},
+            ],
+            "duplicate_count": 1,
+            "counts": {"total": 42, "selected": 8, "excluded": 31, "undecided": 3, "skipped_seen": 0, "duplicates": 1, "empty_keys": 0},
+            "cleaning": [],
+            "filenames": ["A_數學講義_20261219160405.pdf"],
+        })
+
+    @app.post("/api/flows2/<flow_id>/share")
+    def flow2_share(flow_id):
+        found = next((f for f in V05_FLOWS if f["id"] == flow_id), None)
+        if not found:
+            return error("找不到這個流程", 404)
+        return jsonify({
+            "id": found["id"], "name": found["name"], "group": found["group"],
+            "files": ["flow.yaml"], "start_url": "https://example.com/course/101",
+            "fixed_values": [{"label": "條件：名稱（starts_with）", "value": "A"}],
+        })
 
     @app.get("/api/flows/<flow_id>")
     def flow(flow_id):
