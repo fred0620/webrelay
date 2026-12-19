@@ -2,9 +2,27 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.5.0 目前進度（2026-12-20，Claude 驗收後）
+
+#24–#27 已合併，還沒有接到畫面。#28 的外觀通過，但仍是假資料，**不合併**，留給 5d 與 PR 6 使用。下一步從最新的 `main` 開 `feat/collect-steps`（5b）。
+
+**5b 一開始先修這 5 點**，重現方式見 PR #27 最後一則留言：
+
+1. 登入後網站跳到別頁時，重新打開同一筆再做，不要算失敗。
+2. 直接下載用的請求要帶瀏覽器的 User-Agent。
+3. 明細頁本來就有密碼欄位時，不要每一筆都問登入。
+4. 「下一頁」繞回看過的頁面時要停，不要翻到頁數上限。
+5. 辨認欄在同一頁重複時，保留的第一筆要能執行；做不到時寫明是重複。
+
 ## 0.5.0 規格修訂（2026-12-20，Claude）
 
 PR #24–#28 驗收後，依負責人補充的情境改了 `docs/specs/0.5.0.md`：§0 七種情境、§1.0 前置操作與每筆的操作步驟、§1.0.1 不限層數的清單與不一定出現的步驟、§1.6 找不到的值、§3 卡片放進對話、§5 第 12–19 點、A18–A38。背景見 `docs/user-journeys.md` 第 2.1 節。PR 順序新增 5b（操作步驟）、5c（多層清單）與 5d（對話＋卡片，停下來給負責人看截圖）。資料模型和執行器從 5b 起就要寫成遞迴的，不要先做單層再改。先修完各 PR 的驗收留言再開始 5b。
+
+#27 驗收修正：plan.jsonl 保存原選取結果，依辨認欄續跑與重跑。登入期間保留明細頁；補回日期、序號、缺值、換頁逾時決策、上限警告與失敗狀態，未勾選時拒絕 ask。規則、輸出、執行器及 Chromium 驅動測試 63 項通過，含反向九份下載和停止。停止監看使用鎖定版 Playwright 的內部事件迴圈，升級須重驗。Windows 待驗。
+
+#26 驗收修正：重新查找及核對辨認欄，分頁須內容變更且穩定 300ms，逾時交給執行器；登入檢查看明細分頁。Chromium 驗證正反序九份內容、虛擬清單、慢換頁與登入，連同資料夾及頁碼測試 36 項通過。
+
+#25 驗收修正：摘要與詳情提供 has_draft，匯入先檢查 Windows 路徑再由暫存目錄改名。流程與 API 測試 36 項通過，Windows 待實測。
 
 ## 0.4.0 修復 #21、#22
 
@@ -167,3 +185,36 @@ uv run --project app python scripts/build_release.py     # 打包
 本機 macOS，Python 3.12、Playwright 1.65.2，指定已安裝的 Google Chrome。六項必修都有先失敗的回歸測試。六個相關測試檔排除實機重啟後 43 項通過。完整 pytest tests 結果為 541 通過、2 失敗、1 設定錯誤、77 跳過。Chrome 啟動收到 SIGABRT，專用視窗重啟測試失敗。沙箱拒絕綁定 127.0.0.1，造成速度測試錯誤訊息測試失敗與示範站台 fixture 錯誤。跳過項涵蓋無法啟動或偵測瀏覽器的測試與 Windows 換版測試。
 
 ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖。bench 在建立本機伺服器時被拒絕，沒有計時結果。請在能啟動 Chrome 和監聽本機埠的環境用鎖定版 Playwright 1.66.0 重跑全部測試，檢視 400 和 720 px 的設定、清除確認、分頁選擇截圖，以及不換頁點擊 500 ms 和五份 PDF 五秒門檻。
+
+## 2026-12-19　v0.5.0 堆疊開發（PR 1–5，停在 PR 5 截圖確認）
+
+### PR 1 `feat/rules`
+- 新增 `pyyaml`（MIT）與 `regex`（Apache-2.0），並確認 `uv.lock` 含 Windows `win_amd64` wheel；同步更新 `app/webrelay/__main__.py` 的 `REQUIRED`。
+- 先更新 `docs/contracts.md`，再新增 `app/webrelay/contracts/batch.py` 並在 `contracts/messages.py` 新增 `progress`、`items` SSE 事件。
+- 新增純函式規則層 `app/webrelay/rules/`（無檔案 I/O、無瀏覽器／Flask／openpyxl 依賴）：安全 YAML 載入與行號追蹤（擋 anchor/alias/tag/重複鍵/>200 KB）、完整驗證一次回報所有問題（含 typo 建議）、西元／民國日期與歧義格式判斷、三值邏輯條件與篩選順序、清理步驟與型別轉換（`00123` 保留文字）、變數與安全 URL 樣板展開、`regex` 500 字元與 1 秒逾時保護。
+- 新增 `app/flow-spec.md`（含 3 個通過驗證的完整範例），加入 `paths.FLOW_SPEC` 與 `scripts/build_release.py` 發布白名單。
+- 測試：`tests/test_rules.py` 涵蓋 A11、A12、範例驗證與資安邊界；`doctor` 與 `build_release.py` 確認通過。未升版號、未改 `CHANGELOG.md`（留到 PR 7）。未驗證：Windows、Edge、SAP、真實網站。
+
+### PR 2 `feat/flow-folders`
+- `app/webrelay/paths.py` 新增 `STATE`、`TRASH`，並在 `prepare()` 建立 `STATE`。
+- 修正 `BrowserHost.save()`：寫入 `settings.json` 時保留 `known_flows` 等既有欄位，不再整份覆寫。
+- 新增 `app/webrelay/model/folders.py`：`FlowFolderStore`（分組兩層、`id` 快取掃描 500 個流程 < 300 ms、壞檔列 `這個流程檔有問題`、草稿 `draft.yaml`、`previous/` 留 10 份、複製資料夾自動重配 `id`、刪除移至 `workspace/trash/` 不動 `output/`、分享預覽與 ZIP 只含 `flow.yaml`＋`files/`、匯入拒絕路徑越界／symlink／>200 檔／>100 MB）與 `HistoryStore`（SHA-256 鍵雜湊、超過 10 萬行壓縮）。
+- `app/webrelay/wiring.py`、`server.py` 接上資料夾流程與全部 v0.5.0 API（`/api/flows` 含 `kind`、`/api/flows2/*`、`/api/flows/check`、`/api/preview`、`/api/flows2/<id>/share`、`/api/flows2/import`、`/api/flows2/<id>/history/clear`、`/api/runs/<id>/items`）。
+- 測試：`tests/test_flow_folders.py`＋`test_api.py`＋`test_browser_host.py`＋`test_paths.py`＋`test_release.py` **38 passed, 1 skipped**；`build_release.py` 正常。未驗證：Windows、Edge、SAP、真實網站。
+
+### PR 3 `feat/collect`
+- 新增 `app/webrelay/drivers/_web_collect.js` 與 `app/webrelay/drivers/web_collect.py`：實作 `BatchDriver`（單次 evaluate 收集最多 500 筆、1/2 個範例推論清單且 2 個優先、短穩定選擇器不含列層 `:nth-of-type`、略過表頭／小計／合計／隱藏列、分離巢狀表格、`rowspan` 向下補齊、>=80% 日期／數字自動推論並保留 `00123` 文字、同／跨網域 iframe、open shadow root 與 closed shadow root 中文提示、`more.next` 換頁、`more.scroll` 捲動／虛擬清單去重、共用明細分頁、Cookie 直接下載＋HTML 偵測、`wait_list_change` AJAX 指紋等待）。
+- 新增 7 個測試場情境（`14-lazy`、`15-virtual`、`16-login-list`、`17-code-page`、`18-expiring-list`、`19-rowspan-totals`、`20-ajax-search`）並於 `demo/__init__.py` 加入本機測試用 `/demo/api/flaky-429/<item_id>`。
+- `app/webrelay/bench.py` 新增 `collect_2000_ms`（上限 300 ms）。
+- 實測（Linux headless Chrome）：一般 5 份 PDF **4.6 s**、輪詢 **4.6 s**、新分頁 **4.9 s**（殘留 1 分頁）、`locate` **10 ms**、`similar` **118 ms**、`collect_2000_ms` **205 ms**（上限 300 ms）、等待時 CPU **1.6%**、缺項瀏覽器 CPU **6.5%**、記憶體 **216 MB**——全部在上限內。
+- 測試：`tests/test_web_collect.py` 全數通過（含 A3 分頁／延遲／1,000 筆虛擬清單、A16b AJAX 搜尋等待、iframe 與 Shadow DOM、429 端點）。未驗證：Windows、Edge、SAP GUI、真實網站。
+
+### PR 4 `feat/batch-run`
+- 新增 `app/webrelay/outputs/batch.py`：Level 0 純表格（強制文字 `@` 防公式注入與保留 `00123`）、Level 1 樣板表格（複製後寫入、標題列正規比對、未對應欄提示、複製第 2 列樣式、直接檢查 ZIP 成員拒絕巨集／圖表／圖片／樞紐分析表／標題列下已有資料，不需 Pillow）與 `結果.xlsx`（空白異常原本值顯示 `（空白）`）。
+- 新增 `app/webrelay/engine/batch_run.py`（嚴格驅動無關：無 Playwright／drivers／openpyxl／Flask／webview 依賴）：逐筆執行、`items.jsonl` 逐筆 flush＋fsync、續跑（A13，清除 `.tmp-*`）、只重跑失敗（A4）、原子暫存下載與 HTML 檢查、429／503 `Retry-After`（上限 300 s）與 5／15／45 s 退避、登入過期暫停續跑同一筆（A7）、連續失敗停止（A5）、0 列改版提示與更新流程（A8）、AJAX 不換頁等待記 `內容沒有變`（A16b）、Stop < 1 s、試做歷史 `commit_trial_history()`（存檔後才寫入）、SSE `progress` 每秒最多 5 次節流。
+- 同步修補 `drivers/web_collect.py`（`open_url()` 與 `wait_for_login()` 沿用原分頁避免清掉 `sessionStorage`）、`playground/js/13-newtab-list.js` 支援 `?count=20`（上限 50，保留預設 5 筆行為），並於 `contracts/fake.py` 加入 `FakeBatchDriver`。
+- 測試：`tests/test_batch_outputs.py`＋`tests/test_batch_run.py` **11 passed in 19.44s**；`build_release.py` 與 `networkidle` 檢查通過。未驗證：Windows、Edge、SAP GUI、真實網站。
+
+
+
+

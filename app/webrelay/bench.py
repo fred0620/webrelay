@@ -220,6 +220,18 @@ def measure_driver(base: str, folder: Path, browser: str | None) -> tuple[list[R
         row = driver.locate(Cues(id="item-0003", label="項目 0003")).element.ref
         similar = _median_ms(lambda: driver.similar(row), 3)
 
+        from .contracts.batch import ItemsSpec
+        from .drivers.web_collect import WebCollectDriver
+
+        collector = WebCollectDriver(driver)
+        inferred = collector.infer_row(["#item-0003"])
+        collect_spec = ItemsSpec(from_kind="page", row=inferred.row, fields=inferred.fields)
+
+        def collect_all() -> int:
+            return sum(len(b.rows) for b in collector.collect(collect_spec))
+
+        collect_2000 = _median_ms(collect_all, 3)
+
         button = driver.locate(Cues(id="target-btn", label="匯出清單")).element.ref
         quiet_click = _median_ms(lambda: driver.act(button), 3)
         driver.start_watch(True)
@@ -247,6 +259,7 @@ def measure_driver(base: str, folder: Path, browser: str | None) -> tuple[list[R
         Result("locate_ms", "在 2,000 列的網頁找到一個按鈕", locate, "毫秒", 50),
         Result("quiet_click_ms", "點不換頁的按鈕", quiet_click, "毫秒", 500),
         Result("similar_ms", "在 2,000 列的網頁找出同一排的項目", similar, "毫秒", 300),
+        Result("collect_2000_ms", "在 2,000 列的網頁一次收集全部欄位", collect_2000, "毫秒", 300),
         Result("idle_cpu_pct", "等你點選時的 CPU（Python＋Playwright）",
                idle_cpu["Python"] + idle_cpu["Playwright"], "%", 3),
         Result("missing_cpu_pct", "找不到元素時的 CPU（瀏覽器）", missing_cpu["瀏覽器"], "%", 15),

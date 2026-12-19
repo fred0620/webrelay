@@ -1,0 +1,426 @@
+"""v0.5.0 PR 3：WebCollectDriver、推論清單、分頁／延遲／虛擬清單（A3）、iframe、Shadow DOM 與 AJAX（A16b）。"""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright")
+
+import webrelay.server as server
+from webrelay.contracts.batch import FieldSpec, Item, ItemsSpec, MoreSpec, OpenAction
+from webrelay.contracts.driver import DriverError
+from webrelay.contracts.model import Start
+from webrelay.drivers.browser import BrowserHost
+from webrelay.drivers.web import WebDriver
+from webrelay.drivers.web_collect import WebCollectDriver, _guess_field_type
+
+
+@pytest.fixture(scope="module")
+def demo_url():
+    from werkzeug.serving import make_server
+
+    httpd = make_server("127.0.0.1", 0, server.app, threaded=True)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+
+
+@pytest.fixture()
+def collector(tmp_path):
+    host = BrowserHost(headless=True, root=tmp_path / "browser")
+    driver = WebDriver(output_dir=tmp_path / "out", headless=True, host=host)
+    col = WebCollectDriver(driver)
+    yield col
+    col.close()
+    host.close()
+
+
+def test_guess_field_type_80_percent_and_leading_zero():
+    assert _guess_field_type(["00123", "00124", "00125"]) == "text"
+    assert _guess_field_type(["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "無"]) == "date"
+    assert _guess_field_type(["100", "200.5", "300", "400", "N/A"]) == "number"
+    assert _guess_field_type(["100", "200", "abc", "def", "ghi"]) == "text"
+
+
+def test_infer_row_19_rowspan_totals_hidden_nested(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/19-rowspan-totals.html")
+    inferred = collector.infer_row(["#complex-body > tr:first-child td:nth-of-type(2)"])
+    assert "complex-table" in inferred.row
+    assert ":nth-of-type" not in inferred.row.split(">")[-1]
+    assert inferred.count == 3, inferred.sample_rows
+    spec = ItemsSpec(from_kind="page", row=inferred.row, fields=inferred.fields)
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert len(rows) == 3
+    # rowspan 部門值向下補齊
+    assert [r["部門"] for r in rows] == ["財務部", "財務部", "人資部"]
+    assert [r["項目"] for r in rows] == ["辦公用品", "影印費", "教育訓練"]
+    # 金額自動推論為 number
+    assert inferred.fields["金額"].type == "number"
+
+
+def test_infer_row_two_examples_override(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    inferred = collector.infer_row([
+        "#doc-body > tr:nth-of-type(1) td:first-child",
+        "#doc-body > tr:nth-of-type(2) td:first-child",
+    ])
+    assert inferred.count >= 5
+    assert "doc-list" in inferred.row
+
+
+def test_a3_paged_lazy_and_virtual_1000(collector, demo_url):
+    # 1. 分頁（03-paged.html，25 筆分 3 頁）
+    collector.open_url(f"{demo_url}/demo/03-paged.html")
+    inferred = collector.infer_row(["table tbody tr td"])
+    key_col = next(iter(inferred.fields))
+    spec_paged = ItemsSpec(
+        from_kind="page",
+        row=inferred.row,
+        fields=inferred.fields,
+        more=MoreSpec(next="#next-page, a.next, button.next", max_pages=10),
+        key=[key_col],
+    )
+    # 取得實際的下一頁按鈕選擇器
+    next_sel = collector.page.evaluate(
+        "() => { const b = Array.from(document.querySelectorAll('a,button')).find(e => e.textContent.includes('下一頁')); return b ? (b.id ? '#' + b.id : 'button') : ''; }"
+    )
+    spec_paged.more = MoreSpec(next=next_sel, max_pages=10)
+    paged_rows = [r for b in collector.collect(spec_paged) for r in b.rows]
+    assert len(paged_rows) == 25, f"got {len(paged_rows)}"
+    assert len({r[key_col] for r in paged_rows}) == 25
+
+    # 2. 延遲載入（14-lazy.html，60 筆）
+    collector.open_url(f"{demo_url}/demo/14-lazy.html")
+    lazy_spec = ItemsSpec(
+        from_kind="page",
+        row="#lazy-list > li.lazy-item",
+        fields={"code": FieldSpec(css=".code"), "title": FieldSpec(css=".title")},
+        more=MoreSpec(scroll=True, max_items=200),
+        key=["code"],
+    )
+    lazy_rows = [r for b in collector.collect(lazy_spec) for r in b.rows]
+    assert len(lazy_rows) == 60
+    assert len({r["code"] for r in lazy_rows}) == 60
+
+    # 3. 虛擬化清單（15-virtual.html，1000 筆）
+    collector.open_url(f"{demo_url}/demo/15-virtual.html?count=1000")
+    virt_spec = ItemsSpec(
+        from_kind="page",
+        row="#v-window > div.v-row",
+        fields={"code": FieldSpec(css=".code"), "name": FieldSpec(css=".name")},
+        more=MoreSpec(scroll=True, max_items=2000),
+        key=["code"],
+    )
+    virt_rows = [r for b in collector.collect(virt_spec) for r in b.rows]
+    assert len(virt_rows) == 1000, f"got {len(virt_rows)}"
+    assert len({r["code"] for r in virt_rows}) == 1000
+
+
+def test_iframe_and_shadow_dom(collector, demo_url):
+    # 同網域 iframe（07-iframe.html）
+    collector.open_url(f"{demo_url}/demo/07-iframe.html")
+    frame_sel = collector.page.evaluate("() => document.querySelector('iframe')?.id ? '#' + document.querySelector('iframe').id : 'iframe'")
+    frame = collector._target_frame(collector.page, frame_sel)
+    assert frame != collector.page.main_frame
+
+    # open shadow root 可讀；closed shadow root 給明確中文訊息
+    collector.page.set_content('<div id="open-host"></div><my-closed-widget id="closed-host"></my-closed-widget>')
+    collector.page.evaluate("""() => {
+      const open = document.getElementById('open-host').attachShadow({mode: 'open'});
+      open.innerHTML = '<ul class="s-list"><li>A</li><li>B</li></ul>';
+      const closed = document.getElementById('closed-host').attachShadow({mode: 'closed'});
+      closed.innerHTML = '<p>secret</p>';
+    }""")
+    spec = ItemsSpec(from_kind="page", row="ul.s-list > li", fields={"txt": FieldSpec(css="")})
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert [r["txt"] for r in rows] == ["A", "B"]
+    with pytest.raises(DriverError, match="Shadow DOM"):
+        collector.infer_row(["#closed-host"])
+
+
+def test_collect_2000_rows_under_300ms(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/12-long.html")
+    inferred = collector.infer_row(["#item-0003"])
+    spec = ItemsSpec(from_kind="page", row=inferred.row, fields=inferred.fields)
+    # 暖機一次後量測中位數
+    list(collector.collect(spec))
+    t0 = time.perf_counter()
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert len(rows) == 2000
+    assert elapsed_ms <= 300, f"collect 2000 rows took {elapsed_ms:.1f} ms"
+
+
+def test_a16b_ajax_list_change_wait(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/20-ajax-search.html")
+    spec = ItemsSpec(
+        from_kind="page",
+        row="#ajax-body > tr",
+        fields={"id": FieldSpec(css="td:nth-of-type(1)"), "name": FieldSpec(css="td:nth-of-type(2)")},
+        key=["id"],
+    )
+    snap1 = collector.list_snapshot(spec)
+    collector.page.click("#q-btn")
+    changed = collector.wait_list_change(spec, snap1, quiet_ms=300, timeout_s=5.0)
+    assert changed is True
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert [r["id"] for r in rows] == ["NEW-1", "NEW-2", "NEW-3"]
+
+    # 搜尋結果完全相同：等待後回傳 False，不拋例外
+    snap2 = collector.list_snapshot(spec)
+    collector.page.fill("#q-input", "same")
+    collector.page.click("#q-btn")
+    same_changed = collector.wait_list_change(spec, snap2, quiet_ms=300, timeout_s=2.0)
+    assert same_changed is False
+
+
+def test_demo_flaky_429_endpoint(demo_url, collector, tmp_path):
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    collector.page.request.post(f"{demo_url}/demo/api/flaky-429-reset")
+    r1 = collector.fetch_url(f"{demo_url}/demo/api/flaky-429/item1?fails=1&retry_after=1", tmp_path / "a.pdf")
+    assert not r1.ok and r1.status == 429 and r1.retry_after == 1.0
+    r2 = collector.fetch_url(f"{demo_url}/demo/api/flaky-429/item1?fails=1&retry_after=1", tmp_path / "a.pdf")
+    assert r2.ok and r2.status == 200 and r2.size > 0
+    assert (tmp_path / "a.pdf").is_file()
+
+
+def test_cjk_totals_and_row_scoped_read(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    collector.page.set_content("""
+      <table id="t"><tbody>
+        <tr><td class="name">合計表說明</td><td class="val">10</td></tr>
+        <tr><td class="name">項目一</td><td class="val">20</td></tr>
+        <tr><td class="name">項目二</td><td class="val">30</td></tr>
+        <tr><td class="name">合計</td><td class="val">60</td></tr>
+        <tr><td class="name">合計 100</td><td class="val">100</td></tr>
+        <tr><td class="name">總計：</td><td class="val">160</td></tr>
+      </tbody></table>
+    """)
+    spec = ItemsSpec(
+        from_kind="page",
+        row="#t tbody tr",
+        fields={"name": FieldSpec(css=".name"), "val": FieldSpec(css=".val")},
+    )
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert [r["name"] for r in rows] == ["合計表說明", "項目一", "項目二"]
+
+    # Major #1：read_fields 在 on_detail=False 時必須依 item.row_ref 讀各自那一列
+    r0 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(0, row_ref=0))
+    r1 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(1, row_ref=1))
+    r2 = collector.read_fields({"val": FieldSpec(css=".val")}, on_detail=False, item=Item(2, row_ref=2))
+    assert [r0["val"], r1["val"], r2["val"]] == ["10", "20", "30"]
+
+
+def test_open_item_same_page_new_tab_and_then_none(collector, demo_url):
+    # same-page click via action.css 不應再丟出 TimeoutError
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    spec = ItemsSpec(from_kind="page", row="#doc-body > tr", fields={"title": FieldSpec(css="td")})
+    list(collector.collect(spec))
+    mode_same = collector.open_item(Item(0, row_ref=0), OpenAction(css="a"))
+    assert mode_same in ("same", "tab")
+    collector.close_item(mode_same)
+
+    # direct_url + then="none" 不可開新分頁
+    tabs_before = len(collector.page.context.pages)
+    mode_none = collector.open_item(
+        Item(0, raw={"url": f"{demo_url}/demo/02-list.html"}),
+        OpenAction(field="url", then="none"),
+        direct_url=f"{demo_url}/demo/02-list.html",
+    )
+    assert mode_none == "none"
+    assert len(collector.page.context.pages) == tabs_before
+
+    # action.css 開新分頁時需追蹤該分頁（host.track）
+    collector.page.set_content(
+        f'<ul class="links"><li><a href="{demo_url}/demo/02-list.html" target="_blank">go</a></li></ul>'
+    )
+    list(collector.collect(ItemsSpec(from_kind="page", row="ul.links > li", fields={"t": FieldSpec(css="a")})))
+    mode_tab = collector.open_item(Item(0, row_ref=0), OpenAction(css="a"))
+    assert mode_tab == "tab"
+    if getattr(collector._web, "_host", None) is not None:
+        assert collector._detail_page in collector._web._host.pages
+    collector.close_item("tab")
+
+
+def test_more_scroll_non_virtualized_over_500(collector, demo_url):
+    collector.open_url(f"{demo_url}/demo/14-lazy.html?count=520&batch=200")
+    lazy_spec = ItemsSpec(
+        from_kind="page",
+        row="#lazy-list > li.lazy-item",
+        fields={"code": FieldSpec(css=".code"), "title": FieldSpec(css=".title")},
+        more=MoreSpec(scroll=True, max_items=1000),
+        key=["code"],
+    )
+    lazy_rows = [r for b in collector.collect(lazy_spec) for r in b.rows]
+    assert len(lazy_rows) == 520, f"got {len(lazy_rows)}"
+    assert len({r["code"] for r in lazy_rows}) == 520
+
+
+
+def _paged(collector, demo_url, delay=0):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    html = """<main></main><button>下一頁</button><script>
+    let n = 0;
+    function render() {
+      document.querySelector('main').innerHTML = [1,2,3].map(i => {
+        const k = String(n*3+i);
+        return '<div class="row"><b>'+k+'</b><a download="test.pdf" href="data:application/pdf,'+k+'">下載</a></div>';
+      }).join('');
+      document.querySelector('button').disabled = n === 2;
+    }
+    document.querySelector('button').onclick = () => {
+      n++;
+      if (DELAY) history.pushState({}, '', '?p='+n);
+      setTimeout(render, DELAY);
+    };
+    render();
+    </script>""".replace("DELAY", str(delay))
+    collector.page.route("**/test-pages*", lambda r: r.fulfill(content_type="text/html", body=html))
+    collector.page.goto(demo_url + "/test-pages")
+    return ItemsSpec(from_kind="page", row=".row", fields={"id": FieldSpec(css="b")},
+                     key=["id"], more=MoreSpec(next="button"))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a24_download_contents(collector, demo_url, tmp_path, reverse):
+    from webrelay.contracts.batch import DownloadAction
+    spec = _paged(collector, demo_url)
+    rows = [(b, r) for b in collector.collect(spec) for r in b.rows]
+    assert len(rows) == 9
+    for i in sorted(range(9), reverse=reverse):
+        batch, raw = rows[i]
+        item = Item(i, raw=raw, row_ref=i, page_url=batch.page_url)
+        path = collector.download_item(DownloadAction(css="a"), tmp_path, raw["id"], item=item, timeout=3)
+        assert path.read_text() == raw["id"]
+
+
+@pytest.mark.parametrize("delay", [800, 7000])
+def test_a25_wait_for_rows(collector, demo_url, delay):
+    spec = _paged(collector, demo_url, delay)
+    assert [r["id"] for b in collector.collect(spec) for r in b.rows] == list("123456789")
+
+
+def test_virtual_key_and_missing_row(collector, demo_url):
+    collector.open_url(demo_url + "/demo/15-virtual.html?count=60")
+    spec = ItemsSpec(from_kind="page", row=".v-row", fields={"id": FieldSpec(css=".code")},
+                     key=["id"], more=MoreSpec(scroll=True, max_items=60))
+    rows = [r for b in collector.collect(spec) for r in b.rows]
+    assert len(rows) == 60
+    for i in [0, 58, 25]:
+        assert collector.read_fields(spec.fields, item=Item(i, raw=rows[i])) == rows[i]
+    with pytest.raises(DriverError, match="清單上找不到這一筆"):
+        collector.read_fields(spec.fields, item=Item(0, raw={"id": "gone"}))
+
+
+def test_a27_login_in_detail(collector, demo_url):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.open_item(Item(0), OpenAction(then="tab"), direct_url=demo_url + "/demo/02-list.html")
+    collector._detail_page.set_content('<input type="password">')
+    assert collector.login_needed()
+    assert not collector._detail_page.is_closed()
+
+
+def test_page_timeout_and_item_metadata(collector, demo_url, monkeypatch):
+    from webrelay.contracts.batch import BatchFlow
+    from webrelay.rules.conditions import evaluate_pick
+    spec = _paged(collector, demo_url, 7000)
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", .2)
+    batches = collector.collect(spec)
+    assert len(next(batches).rows) == 3
+    with pytest.raises(DriverError, match="第 2 頁沒有載入完成"):
+        next(batches)
+    item = Item(3, raw={"id": "4"}, page=2, page_url=demo_url)
+    chosen = evaluate_pick([item], BatchFlow(id="abc", items=spec)).selected[0].item
+    assert (chosen.page, chosen.page_url) == (2, demo_url)
+
+
+@pytest.mark.parametrize("click", [False, True, "stream", "navigate"])
+def test_cancel_slow_download(collector, demo_url, tmp_path, click):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, DownloadAction
+
+    stop = threading.Event()
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if click == "navigate":
+                threading.Timer(.1, stop.set).start()
+                time.sleep(2)
+                return
+            self.send_response(200)
+            if click == "stream":
+                self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", "attachment; filename=slow.pdf")
+            self.end_headers()
+            if click == "stream":
+                self.wfile.write(b"%PDF" * 4096)
+                self.wfile.flush()
+            threading.Timer(.1, stop.set).start()
+            time.sleep(2)
+            self.wfile.write(b"pdf")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Slow) as httpd:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        collector.open_url(demo_url + "/demo/02-list.html")
+        flow = BatchFlow(id="cancel", items=ItemsSpec(from_kind="list", key=["url"]),
+                         each=[DownloadAction(field="url")])
+        if click == "navigate":
+            flow.items.url = f"http://127.0.0.1:{httpd.server_port}/slow.pdf"
+        elif click:
+            collector.page.set_content(f'<a href="http://127.0.0.1:{httpd.server_port}/slow.pdf">download</a>')
+            flow.each = [DownloadAction(css="a")]
+        started = time.monotonic()
+        result = BatchRunner(collector, stop_event=stop).run(
+            flow, run_id="test", runs_dir=tmp_path, output_dir=tmp_path / "out",
+            input_rows=[{"url": f"http://127.0.0.1:{httpd.server_port}/slow.pdf"}])
+        elapsed = time.monotonic() - started
+        httpd.shutdown()
+        assert elapsed < 1.1 and result.status == "stopped"
+        assert not list((tmp_path / "out").glob(".tmp-*"))
+
+
+def test_a27_runner_login_and_missing(collector, demo_url, tmp_path):
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, ReadAction
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.context.route("**/private", lambda r: r.fulfill(
+        content_type="text/html", body='<input type="password">'))
+    collector.page.set_content(f'<div class="row"><a href="{demo_url}/private">go</a></div>')
+    flow = BatchFlow(id="a27", items=ItemsSpec(from_kind="page", row=".row", key=["url"],
+                     fields={"url": FieldSpec(css="a", attr="href")}),
+                     each=[OpenAction(field="url", then="tab"),
+                           ReadAction({"value": FieldSpec(css="b"), "missing": FieldSpec(css="em")})])
+    prompts = []
+
+    def login(item):
+        tab = collector._detail_page
+        prompts.append(tab is not None and not tab.is_closed())
+        tab.set_content("<b>已登入</b>")
+        return True
+
+    result = BatchRunner(collector, on_login_needed=login).run(
+        flow, run_id="login", runs_dir=tmp_path, output_dir=tmp_path)
+    assert prompts == [True] and result.ok == 1
+    assert result.results[0].values["value"] == "已登入"
+    assert result.results[0].flagged == {"missing": "找不到"}
+
+
+def test_a24_batch_reverse_order_and_plan(collector, demo_url, tmp_path):
+    import json
+    from webrelay.engine.batch_run import BatchRunner
+    from webrelay.contracts.batch import BatchFlow, DownloadAction, OrderSpec
+    spec = _paged(collector, demo_url)
+    flow = BatchFlow(id="order", items=spec, each=[DownloadAction(css="a", filename="{id}")])
+    flow.pick.order = OrderSpec(by="id", desc=True)
+    result = BatchRunner(collector).run(flow, run_id="order", runs_dir=tmp_path, output_dir=tmp_path)
+    assert result.ok == 9
+    assert [r.key for r in result.results] == list("987654321")
+    for r in result.results:
+        assert (tmp_path / (r.key + ".pdf")).read_text() == r.key
+    plan = [json.loads(line) for line in (tmp_path / "order/plan.jsonl").read_text().splitlines()]
+    assert [r["page"] for r in plan] == [3, 3, 3, 2, 2, 2, 1, 1, 1]
+    assert all(r["page_url"].endswith("/test-pages") for r in plan)

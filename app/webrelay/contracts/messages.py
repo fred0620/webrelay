@@ -111,5 +111,7 @@ class SessionState(Plain):
 #   marks     list[Mark]（整個覆蓋；空清單＝清掉）
 #   toast     {"text": str, "tone": "default"|"success"|"danger"}
 #   view      {"view": "sidebar"|"overlay"}（引擎要求切換外觀，例如出錯時切到側邊欄）
+#   progress  dict（批次計數器，每秒最多 5 次）
+#   items     list[ItemResult]（有變動的列，增量更新）
 #   end       {}（session 結束）
-EventName = Literal["state", "message", "steps", "marks", "toast", "view", "end"]
+EventName = Literal["state", "message", "steps", "marks", "toast", "view", "progress", "items", "end"]

@@ -33,7 +33,7 @@ APP = ROOT / "app"
 NAME = "webrelay"
 TOP_FILES = ["run.bat", "run.sh"]
 APP_FILES = ["launcher.ps1", "launcher.sh", "pyproject.toml", "uv.lock", ".python-version",
-             "user-guide.html", "update-guide.html"]
+             "user-guide.html", "update-guide.html", "flow-spec.md"]
 APP_DIRS = ["webrelay", "examples"]  # 新增要發布的資料夾時加在這裡
 SKIP = {"__pycache__", ".DS_Store"}
 # 只給測試與開發用、不進發布包的檔案（相對於 app/）

@@ -1,0 +1,536 @@
+"""流程 YAML 驗證器（docs/specs/0.5.0.md §1.5）。
+
+`validate(yaml_text) -> BatchFlow | list[Problem]`
+一次回報所有問題（不中途停止），每筆問題附 path、行號、中文訊息與建議（打錯字自動提示最接近的鍵）。
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+from ..contracts.batch import BatchFlow, Problem
+from .clean import CLEAN_DICT_OPS, CLEAN_SIMPLE_OPS, parse_typed_number
+from .conditions import ALL_OPS, DATE_OPS, NUMBER_OPS, TEXT_OPS
+from .dates import parse_date, parse_within
+from .regex_safe import check_regex
+from .variables import BUILTIN_VARS, extract_vars, has_var_in_host
+from .yaml_loader import parse_yaml_with_lines
+
+FLOW_ID_RE = re.compile(r"^[a-z0-9]{12}$")
+DRIVE_RE = re.compile(r"^[A-Za-z]:")
+ALLOWED_ATTRS = frozenset({"href", "src", "title", "value", "alt"})
+
+TOP_KEYS = frozenset({"webrelay", "id", "description", "system", "start", "items", "pick", "each", "output", "run"})
+START_KEYS = frozenset({"url"})
+ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key"})
+FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean"})
+FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
+MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
+SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
+PICK_KEYS = frozenset({"mode", "match", "where", "order", "limit", "only_new"})
+COND_KEYS = frozenset({"field", "op", "value"})
+ORDER_KEYS = frozenset({"by", "desc"})
+ONLY_NEW_KEYS = frozenset({"retry_failed"})
+OPEN_KEYS = frozenset({"field", "css", "then"})
+DOWNLOAD_KEYS = frozenset({"css", "field", "filename", "then"})
+OUTPUT_KEYS = frozenset({"table"})
+TABLE_OUT_KEYS = frozenset({"file", "columns", "template"})
+RUN_KEYS = frozenset({"trial", "stop_after_failures", "delay_ms"})
+
+
+class _Validator:
+    def __init__(self, lines: dict[str, int]):
+        self.lines = lines
+        self.problems: list[Problem] = []
+
+    def line(self, path: str, fallback: int | None = 1) -> int | None:
+        if path in self.lines:
+            return self.lines[path]
+        # 往回退到父層
+        cur = path
+        while cur:
+            if "." in cur:
+                cur = cur.rsplit(".", 1)[0]
+            elif "[" in cur:
+                cur = cur.rsplit("[", 1)[0]
+            else:
+                break
+            if cur in self.lines:
+                return self.lines[cur]
+        return fallback
+
+    def add(self, path: str, message: str, suggestion: str | None = None, *, line: int | None = None) -> None:
+        self.problems.append(Problem(
+            path=path,
+            line=self.line(path) if line is None else line,
+            message=message,
+            suggestion=suggestion,
+        ))
+
+    def check_unknown_keys(self, mapping: dict[Any, Any], allowed: frozenset[str], prefix: str) -> None:
+        str_allowed = sorted(allowed)
+        for key in mapping:
+            k = str(key)
+            if k not in allowed:
+                path = f"{prefix}.{k}" if prefix else k
+                matches = difflib.get_close_matches(k, str_allowed, n=1, cutoff=0.5)
+                suggestion = f"你是不是想寫「{matches[0]}」？" if matches else f"可用欄位：{', '.join(str_allowed)}"
+                self.add(path, f"不認得的欄位「{k}」", suggestion)
+
+    def check_rel_path(self, value: Any, path: str, *, require_ext: str | None = None) -> None:
+        if not isinstance(value, str) or not value.strip():
+            self.add(path, "檔案路徑不能是空白")
+            return
+        raw = value.strip()
+        if raw.startswith(("/", "\\")) or DRIVE_RE.match(raw):
+            self.add(path, "路徑必須是流程資料夾內的相對路徑", "請改成例如 files/list.xlsx，不要用絕對路徑或磁碟機代號")
+            return
+        parts = re.split(r"[/\\]+", raw)
+        if ".." in parts:
+            self.add(path, "路徑不能包含「..」跳出流程資料夾", "請把檔案放進這個流程的 files/ 資料夾再引用")
+            return
+        if require_ext and not raw.lower().endswith(require_ext):
+            self.add(path, f"檔案必須是 {require_ext} 格式", f"請指定副檔名為 {require_ext} 的檔案")
+
+    def check_url(self, value: Any, path: str, *, allow_vars: bool = False) -> None:
+        if not isinstance(value, str) or not value.strip():
+            self.add(path, "網址不能是空白")
+            return
+        s = value.strip()
+        if allow_vars and has_var_in_host(s):
+            self.add(path, "網址樣板的主機名稱不能放變數", "變數只能放在路徑或查詢參數，例如 https://example.com/item/{代碼}")
+            return
+        parts = urlsplit(s)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            self.add(path, "網址必須是 http:// 或 https:// 開頭並包含主機名稱")
+
+    def check_clean_steps(self, steps: Any, path: str) -> None:
+        if not isinstance(steps, list):
+            self.add(path, "clean 必須是清單")
+            return
+        for idx, step in enumerate(steps):
+            sp = f"{path}[{idx}]"
+            if isinstance(step, str):
+                if step not in CLEAN_SIMPLE_OPS:
+                    hint = difflib.get_close_matches(step, sorted(CLEAN_SIMPLE_OPS | CLEAN_DICT_OPS), n=1, cutoff=0.5)
+                    sug = f"你是不是想寫「{hint[0]}」？" if hint else "可用步驟：trim、digits、after、before、replace、regex、date"
+                    self.add(sp, f"不認得的清理步驟「{step}」", sug)
+                continue
+            if not isinstance(step, dict) or len(step) != 1:
+                self.add(sp, "每個清理步驟只能是一個名稱或單一鍵物件")
+                continue
+            op, arg = next(iter(step.items()))
+            if op not in CLEAN_DICT_OPS:
+                hint = difflib.get_close_matches(str(op), sorted(CLEAN_SIMPLE_OPS | CLEAN_DICT_OPS), n=1, cutoff=0.5)
+                sug = f"你是不是想寫「{hint[0]}」？" if hint else "可用步驟：trim、digits、after、before、replace、regex、date"
+                self.add(sp, f"不認得的清理步驟「{op}」", sug)
+                continue
+            if op in ("after", "before"):
+                if not isinstance(arg, str) or not arg:
+                    self.add(sp, f"{op} 需要非空白文字")
+            elif op == "replace":
+                if not isinstance(arg, list) or len(arg) != 2 or not all(isinstance(x, str) for x in arg):
+                    self.add(sp, "replace 需要兩個文字組成的清單：[原本, 換成]")
+            elif op == "regex":
+                err = check_regex(arg)
+                if err:
+                    self.add(sp, err)
+            elif op == "date":
+                if arg is not None and (not isinstance(arg, str) or not arg.strip()):
+                    self.add(sp, "date 格式必須是非空白文字")
+
+    def check_field_spec(self, spec: Any, path: str, *, require_css: bool = True) -> str:
+        if not isinstance(spec, dict):
+            self.add(path, "欄位設定必須是物件（例如 {css: \"td a\"}）")
+            return "text"
+        self.check_unknown_keys(spec, FIELD_KEYS, path)
+        if require_css and "css" not in spec:
+            self.add(f"{path}.css", "缺少 css 選擇器（若要取列本身請寫 css: \"\"）")
+        elif "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
+            self.add(f"{path}.css", "css 必須是文字")
+        if "attr" in spec and spec["attr"] is not None:
+            attr = spec["attr"]
+            if not isinstance(attr, str) or (attr not in ALLOWED_ATTRS and not attr.startswith("data-")):
+                self.add(f"{path}.attr", f"不支援的屬性「{attr}」", "可用：href、src、title、value、alt 或 data-*")
+        f_type = spec.get("type", "text")
+        if not isinstance(f_type, str) or f_type not in FIELD_TYPES:
+            self.add(f"{path}.type", f"不認得的欄位型別「{f_type}」", "可用：text、number、integer、date")
+            f_type = "text"
+        if "format" in spec and spec["format"] is not None:
+            if not isinstance(spec["format"], str) or not spec["format"].strip():
+                self.add(f"{path}.format", "format 必須是非空白文字，例如 \"%d/%m/%Y\"")
+        if "clean" in spec and spec["clean"] is not None:
+            self.check_clean_steps(spec["clean"], f"{path}.clean")
+        return f_type
+
+    def check_template_vars(self, template: str, path: str, known_fields: set[str], *,
+                            allow_orig: bool = False) -> None:
+        allowed = set(BUILTIN_VARS) | known_fields
+        if not allow_orig:
+            allowed.discard("原檔名")
+        for var_name, _fmt in extract_vars(template):
+            if var_name not in allowed:
+                hint = difflib.get_close_matches(var_name, sorted(allowed), n=1, cutoff=0.5)
+                sug = f"你是不是想寫 {{{hint[0]}}}？" if hint else f"可用變數：{{{'}、{'.join(sorted(allowed))}}}"
+                self.add(path, f"不認得的變數 {{{var_name}}}", sug)
+
+    def validate_dict(self, data: Any) -> BatchFlow | None:
+        if not isinstance(data, dict):
+            self.add("", "流程檔最外層必須是鍵值物件", line=1)
+            return None
+
+        self.check_unknown_keys(data, TOP_KEYS, "")
+
+        # webrelay
+        if type(data.get("webrelay")) is not int or data.get("webrelay") != 1:
+            self.add("webrelay", "webrelay 版本必須是 1", "請加上 webrelay: 1")
+
+        # id
+        fid = data.get("id")
+        if not isinstance(fid, str) or not FLOW_ID_RE.match(fid):
+            self.add("id", "id 必須是 12 碼小寫英數字", "例如：k3v9q2m7x4pd（存檔時也可由工具自動產生）")
+
+        # description
+        if "description" in data and data["description"] is not None and not isinstance(data["description"], str):
+            self.add("description", "description 必須是文字")
+
+        # system
+        if data.get("system") != "web":
+            self.add("system", "0.5.0 的 system 必須是 web", "請寫 system: web")
+
+        # items（先解析以蒐集欄位與型別）
+        items = data.get("items")
+        field_types: dict[str, str] = {}
+        item_fields: set[str] = set()
+        key_fields: list[str] = []
+        from_kind: str | None = None
+
+        if not isinstance(items, dict):
+            self.add("items", "缺少 items 區塊（說明要處理哪幾筆）")
+        else:
+            self.check_unknown_keys(items, ITEMS_KEYS, "items")
+            from_kind = items.get("from")
+            if not isinstance(from_kind, str) or from_kind not in ("page", "list"):
+                self.add("items.from", "items.from 只能是 page 或 list")
+                from_kind = None
+            if from_kind == "page":
+                if not isinstance(items.get("row"), str) or not items["row"].strip():
+                    self.add("items.row", "from: page 需要非空白的 row CSS 選擇器")
+                if "frame" in items and items["frame"] is not None and not isinstance(items["frame"], str):
+                    self.add("items.frame", "items.frame 必須是文字")
+                fields_raw = items.get("fields")
+                if not isinstance(fields_raw, dict) or not fields_raw:
+                    self.add("items.fields", "from: page 至少要定義一個欄位")
+                else:
+                    for fname, fspec in fields_raw.items():
+                        ft = self.check_field_spec(fspec, f"items.fields.{fname}")
+                        item_fields.add(str(fname))
+                        field_types[str(fname)] = ft
+                more = items.get("more")
+                if more is not None:
+                    if not isinstance(more, dict):
+                        self.add("items.more", "items.more 必須是物件")
+                    else:
+                        self.check_unknown_keys(more, MORE_KEYS, "items.more")
+                        has_next = bool(more.get("next"))
+                        has_scroll = bool(more.get("scroll"))
+                        if has_next and has_scroll:
+                            self.add("items.more", "more 不能同時設定 next 和 scroll", "請只選一種：換頁或捲動")
+                        elif not has_next and not has_scroll:
+                            self.add("items.more", "more 需要設定 next 選擇器或 scroll: true")
+                        if "max_pages" in more and (not isinstance(more["max_pages"], int) or isinstance(more["max_pages"], bool) or more["max_pages"] < 1):
+                            self.add("items.more.max_pages", "max_pages 必須是大於 0 的整數")
+                        if "max_items" in more and (not isinstance(more["max_items"], int) or isinstance(more["max_items"], bool) or more["max_items"] < 1):
+                            self.add("items.more.max_items", "max_items 必須是大於 0 的整數")
+            elif from_kind == "list":
+                source = items.get("source")
+                if not isinstance(source, dict):
+                    self.add("items.source", "from: list 需要設定 source")
+                else:
+                    self.check_unknown_keys(source, SOURCE_KEYS, "items.source")
+                    skind = source.get("kind")
+                    if not isinstance(skind, str) or skind not in ("paste", "excel"):
+                        self.add("items.source.kind", "source.kind 只能是 paste 或 excel")
+                    elif skind == "excel":
+                        self.check_rel_path(source.get("path"), "items.source.path", require_ext=".xlsx")
+                if "url" in items:
+                    self.check_url(items.get("url"), "items.url", allow_vars=True)
+                else:
+                    self.add("items.url", "from: list 需要設定 url 樣板")
+                fields_raw = items.get("fields")
+                if isinstance(fields_raw, dict):
+                    for fname, fspec in fields_raw.items():
+                        ft = self.check_field_spec(fspec, f"items.fields.{fname}", require_css=False)
+                        item_fields.add(str(fname))
+                        field_types[str(fname)] = ft
+
+            key_raw = items.get("key")
+            if not isinstance(key_raw, list) or not key_raw or not all(isinstance(k, str) and k.strip() for k in key_raw):
+                self.add("items.key", "items.key 必須是至少包含一個欄位名稱的清單")
+            else:
+                key_fields = [k.strip() for k in key_raw]
+                if from_kind == "page":
+                    for idx, kf in enumerate(key_fields):
+                        if kf not in item_fields:
+                            self.add(f"items.key[{idx}]", f"key 欄位「{kf}」不在 items.fields 裡")
+                else:
+                    for kf in key_fields:
+                        item_fields.add(kf)
+                        field_types.setdefault(kf, "text")
+
+            if from_kind == "list" and isinstance(items.get("url"), str):
+                self.check_template_vars(items["url"], "items.url", item_fields)
+
+        # start
+        start = data.get("start")
+        if start is not None:
+            if not isinstance(start, dict):
+                self.add("start", "start 必須是物件（例如 {url: \"https://example.com\"}）")
+            else:
+                self.check_unknown_keys(start, START_KEYS, "start")
+                self.check_url(start.get("url"), "start.url")
+        elif from_kind == "page":
+            self.add("start", "from: page 需要設定 start.url")
+
+        # pick
+        pick = data.get("pick")
+        if pick is not None:
+            if not isinstance(pick, dict):
+                self.add("pick", "pick 必須是物件")
+            else:
+                self.check_unknown_keys(pick, PICK_KEYS, "pick")
+                mode = pick.get("mode", "all")
+                if not isinstance(mode, str) or mode not in ("all", "rules", "ask"):
+                    self.add("pick.mode", "pick.mode 只能是 all、rules 或 ask")
+                match = pick.get("match", "all")
+                if not isinstance(match, str) or match not in ("all", "any"):
+                    self.add("pick.match", "pick.match 只能是 all 或 any")
+                where = pick.get("where")
+                if where is not None:
+                    if not isinstance(where, list):
+                        self.add("pick.where", "pick.where 必須是條件清單")
+                    else:
+                        for idx, cond in enumerate(where):
+                            cp = f"pick.where[{idx}]"
+                            if not isinstance(cond, dict):
+                                self.add(cp, "每個條件必須是物件")
+                                continue
+                            self.check_unknown_keys(cond, COND_KEYS, cp)
+                            cf = cond.get("field")
+                            op = cond.get("op")
+                            val = cond.get("value")
+                            if not isinstance(cf, str) or not cf.strip():
+                                self.add(f"{cp}.field", "條件缺少 field")
+                                ftype = "text"
+                            elif from_kind == "page" and cf not in item_fields:
+                                self.add(f"{cp}.field", f"欄位「{cf}」不在 items.fields 裡")
+                                ftype = "text"
+                            else:
+                                ftype = field_types.get(cf, "text")
+                            if not isinstance(op, str) or op not in ALL_OPS:
+                                hint = difflib.get_close_matches(str(op or ""), sorted(ALL_OPS), n=1, cutoff=0.5)
+                                sug = f"你是不是想寫「{hint[0]}」？" if hint else None
+                                self.add(f"{cp}.op", f"不認得的比較方式「{op}」", sug)
+                                continue
+                            # 型別與運算子檢查
+                            if op == "between":
+                                if ftype not in ("date", "number", "integer"):
+                                    self.add(f"{cp}.op", "between 只能用在日期或數字欄位", f"請在欄位「{cf}」加上 type: date 或 type: number")
+                                elif not isinstance(val, list) or len(val) != 2:
+                                    self.add(f"{cp}.value", "between 需要兩個值的清單：[起, 迄]")
+                                elif ftype == "date":
+                                    if parse_date(val[0]) is None or parse_date(val[1]) is None:
+                                        self.add(f"{cp}.value", "between 的日期格式不正確")
+                                else:
+                                    if parse_typed_number(val[0]) is None or parse_typed_number(val[1]) is None:
+                                        self.add(f"{cp}.value", "between 的上下限必須是數字")
+                            elif op in (DATE_OPS - {"between"}) and ftype != "date":
+                                self.add(f"{cp}.op", f"日期條件「{op}」只能用在 type: date 的欄位", f"請在欄位「{cf}」加上 type: date")
+                            elif op in (NUMBER_OPS - {"between"}) and ftype not in ("number", "integer"):
+                                self.add(f"{cp}.op", f"數字條件「{op}」只能用在 number 或 integer 欄位", f"請在欄位「{cf}」加上 type: number")
+                            elif op in ("regex", "not_regex"):
+                                err = check_regex(val)
+                                if err:
+                                    self.add(f"{cp}.value", err)
+                            elif op == "within":
+                                if not parse_within(str(val or "")):
+                                    self.add(f"{cp}.value", "within 格式必須像 7 days、2 weeks 或 3 months")
+                            elif op in ("before", "after"):
+                                if parse_date(val) is None:
+                                    self.add(f"{cp}.value", f"{op} 的日期格式不正確")
+                            elif op in ("gt", "gte", "lt", "lte"):
+                                if parse_typed_number(val) is None:
+                                    self.add(f"{cp}.value", f"{op} 的比較值必須是數字")
+                order = pick.get("order")
+                if order is not None:
+                    if not isinstance(order, dict):
+                        self.add("pick.order", "pick.order 必須是物件（{by: 欄位, desc: true}）")
+                    else:
+                        self.check_unknown_keys(order, ORDER_KEYS, "pick.order")
+                        by = order.get("by")
+                        if not isinstance(by, str) or (from_kind == "page" and by not in item_fields):
+                            self.add("pick.order.by", f"排序欄位「{by}」不在 items.fields 裡")
+                        if "desc" in order and not isinstance(order["desc"], bool):
+                            self.add("pick.order.desc", "desc 必須是 true 或 false")
+                if "limit" in pick and pick["limit"] is not None:
+                    if not isinstance(pick["limit"], int) or isinstance(pick["limit"], bool) or pick["limit"] < 1:
+                        self.add("pick.limit", "limit 必須是大於 0 的整數")
+                only_new = pick.get("only_new")
+                if only_new is not None:
+                    if not isinstance(only_new, dict):
+                        self.add("pick.only_new", "only_new 必須是物件（例如 {retry_failed: true}）")
+                    else:
+                        self.check_unknown_keys(only_new, ONLY_NEW_KEYS, "pick.only_new")
+                        if "retry_failed" in only_new and not isinstance(only_new["retry_failed"], bool):
+                            self.add("pick.only_new.retry_failed", "retry_failed 必須是 true 或 false")
+
+        # each
+        each = data.get("each")
+        all_fields = set(item_fields)
+        has_work = False
+        if not isinstance(each, list) or not each:
+            self.add("each", "each 至少要包含一個 read 或 download 動作")
+        else:
+            for idx, entry in enumerate(each):
+                ep = f"each[{idx}]"
+                if not isinstance(entry, dict) or len(entry) != 1:
+                    self.add(ep, "each 的每一項只能是 open、read 或 download")
+                    continue
+                kind, spec = next(iter(entry.items()))
+                if kind == "open":
+                    if not isinstance(spec, dict):
+                        self.add(f"{ep}.open", "open 必須是物件")
+                        continue
+                    self.check_unknown_keys(spec, OPEN_KEYS, f"{ep}.open")
+                    has_css = isinstance(spec.get("css"), str)
+                    has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
+                    if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
+                        self.add(f"{ep}.open.css", "css 必須是文字")
+                    if not has_field and not has_css:
+                        self.add(f"{ep}.open", "open 需要指定 field 或 css")
+                    elif spec.get("field") is not None and not isinstance(spec.get("field"), str):
+                        self.add(f"{ep}.open.field", "open.field 必須是文字")
+                    elif has_field and from_kind == "page" and spec["field"] not in all_fields:
+                        self.add(f"{ep}.open.field", f"欄位「{spec['field']}」不在 items.fields 裡")
+                    if "then" in spec and (not isinstance(spec["then"], str) or spec["then"] not in ("same", "tab", "none")):
+                        self.add(f"{ep}.open.then", "open.then 只能是 same、tab 或 none")
+                elif kind == "read":
+                    has_work = True
+                    if not isinstance(spec, dict) or not spec:
+                        self.add(f"{ep}.read", "read 至少要定義一個欄位")
+                        continue
+                    for rname, rspec in spec.items():
+                        self.check_field_spec(rspec, f"{ep}.read.{rname}")
+                        all_fields.add(str(rname))
+                elif kind == "download":
+                    has_work = True
+                    if not isinstance(spec, dict):
+                        self.add(f"{ep}.download", "download 必須是物件")
+                        continue
+                    self.check_unknown_keys(spec, DOWNLOAD_KEYS, f"{ep}.download")
+                    has_css = isinstance(spec.get("css"), str)
+                    has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
+                    if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
+                        self.add(f"{ep}.download.css", "css 必須是文字")
+                    if not has_css and not has_field:
+                        self.add(f"{ep}.download", "download 需要指定 css 或 field")
+                    elif spec.get("field") is not None and not isinstance(spec.get("field"), str):
+                        self.add(f"{ep}.download.field", "download.field 必須是文字")
+                    elif has_field and from_kind == "page" and spec["field"] not in all_fields:
+                        self.add(f"{ep}.download.field", f"欄位「{spec['field']}」不存在")
+                    if "filename" in spec and spec["filename"] is not None:
+                        if not isinstance(spec["filename"], str):
+                            self.add(f"{ep}.download.filename", "filename 必須是文字")
+                        else:
+                            self.check_template_vars(spec["filename"], f"{ep}.download.filename", all_fields, allow_orig=True)
+                    if "then" in spec and (not isinstance(spec["then"], str) or spec["then"] not in ("download", "same", "tab", "none")):
+                        self.add(f"{ep}.download.then", "download.then 只能是 download、same、tab 或 none")
+                else:
+                    hint = difflib.get_close_matches(str(kind), ["open", "read", "download"], n=1, cutoff=0.5)
+                    sug = f"你是不是想寫「{hint[0]}」？" if hint else "可用動作：open、read、download"
+                    self.add(f"{ep}.{kind}", f"不認得的動作「{kind}」", sug)
+            if not has_work:
+                self.add("each", "each 至少要包含一個 read 或 download 動作")
+
+        # output
+        output = data.get("output")
+        if output is not None:
+            if not isinstance(output, dict):
+                self.add("output", "output 必須是物件")
+            else:
+                self.check_unknown_keys(output, OUTPUT_KEYS, "output")
+                table = output.get("table")
+                if table is not None:
+                    if not isinstance(table, dict):
+                        self.add("output.table", "output.table 必須是物件")
+                    else:
+                        self.check_unknown_keys(table, TABLE_OUT_KEYS, "output.table")
+                        fname = table.get("file")
+                        if not isinstance(fname, str) or not fname.strip():
+                            self.add("output.table.file", "輸出檔名不能是空白")
+                        else:
+                            if "/" in fname or "\\" in fname or ".." in fname or DRIVE_RE.match(fname.strip()):
+                                self.add("output.table.file", "輸出檔名不能包含路徑分隔符或「..」", "請只寫檔名，例如 報表_{日期}.xlsx")
+                            self.check_template_vars(fname, "output.table.file", all_fields, allow_orig=False)
+                        cols = table.get("columns")
+                        if isinstance(cols, list):
+                            if not cols:
+                                self.add("output.table.columns", "columns 至少要有一個欄位")
+                            seen_cols: set[str] = set()
+                            for idx, col in enumerate(cols):
+                                c = str(col)
+                                if c in seen_cols:
+                                    self.add(f"output.table.columns[{idx}]", f"輸出欄名「{c}」重複了")
+                                seen_cols.add(c)
+                                if from_kind == "page" and c not in all_fields:
+                                    self.add(f"output.table.columns[{idx}]", f"欄位「{c}」不存在於 items 或 read")
+                        elif isinstance(cols, dict):
+                            if not cols:
+                                self.add("output.table.columns", "columns 至少要有一個欄位")
+                            seen_targets: set[str] = set()
+                            for src_col, dst_col in cols.items():
+                                if from_kind == "page" and str(src_col) not in all_fields:
+                                    self.add(f"output.table.columns.{src_col}", f"欄位「{src_col}」不存在於 items 或 read")
+                                d = str(dst_col)
+                                if d in seen_targets:
+                                    self.add(f"output.table.columns.{src_col}", f"輸出欄名「{d}」重複了")
+                                seen_targets.add(d)
+                        else:
+                            self.add("output.table.columns", "columns 必須是欄位名稱清單")
+                        tmpl = table.get("template")
+                        if tmpl is not None:
+                            self.check_rel_path(tmpl, "output.table.template", require_ext=".xlsx")
+
+        # run
+        run = data.get("run")
+        if run is not None:
+            if not isinstance(run, dict):
+                self.add("run", "run 必須是物件")
+            else:
+                self.check_unknown_keys(run, RUN_KEYS, "run")
+                if "trial" in run and (not isinstance(run["trial"], int) or isinstance(run["trial"], bool) or run["trial"] < 0):
+                    self.add("run.trial", "trial 必須是 0 以上的整數")
+                if "stop_after_failures" in run and (not isinstance(run["stop_after_failures"], int) or isinstance(run["stop_after_failures"], bool) or run["stop_after_failures"] < 1):
+                    self.add("run.stop_after_failures", "stop_after_failures 必須是大於 0 的整數")
+                if "delay_ms" in run and (not isinstance(run["delay_ms"], int) or isinstance(run["delay_ms"], bool) or run["delay_ms"] < 0):
+                    self.add("run.delay_ms", "delay_ms 必須是 0 以上的整數")
+
+        if self.problems:
+            return None
+        return BatchFlow.from_dict(data)
+
+
+def validate(yaml_text: str) -> BatchFlow | list[Problem]:
+    """驗證 flow.yaml。成功回傳 BatchFlow，失敗一次回傳全部 Problem 清單。"""
+    data, lines, load_problems = parse_yaml_with_lines(yaml_text)
+    if data is None and load_problems:
+        return load_problems
+    validator = _Validator(lines)
+    validator.problems.extend(load_problems)
+    flow = validator.validate_dict(data)
+    if validator.problems:
+        return validator.problems
+    assert flow is not None
+    return flow

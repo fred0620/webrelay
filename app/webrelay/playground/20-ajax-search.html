@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>不換頁 AJAX 搜尋（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/20-ajax-search.js" defer></script>
+</head>
+<body data-system="AJAX 搜尋測試">
+<main>
+  <h1>不換頁搜尋（延遲 1.5 秒更新）</h1>
+  <div class="toolbar">
+    <label for="q-input">關鍵字</label>
+    <input id="q-input" type="text" value="new">
+    <button id="q-btn" type="button" class="primary">搜尋</button>
+    <span id="q-state" class="hint">顯示初始舊資料。</span>
+  </div>
+  <table id="ajax-table" class="grid">
+    <thead><tr><th>編號</th><th>名稱</th></tr></thead>
+    <tbody id="ajax-body">
+      <tr><td>OLD-1</td><td>舊資料一</td></tr>
+      <tr><td>OLD-2</td><td>舊資料二</td></tr>
+    </tbody>
+  </table>
+</main>
+</body>
+</html>
