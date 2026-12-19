@@ -498,3 +498,11 @@ def test_page_cycle(collector, demo_url):
     batches = list(collector.collect(spec))
     assert [b.page for b in batches] == [1, 2, 3]
     assert not any(b.limit_reached for b in batches)
+
+
+def test_duplicate_key_first(collector, demo_url):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.set_content("<div><b>同名</b><i>first</i></div><div><b>同名</b><i>second</i></div>")
+    spec = ItemsSpec(row="div", fields={"name": FieldSpec(css="b")}, key=["name"])
+    rows = list(collector.collect(spec))[0].rows
+    assert collector.read_fields({"v": FieldSpec(css="i")}, item=Item(0, rows[0])) == {"v": "first"}

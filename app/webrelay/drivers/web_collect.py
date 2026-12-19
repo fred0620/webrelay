@@ -350,7 +350,7 @@ class WebCollectDriver:
             for row in batch.rows:
                 key = self._row_key(row, spec)
                 self._keys.append(key)
-                self._locations[key] = (batch.page, batch.page_url, scroll)
+                self._locations.setdefault(key, (batch.page, batch.page_url, scroll))
             yield batch
 
     def _collect_batches(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:

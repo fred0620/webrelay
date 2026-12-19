@@ -482,7 +482,7 @@
     const rows = queryAllDeep(selector).filter(isDataRow);
     const values = JSON.parse(collectBatch(selector, fields, 0, rows.length)).rows;
     const matches = rows.filter((_, i) => Object.keys(expected).every(k => values[i][k] === expected[k]));
-    return matches.length === 1 ? matches[0] : null;
+    return matches[0] || null;
   }
 
   function markRowTarget(identity, css, token) {
