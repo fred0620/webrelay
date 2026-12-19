@@ -220,6 +220,8 @@ def measure_driver(base: str, folder: Path, browser: str | None) -> tuple[list[R
         row = driver.locate(Cues(id="item-0003", label="項目 0003")).element.ref
         similar = _median_ms(lambda: driver.similar(row), 3)
 
+        button = driver.locate(Cues(id="target-btn", label="匯出清單")).element.ref
+        quiet_click = _median_ms(lambda: driver.act(button), 3)
         driver.start_watch(True)
 
         def wait_for_user() -> None:
@@ -243,6 +245,7 @@ def measure_driver(base: str, folder: Path, browser: str | None) -> tuple[list[R
         Result("open_polling_ms", "開啟一直在背景更新的網頁", polling, "毫秒", 3000),
         Result("polling_extra_ms", "　比一般網頁多等", max(0.0, polling - plain), "毫秒", 500),
         Result("locate_ms", "在 2,000 列的網頁找到一個按鈕", locate, "毫秒", 50),
+        Result("quiet_click_ms", "點不換頁的按鈕", quiet_click, "毫秒", 500),
         Result("similar_ms", "在 2,000 列的網頁找出同一排的項目", similar, "毫秒", 300),
         Result("idle_cpu_pct", "等你點選時的 CPU（Python＋Playwright）",
                idle_cpu["Python"] + idle_cpu["Playwright"], "%", 3),

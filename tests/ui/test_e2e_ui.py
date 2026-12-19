@@ -16,6 +16,7 @@ from werkzeug.serving import make_server  # noqa: E402
 import webrelay.server as server  # noqa: E402
 from webrelay import model  # noqa: E402
 from webrelay.contracts import fake  # noqa: E402
+from webrelay.drivers.browser import BrowserHost
 from webrelay.drivers import make_driver  # noqa: E402
 from webrelay.engine import Engine  # noqa: E402
 from webrelay.hub import Hub  # noqa: E402
@@ -37,8 +38,9 @@ def real(tmp_path, monkeypatch, browser):
     for name, element in fake.demo_dictionary().items():
         store.save_element(name, element)
     store.save_flow(flow)
-    engine = Engine(store, lambda system: make_driver(system, output_dir=output, headless=True), make_output(),
-                    tmp_path / "runs", output, user="test")
+    host = BrowserHost(root=tmp_path / "browser", headless=True)
+    engine = Engine(store, lambda system: make_driver(system, output_dir=output, headless=True, host=host),
+                    make_output(), tmp_path / "runs", output, user="test", host=host)
     server.configure(store, engine, Hub(engine, None), model)
     base = f"http://127.0.0.1:{port}"
     context = browser.new_context(viewport={"width": 400, "height": 860})
@@ -53,6 +55,7 @@ def real(tmp_path, monkeypatch, browser):
     if session is not None:
         session.stop()
         session.wait_until_ended(30)
+    engine.shutdown()
     context.close()
     server.configure(None, None, None, None)
     httpd.shutdown()
@@ -140,8 +143,9 @@ def test_edit_flow_in_sidebar_saves_and_highlights_validation_error(tmp_path, mo
     for name, element in fake.demo_dictionary().items():
         store.save_element(name, element)
     store.save_flow(flow)
-    engine = Engine(store, lambda system: make_driver(system, output_dir=output, headless=True), make_output(),
-                    tmp_path / "runs", output, user="test")
+    host = BrowserHost(root=tmp_path / "browser", headless=True)
+    engine = Engine(store, lambda system: make_driver(system, output_dir=output, headless=True, host=host),
+                    make_output(), tmp_path / "runs", output, user="test", host=host)
     server.configure(store, engine, Hub(engine, None), model)
     base = f"http://127.0.0.1:{port}"
     context = browser.new_context(viewport={"width": 400, "height": 860})
@@ -182,6 +186,7 @@ def test_edit_flow_in_sidebar_saves_and_highlights_validation_error(tmp_path, mo
         if session is not None:
             session.stop()
             session.wait_until_ended(30)
+        engine.shutdown()
         context.close()
         server.configure(None, None, None, None)
         httpd.shutdown()

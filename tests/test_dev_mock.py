@@ -173,3 +173,23 @@ def test_build_session_accepts_step(client, mock):
     assert res.status_code == 200
     assert mock.session.flow == "demo-orders" and mock.session.step == "s3"
 
+
+
+def test_browser_management(client):
+    assert client.get("/api/settings").json["browser"]["mode"] == "dedicated"
+    assert client.get("/api/tabs").json == []
+    choice = {"mode": "attached", "channel": "chrome"}
+    assert client.put("/api/settings", json={"browser": choice}).json["browser"] == choice
+    assert client.post("/api/browser/connect", json={"consent": True}).json["connected"]
+    assert client.get("/api/tabs").json[0]["host"] == "example.test"
+    assert client.post("/api/browser/clear", json={"confirm": True}).status_code == 200
+
+
+def test_no_host_service(monkeypatch, tmp_path):
+    from webrelay.engine import Engine
+    engine = Engine(None, None, None, tmp_path, tmp_path)
+    monkeypatch.setattr(server.services, "engine", engine)
+    try:
+        assert server.app.test_client().get("/api/settings").status_code == 503
+    finally:
+        engine.shutdown()

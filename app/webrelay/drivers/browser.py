@@ -127,9 +127,8 @@ class BrowserHost:
                     raise DriverError("無法連線，請確認瀏覽器授權和公司政策，或改用專用視窗。") from None
             else:
                 self.context = self._launch()
-                initial = self.context.pages
-                if len(initial) == 1 and initial[0].url == "about:blank":
-                    self.track(initial[0])
+                for restored in list(self.context.pages):
+                    self.track(restored)
             self.context.on("close", self._closed)
 
     def list_tabs(self):

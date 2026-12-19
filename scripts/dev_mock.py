@@ -377,6 +377,10 @@ class Mock:
                 self.delay = delay
             if point_delay is not None:
                 self.point_delay = point_delay
+            self.browser_settings = {"browser": {"mode": "dedicated", "channel": "msedge"},
+                                     "installed": ["msedge", "chrome"], "connected": False,
+                                     "recent_hosts": [], "first": True}
+            self.tabs = []
             self.flows = demo_flows()
             self.elements = demo_elements()
             old = self.elements["匯出"].cues
@@ -558,6 +562,49 @@ def make_app(mock: Mock | None = None) -> Flask:
     def web_file(name):
         return send_from_directory(WEB, name)
 
+    @app.route("/api/settings", methods=["GET", "PUT"])
+    def settings():
+        if request.method == "PUT":
+            body = request.get_json()
+            if "browser" in body:
+                mock.browser_settings.update(browser=body["browser"], connected=False)
+                mock.tabs = []
+            if body.get("recent_hosts") == []:
+                mock.browser_settings["recent_hosts"] = []
+        return jsonify(mock.browser_settings)
+
+    @app.get("/api/tabs")
+    def tabs():
+        return jsonify(mock.tabs)
+
+    @app.post("/api/browser/connect")
+    def connect():
+        if mock.browser_settings["browser"]["mode"] == "attached" and not request.get_json().get("consent"):
+            return error("請確認授權")
+        mock.tabs = [{"id": "tab1", "title": "示範查詢", "host": "example.test"}]
+        mock.browser_settings.update(connected=True, first=False)
+        return jsonify(mock.browser_settings)
+
+    @app.post("/api/browser/clear")
+    def clear_browser():
+        if mock.session and not mock.session.ended:
+            return error("流程進行中", 409)
+        if not request.get_json().get("confirm"):
+            return error("請先確認")
+        mock.tabs = []
+        mock.browser_settings.update(connected=False, first=True, recent_hosts=[])
+        return jsonify(mock.browser_settings)
+
+    @app.post("/api/browser/cookies/inspect")
+    def inspect_login():
+        if (request.get_json(silent=True) or {}).get("cancel"):
+            return jsonify(None)
+        return jsonify(token="mock", hosts=[{"host": "example.test", "count": 2}])
+
+    @app.post("/api/browser/cookies/import")
+    def import_login():
+        return jsonify(needs_login=[])
+
     @app.get("/api/flows")
     def flows():
         with mock.lock:
@@ -645,7 +692,15 @@ def make_app(mock: Mock | None = None) -> Flask:
                 mode = body.get("mode", "auto")
                 session = mock.start("run", run_script(found, len(rows), mode), rows=rows, mode=mode)
             elif body.get("kind") == "build":
-                session = mock.start("build", build_script(), flow=body.get("flow"), step=body.get("step"))
+                script = build_script()
+                if mock.tabs:
+                    for event in script:
+                        message = event["data"]
+                        if event["event"] == "message" and message["id"] == "m4":
+                            choices = [{"id": t["id"], "label": t["title"], "hint": t["host"]} for t in mock.tabs]
+                            message.update(kind="choices", text="要從哪個分頁開始？",
+                                           options=choices + [{"id": "paste", "label": "貼上網址"}])
+                session = mock.start("build", script, flow=body.get("flow"), step=body.get("step"))
             else:
                 return error("請求內容格式不正確")
         return jsonify({"id": "r1" if session.kind == "run" else "x1"})

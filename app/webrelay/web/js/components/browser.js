@@ -55,7 +55,7 @@ export function BrowserPanel() {
       attached && h("p", { className: "browser-note" }, warning),
       h("div", { className: "browser-row" },
         attached && h(Btn, { size: "small", onClick: () => change({ mode: "dedicated" }) }, "改用專用視窗"),
-        h(Btn, { size: "small", variant: "primary", disabled: busy || !data.installed.includes(choice.channel),
+        h(Btn, { size: "small", variant: "secondary", disabled: busy || !data.installed.includes(choice.channel),
           onClick: connect }, busy ? "處理中…" : attached ? "同意並連線" : "開啟專用視窗")),
       same && data.recent_hosts.length > 0 && h(Btn, { size: "small", disabled: busy,
         onClick: () => update(() => api.put("/api/settings", { recent_hosts: [] })) }, "清除最近網站"),
