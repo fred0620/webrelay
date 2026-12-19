@@ -1,12 +1,12 @@
 [project]
 name = "webrelay"
-version = "0.3.1"
+version = "0.4.0"
 description = "WebRelay"
 requires-python = ">=3.10,<3.14"
 dependencies = [
     "flask>=3.0",
     "openpyxl>=3.1",
-    "playwright>=1.48",
+    "playwright>=1.66",
     "psutil>=6",
     "pywebview>=5.3",
     "pywin32>=306 ; sys_platform == 'win32'",
@@ -17,7 +17,7 @@ dependencies = [
 dev = ["markdown>=3.5", "pytest>=8"]
 # 畫面測試（tests/ui）：用電腦上已有的 Edge 或 Chrome，不另外下載瀏覽器。
 # CI 映像檔沒有瀏覽器，所以不放在 dev；在自己的電腦用 uv run --project app --group ui pytest tests/ui 執行
-ui = ["playwright>=1.48"]
+ui = ["playwright>=1.66"]
 
 [tool.uv]
 package = false

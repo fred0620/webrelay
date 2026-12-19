@@ -495,3 +495,15 @@ def test_browser_panel_and_picker(open_page, screens, width):
     expect(page.get_by_text("貼上網址", exact=True)).to_be_visible()
     expect(page.get_by_text("示範查詢", exact=True)).to_be_visible()
     screens(page, f"browser-picker-{width}")
+
+def test_choose_login_file_with_keyboard(open_page):
+    page = open_page()
+    page.get_by_role("button", name="變更", exact=True).click()
+    page.get_by_role("button", name="其他… 帶入登入").click()
+    button = page.get_by_role("button", name="選擇檔案")
+    page.get_by_role("button", name="同意並從已開啟的瀏覽器選擇").press("Tab")
+    expect(button).to_be_focused()
+    assert button.evaluate("el => getComputedStyle(el).outlineStyle !== 'none'")
+    with page.expect_file_chooser() as chooser:
+        button.press("Enter")
+    chooser.value.set_files([])

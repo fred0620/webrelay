@@ -1011,3 +1011,20 @@ def test_locate_across_delayed_siblings(driver, demo_url, target):
     assert driver.locate(Cues(id=target), timeout=4).element.ref
     assert driver.page.url.endswith("?" + target)
     assert driver.close_popup()
+
+
+def test_import_cookie_scope_in_chrome(shared_browser, tmp_path):
+    from webrelay.drivers.browser import BrowserHost
+    host = BrowserHost(root=tmp_path, browser=shared_browser)
+    try:
+        host.connect()
+        host.context.route("**/*", lambda route: route.fulfill(body="ok", content_type="text/html"))
+        raw = b".one.test\tTRUE\t/\tTRUE\t0\ta\t1\n.other.test\tTRUE\t/\tTRUE\t0\tb\t2"
+        preview = host.login_import.inspect(host, raw)
+        host.login_import.apply(host, preview["token"], ["one.test"])
+        page = host.context.new_page()
+        for domain, expected in [("www.one.test", "a=1"), ("app.one.test", "a=1"), ("other.test", "")]:
+            page.goto("https://" + domain + "/")
+            assert page.evaluate("document.cookie") == expected
+    finally:
+        host.close()

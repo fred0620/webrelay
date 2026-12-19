@@ -132,3 +132,7 @@
 ## v0.4.0 瀏覽器
 
 所有瀏覽器操作在同一工作執行緒依序處理。流程中呼叫管理 API 會收到 409。GET /api/settings 提供 browser（mode、channel）、installed、recent_hosts、connected、first。PUT 同一路徑可更新 browser 或傳入空陣列清除 recent_hosts。POST /api/browser/connect 在 attached 模式需要明確的 consent=true。GET /api/tabs 只回傳一般網頁的 id、title、host，id 在下一次列舉或選擇後失效。POST /api/browser/clear 需要 confirm=true，清除目前選定的專用設定檔。
+
+### 登入匯入
+
+只在專用視窗使用。POST /api/browser/cookies/inspect 接受 application/octet-stream（UTF-8，最多 5 MB），或明確授權的 JSON 物件 source=browser、consent=true。檔案只回網站與筆數，瀏覽器只列 HTTPS 網站，選定前不讀取登入資料。回應含一次性 token，5 分鐘後失效。取消時傳 cancel=true 與原 token。POST /api/browser/cookies/import 接受 token 和 hosts，瀏覽器來源限一個網站，回傳 needs_login 網站清單。連線失敗而無法判斷的網站另列於 unverified。不得記錄或回傳 Cookie 值。
