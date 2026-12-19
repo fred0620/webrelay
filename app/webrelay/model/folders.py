@@ -551,13 +551,15 @@ class FlowFolderStore:
         log.info("移至回收區 id=%s", flow_id)
         return dest
 
+    def output_parent(self, group: str, flow_name: str) -> Path:
+        rel = Path(clean_group_path(group)) / clean_folder_name(flow_name)
+        return safe_subpath(self.output_dir, rel.as_posix())
+
     def output_dir_for(self, group: str, flow_name: str, now: datetime | None = None) -> Path:
         """`output/<group>/<flow name>/<YYYY-MM-DD_HHMMSS>/`，同名時加 ` (2)`。"""
         now = now or datetime.now()  # noqa: DTZ005
-        safe_group = clean_group_path(group)
-        safe_name = clean_folder_name(flow_name)
+        parent = self.output_parent(group, flow_name)
         stamp = now.strftime("%Y-%m-%d_%H%M%S")
-        parent = (self.output_dir / safe_group / safe_name) if safe_group else (self.output_dir / safe_name)
         candidate = parent / stamp
         n = 2
         while candidate.exists():

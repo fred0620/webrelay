@@ -54,6 +54,7 @@ export const flows = {
 };
 
 export const flows2 = {
+  openOutput: (id) => api.post(`/api/flows2/${enc(id)}/output/open`),
   get: (id) => api.get(`/api/flows2/${enc(id)}`),
   save: (id, body) => api.put(`/api/flows2/${enc(id)}`, body),
   del: (id) => api.del(`/api/flows2/${enc(id)}`),

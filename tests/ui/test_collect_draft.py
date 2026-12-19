@@ -95,6 +95,7 @@ def test_home_delete_flow(open_page):
     expect(page.get_by_text("廠商清單（未完成）")).to_be_visible()
     page.get_by_role("button", name="「廠商清單（未完成）」的更多操作").click()
     page.get_by_role("menuitem", name="刪除").click()
+    page.get_by_role("button", name="確認刪除").click()
     expect(page.get_by_text("廠商清單（未完成）")).to_have_count(0)
 
 
@@ -181,3 +182,43 @@ def test_collect_interactive_walkthrough(open_page):
     # 點收合摘要可重開該張卡片
     page.locator(".c-card--done").first.locator(".c-card__summary").click()
     expect(page.get_by_role("region", name="從哪裡開始？")).to_be_visible()
+
+
+def test_home_delete_confirmation(open_page, screens):
+    page = open_page()
+    deleted = []
+    page.on("request", lambda r: deleted.append(r.url) if r.method == "DELETE" else None)
+
+    def request_delete():
+        page.get_by_role("button", name="「課程檔案」的更多操作").click()
+        page.get_by_role("menuitem", name="刪除").click()
+
+    request_delete()
+    confirm = page.get_by_role("button", name="確認刪除")
+    expect(confirm).to_be_visible(timeout=1500)
+    _assert_layout_400(page)
+    screens(page, "v05-delete-400")
+    page.get_by_role("button", name="取消", exact=True).click()
+    expect(confirm).to_have_count(0)
+    request_delete()
+    page.keyboard.press("Escape")
+    expect(confirm).to_have_count(0)
+    assert deleted == []
+    request_delete()
+    confirm.click()
+    expect(page.get_by_role("button", name="「課程檔案」的更多操作")).to_have_count(0)
+    assert len(deleted) == 1 and deleted[0].endswith("/api/flows2/k3v9q2m7x4pd")
+
+
+def test_home_opens_flow_output(open_page):
+    page = open_page()
+    page.get_by_role("button", name="「各部門報表」的更多操作").click()
+    with page.expect_request("**/output/open") as req:
+        page.get_by_role("menuitem", name="開啟資料夾").click()
+    assert req.value.url.endswith("/api/flows2/f8m2c4p9q1xw/output/open")
+
+
+def test_home_existing_draft_badge(open_page):
+    page = open_page()
+    expect(page.get_by_text("有未完成的修改", exact=True)).to_be_visible(timeout=1500)
+    _assert_layout_400(page)

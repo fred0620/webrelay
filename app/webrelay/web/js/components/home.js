@@ -14,6 +14,7 @@ export function HomePanel({ onRun, onEdit, onCollect }) {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleteId, setDeleteId] = useState(null);
   const [menuId, setMenuId] = useState(null);
   const [expandedBroken, setExpandedBroken] = useState({});
   const [shareNote, setShareNote] = useState("");
@@ -26,16 +27,17 @@ export function HomePanel({ onRun, onEdit, onCollect }) {
   }, []);
 
   useEffect(() => {
-    if (!createOpen && !menuId) return undefined;
+    if (!createOpen && !menuId && !deleteId) return undefined;
     const onKey = (e) => {
       if (e.key === "Escape") {
         setCreateOpen(false);
         setMenuId(null);
+        setDeleteId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [createOpen, menuId]);
+  }, [createOpen, menuId, deleteId]);
 
   const buildLegacy = async (flowId) => {
     setBusy(true);
@@ -67,10 +69,14 @@ export function HomePanel({ onRun, onEdit, onCollect }) {
     setMenuId(null);
     setError("");
     try {
+      setBusy(true);
       await flows2.del(flow.id);
       setList((prev) => (prev || []).filter((item) => item.id !== flow.id));
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy(false);
+      setDeleteId(null);
     }
   };
 
@@ -140,13 +146,21 @@ export function HomePanel({ onRun, onEdit, onCollect }) {
             grp.items.map((flow) => h(FlowRow, {
               key: flow.id, flow, busy,
               menuOpen: menuId === flow.id,
-              onToggleMenu: () => setMenuId(menuId === flow.id ? null : flow.id),
+              onToggleMenu: () => { setDeleteId(null); setMenuId(menuId === flow.id ? null : flow.id); },
               brokenOpen: !!expandedBroken[flow.id],
               onToggleBroken: () => setExpandedBroken((prev) => ({ ...prev, [flow.id]: !prev[flow.id] })),
               onRun: () => (flow.kind === "collect" ? onCollect?.() : onRun(flow)),
               onEdit: () => (flow.kind === "collect" ? onCollect?.() : (onEdit ? onEdit(flow) : buildLegacy(flow.id))),
               onShare: () => shareFlow(flow),
-              onOpenFolder: () => { setMenuId(null); openOutput().catch((err) => setError(err.message)); },
+              onOpenFolder: () => {
+                setMenuId(null);
+                setError("");
+                const opening = flow.kind === "collect" ? flows2.openOutput(flow.id) : openOutput();
+                opening.catch((err) => setError(err.message));
+              },
+              confirming: deleteId === flow.id,
+              onRequestDelete: () => { setMenuId(null); setDeleteId(flow.id); },
+              onCancel: () => setDeleteId(null),
               onDelete: () => deleteFlow(flow),
             }))))))
         : h("div", { className: "empty" },
@@ -154,7 +168,17 @@ export function HomePanel({ onRun, onEdit, onCollect }) {
           h("p", { className: "empty__text" }, query ? "換個關鍵字試試，或清空搜尋欄。" : "按「建立新流程」，我會一步一步問你要做什麼。")));
 }
 
-function FlowRow({ flow, busy, menuOpen, onToggleMenu, brokenOpen, onToggleBroken, onRun, onEdit, onShare, onOpenFolder, onDelete }) {
+function FlowRow({ flow, busy, menuOpen, onToggleMenu, brokenOpen, onToggleBroken, onRun, onEdit, onShare, onOpenFolder,
+                   confirming, onRequestDelete, onCancel, onDelete }) {
+  if (confirming) {
+    return h("li", { className: "flow" },
+      h("div", { className: "flow__confirm", role: "group", "aria-label": "確認刪除流程" },
+        h("p", null, `要刪除「${flow.name}」嗎？`),
+        h("p", { className: "flow__sub" }, "流程會移到回收區，已產出的檔案會保留。"),
+        h("div", { className: "flow__confirm-actions" },
+          h(Btn, { size: "small", disabled: busy, onClick: onCancel, autoFocus: true }, "取消"),
+          h(Btn, { size: "small", disabled: busy, variant: "danger", onClick: onDelete }, "確認刪除"))));
+  }
   const last = flow.last_run;
   const [label, tone] = last ? LAST_RUN[last.status] || ["執行過", "neutral"] : [null, null];
   const legacy = flow.kind === "legacy" || (!flow.kind && flow.id !== undefined);
@@ -166,7 +190,8 @@ function FlowRow({ flow, busy, menuOpen, onToggleMenu, brokenOpen, onToggleBroke
     h("div", { className: "flow__body" },
       h("div", { className: "flow__name-row" },
         h("span", { className: "flow__name" }, flow.name),
-        flow.draft ? h(Badge, { tone: "neutral" }, "草稿") : null,
+        flow.draft ? h(Badge, { tone: "neutral" }, "草稿")
+          : flow.has_draft ? h(Badge, { tone: "warning" }, "有未完成的修改") : null,
         legacy ? h(Badge, { tone: "neutral" }, "舊版") : null),
       flow.broken
         ? h("div", { className: "flow__broken" },
@@ -188,5 +213,5 @@ function FlowRow({ flow, busy, menuOpen, onToggleMenu, brokenOpen, onToggleBroke
       menuOpen ? h("div", { className: "row-menu", role: "menu" },
         !legacy && !flow.broken ? h("button", { type: "button", role: "menuitem", className: "row-menu__item", onClick: onShare }, "分享") : null,
         h("button", { type: "button", role: "menuitem", className: "row-menu__item", onClick: onOpenFolder }, "開啟資料夾"),
-        !legacy ? h("button", { type: "button", role: "menuitem", className: "row-menu__item row-menu__item--danger", onClick: onDelete }, "刪除") : null) : null));
+        !legacy ? h("button", { type: "button", role: "menuitem", className: "row-menu__item row-menu__item--danger", onClick: onRequestDelete }, "刪除") : null) : null));
 }

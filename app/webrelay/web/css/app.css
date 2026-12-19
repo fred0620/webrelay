@@ -458,6 +458,8 @@ html[data-view="marks"] .ss-toast { box-shadow: none; }
 .flow__name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .flow__actions { position: relative; display: grid; grid-template-columns: auto auto; gap: 4px; align-items: center; justify-items: end; }
 .flow__actions > .flow__run { grid-column: 1 / -1; width: 100%; justify-content: center; }
+.flow__confirm { grid-column: 1 / -1; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.flow__confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .flow__broken { display: grid; gap: 6px; margin-top: 2px; }
 .flow__broken-btn {
   all: unset; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; cursor: pointer; border-radius: var(--ss-radius-sm);

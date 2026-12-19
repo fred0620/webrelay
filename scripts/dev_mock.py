@@ -136,7 +136,7 @@ V05_FLOWS = [
     {
         "id": "k3v9q2m7x4pd", "name": "課程檔案", "group": "", "kind": "collect", "system": "web",
         "steps": 3, "description": "每週下載 A 開頭且 3 個月內的課程講義",
-        "broken": False, "error": None, "problems": [], "draft": False,
+        "broken": False, "error": None, "problems": [], "draft": False, "has_draft": True,
         "updated_at": _now(0, 16, 4), "updated_by": None,
         "last_run": {"status": "done", "ended_at": _now(0, 16, 4)},
     },
@@ -876,6 +876,10 @@ def make_app(mock: Mock | None = None) -> Flask:
         if not re.fullmatch(r"[\w-]+\.png", name):
             return error("找不到這個頁面", 404)
         return Response(SCREENSHOT, mimetype="image/png")
+
+    @app.post("/api/flows2/<flow_id>/output/open")
+    def open_flow_output(flow_id):
+        return jsonify({"ok": True, "id": flow_id})
 
     @app.post("/api/output/open")
     def open_output():
