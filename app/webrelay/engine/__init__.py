@@ -2,7 +2,7 @@
 
 Engine 實作 contracts.ports.Engine：開始建立精靈（start_build）或執行（start_run），
 同時只允許一個進行中的 session。Session 用有腳本的對話引導使用者，所有 driver 呼叫都在
-session 自己的工作執行緒上（見 session.py 的說明）。
+引擎共用的工作執行緒上（見 session.py 的說明）。
 
 檔案：
 - session.py   共用基礎：執行緒、回答佇列、訊息、標記、快照、測試輔助
@@ -18,6 +18,8 @@ session 自己的工作執行緒上（見 session.py 的說明）。
 """
 from __future__ import annotations
 
+import time
+import queue
 import threading
 from pathlib import Path
 from typing import Literal
@@ -98,7 +100,7 @@ class Engine:
     """實作 contracts.ports.Engine。"""
 
     def __init__(self, store: FlowStore, drivers: DriverFactory, outputs: ExcelOutput,
-                 runs_dir: Path, output_dir: Path, user: str = "", read_rows=None):
+                 runs_dir: Path, output_dir: Path, user: str = "", read_rows=None, host=None):
         self.store = store
         self.drivers = drivers
         self.outputs = outputs
@@ -108,15 +110,49 @@ class Engine:
         self.read_rows = read_rows   # Source → [{欄名: 值}]（Excel 來源；整合層提供）
         self._lock = threading.Lock()
         self._session: Session | None = None
+        self._host = host
+        self._jobs = queue.Queue()
+        self._worker = None
+        self._closing = False
+        self._next_pump = 0.0
+
+    def pump(self):
+        if self._host and time.monotonic() >= self._next_pump:
+            self._host.pump()
+            self._next_pump = time.monotonic() + 0.24
+
+    def _work(self):
+        try:
+            while True:
+                try:
+                    job = self._jobs.get(timeout=0.25 if self._host else None)
+                except queue.Empty:
+                    self.pump()
+                    continue
+                if job is None:
+                    break
+                threading.current_thread().name = f"webrelay-{job.id}"
+                try:
+                    job._run_thread()
+                finally:
+                    job._done.set()
+                    threading.current_thread().name = "webrelay-worker"
+                    del job
+        finally:
+            if self._host:
+                self._host.close()
 
     def shutdown(self, timeout: float = 15) -> None:
         """工具要結束（側邊欄被關掉）：停止進行中的 session，建立中的自動存草稿，等它關掉驅動（有上限）。"""
-        session = self.current()
-        if session is None:
-            return
-        session.closing = True
-        session.stop()
-        session._thread.join(timeout)  # noqa: SLF001 同一個套件
+        with self._lock:
+            if not self._closing:
+                self._closing = True
+                if self._session and not self._session.ended:
+                    self._session.closing = True
+                    self._session.stop()
+                self._jobs.put(None)
+        if self._worker and threading.current_thread() is not self._worker:
+            self._worker.join(timeout)
 
     def current(self) -> Session | None:
         with self._lock:
@@ -144,11 +180,16 @@ class Engine:
 
     def _start(self, make) -> Session:
         with self._lock:
+            if self._closing:
+                raise RuntimeError("工具正在關閉")
             if self._session is not None and not self._session.ended:
                 raise RuntimeError(BUSY)
             session = make()
             self._session = session
-        session.start()
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._work, name="webrelay-worker", daemon=True)
+                self._worker.start()
+            session.start()
         return session
 
     def _finished(self, session: Session) -> None:

@@ -1,7 +1,7 @@
 """網頁驅動：用 Playwright（同步 API）操作電腦上已有的 Edge 或 Chrome，實作 contracts.driver.Driver。
 
-- 開瀏覽器：依序試指定的執行檔（browser 參數）、環境變數 WEBRELAY_BROWSER、Edge、Chrome；不下載瀏覽器。
-- 每次 open／reset 開新的 browser context（下載允許、錄製腳本只在這個 context 有效），reset 關掉舊的。
+- BrowserHost 管理專用視窗；open／reset 先開新分頁再關掉工具建立的舊分頁。
+- 登入資料由專用設定檔保存，錄製只安裝在工具操作的分頁。
 - 掃描與操作頁面用 _web_scan.js（經 evaluate 傳入，不是頁面 inline script，不受網站 CSP 影響）。
   掃描時在元素上設 data-webrelay-ref；ref 在同一個驅動裡不會重複使用，頁面換了就找不到，丟 NotFound。
 - 座標換算（螢幕實體像素）、線索比對、按鍵名稱、檔名去重在 _web_logic.py（純函式）。
@@ -19,7 +19,6 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -29,7 +28,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
-from playwright.sync_api import sync_playwright
+from .browser import BrowserHost
 
 from ..contracts.driver import (
     Ambiguous,
@@ -130,7 +129,7 @@ CLICK_POINT_JS = """async (ref) => {
   if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { fallback: true };
   const hit = document.elementFromPoint(x, y);
   if (!hit || (hit !== el && !el.contains(hit))) return { fallback: true };
-  return { x, y };
+  return { x, y, href: el.closest("a[href]")?.href };
 }"""
 MUT_INSTALL_JS = """([debounceMs, maxWaitMs]) => {
   const key = "__webrelayMut";
@@ -264,20 +263,15 @@ class WebDriver:
 
     system = "web"
 
-    def __init__(self, output_dir: Path | None = None, headless: bool = False, browser: Any = None):
+    def __init__(self, output_dir: Path | None = None, headless: bool = False, browser: Any = None,
+                 host: BrowserHost | None = None):
         if output_dir is None:
             from .. import paths
             output_dir = paths.OUTPUT
         self.output_dir = Path(output_dir)
         self.headless = headless
-        self._browser_path: str | None = None
-        self._browser: Any = None
-        self._owns_browser = True
-        if browser is not None and not isinstance(browser, (str, os.PathLike)):
-            self._browser, self._owns_browser = browser, False
-        elif browser is not None:
-            self._browser_path = str(browser)
-        self._pw: Any = None
+        self._owns_host = host is None
+        self._host = host or BrowserHost(headless=headless, browser=browser)
         self._context: Any = None
         self._page: Any = None
         self._thread: int | None = None
@@ -286,11 +280,12 @@ class WebDriver:
         self._events: list[tuple[Any, dict]] = []
         self._watching = False
         self._intercept = False
-        self._record_installed = False
+        self._record_installed = set()
         self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
         self._click_seq: int = 0
         self._click_time: float = 0.0
+        self._click_href = None
         self._last_locate_full_scans: int = 0
 
     # ---------- 內部：瀏覽器與頁面 ----------
@@ -299,51 +294,42 @@ class WebDriver:
         if self._thread is not None and self._thread != threading.get_ident():
             raise DriverError("網頁驅動只能在同一個工作執行緒使用")
 
-    def _ensure_browser(self) -> Any:
-        if self._browser is not None and self._browser.is_connected():
-            return self._browser
-        if not self._owns_browser:
-            raise DriverError("瀏覽器已經關閉，請重新開始")
-        if self._pw is None:
-            try:
-                self._pw = sync_playwright().start()
-            except Exception:  # noqa: BLE001 例如在 asyncio 事件迴圈裡呼叫
-                log.warning("無法啟動 Playwright")
-                raise DriverError("無法啟動瀏覽器控制元件") from None
-        attempts = logic.launch_attempts(self._browser_path, dict(os.environ))
-        self._browser = logic.launch_first(self._pw.chromium.launch, attempts, headless=self.headless)
-        log.info("瀏覽器已開啟 attempts=%d", len(attempts))
-        return self._browser
-
-    def _close_context(self) -> None:
-        context, self._context, self._page = self._context, None, None
+    def _release_page(self) -> None:
+        self.stop_watch()
+        if self._context is not None:
+            self._context.remove_listener("page", self._on_page)
+        self._context = self._page = None
         self._ref_frames.clear()
         self._events.clear()
         self._watching = self._intercept = False
-        self._record_installed = False
+        self._record_installed = set()
         self._popup_openers.clear()
         self._click_opener = None
         self._click_seq = 0
         self._click_time = 0.0
-        if context is not None:
-            try:
-                context.close()
-            except Exception:  # noqa: BLE001 已經關掉了
-                pass
 
-    def _new_context(self) -> None:
-        self._close_context()
-        browser = self._ensure_browser()
+    def _new_page(self) -> None:
+        self._release_page()
         self._thread = threading.get_ident()
-        options: dict[str, Any] = {"accept_downloads": True}
-        if not self.headless:
-            options["no_viewport"] = True   # 網頁跟著視窗大小走，move_window 之後才排得好
-        context = browser.new_context(**options)
-        context.on("page", self._on_page)
-        self._context = context
-        self._page = context.new_page()
+        self._page = self._host.fresh_page()
+        self._context = self._page.context
+        self._context.on("page", self._on_page)
 
     def _on_page(self, page: Any) -> None:
+        try:
+            owner = page.opener()
+        except PlaywrightError:
+            return
+        # noopener 沒有來源分頁，必須同時符合剛才的連結與點擊時間。
+        linked = (owner is None and self._click_opener is not None
+                  and self._click_href and page.url == self._click_href
+                  and time.monotonic() - self._click_time <= 10)
+        if not linked and owner not in self._host.pages:
+            return
+        self._host.track(page)
+        if self._watching:
+            self._install_record(page)
+
         def _on_close(_=None, p=page):
             self._popup_openers.pop(p, None)
             if self._click_opener is p:
@@ -351,15 +337,8 @@ class WebDriver:
 
         page.on("close", _on_close)
         if not self._watching and self._click_opener is not None and not self._click_opener.is_closed():
-            try:
-                opener = page.opener()
-            except PlaywrightError:
-                opener = None
             group = (self._click_opener, self._click_seq)
-            # <a target="_blank" rel="noopener"> 會讓 page.opener() 回傳 None；
-            # 10 秒內的視窗視為同一次點擊開啟（含一次點擊開多個分頁與延遲 1.5s），非點擊動作會清除 _click_opener。
-            same_group = opener is not None and self._popup_openers.get(opener) == group
-            if opener is self._click_opener or same_group or (time.monotonic() - self._click_time) <= 10.0:
+            if linked or owner is self._click_opener or self._popup_openers.get(owner) == group:
                 self._popup_openers[page] = group
         self._page = page   # 網站開了新分頁時，之後的操作跟著新分頁
 
@@ -373,7 +352,7 @@ class WebDriver:
         if self._context is None:
             raise DriverError("瀏覽器還沒開啟，請先開啟起點網頁")
         if self._page is None or self._page.is_closed():
-            pages = [p for p in self._context.pages if not p.is_closed()]
+            pages = [p for p in self._context.pages if p in self._host.pages and not p.is_closed()]
             if not pages:
                 raise DriverError("瀏覽器視窗已經關閉，請重新開始")
             self._page = pages[-1]
@@ -504,32 +483,24 @@ class WebDriver:
     @_guarded("打不開起點網頁")
     def open(self, start: Start, timeout: float = 30) -> None:
         self._click_opener = None
-        self._new_context()
+        self._new_page()
         self._goto(start, timeout)
         log.info("網頁已開啟")
 
     @_guarded("無法回到起點網頁")
     def reset(self, start: Start, timeout: float = 30) -> None:
         self._click_opener = None
-        self._new_context()   # 會先關掉舊的 context
+        self._new_page()
         self._goto(start, timeout)
         log.info("網頁已重開")
 
     def close(self) -> None:
-        """關掉 context、自己開的瀏覽器與 Playwright。重複呼叫不會出錯。"""
-        self._close_context()
-        if self._owns_browser and self._browser is not None:
-            try:
-                self._browser.close()
-            except Exception:  # noqa: BLE001
-                pass
-            self._browser = None
-        if self._pw is not None:
-            try:
-                self._pw.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            self._pw = None
+        """結束錄製，常駐視窗由引擎在工具退出時關閉。"""
+        try:
+            self._release_page()
+        finally:
+            if self._owns_host:
+                self._host.close()
 
     @_guarded("等待網頁時發生錯誤")
     def wait_ready(self, timeout: float = 30) -> None:
@@ -835,12 +806,16 @@ class WebDriver:
             if pt is None:
                 raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
             if not pt.get("fallback"):
+                self._click_href = pt.get("href")
                 self.page.mouse.click(float(pt["x"]), float(pt["y"]))
                 return
-        self._handle(ref).click(timeout=10000)
+        handle = self._handle(ref)
+        self._click_href = handle.evaluate("el => el.closest('a[href]')?.href")
+        handle.click(timeout=10000)
 
     @_guarded("無法點擊")
     def click(self, ref: str) -> None:
+        self._click_href = None
         self._click_seq += 1
         self._click_opener = self.page
         self._click_time = time.monotonic()
@@ -903,15 +878,17 @@ class WebDriver:
         log.info("下載完成 bytes=%d", target.stat().st_size)
         return target
 
+    def _install_record(self, page):
+        if page not in self._record_installed:
+            page.expose_binding(REPORT_BINDING, self._on_report)
+            page.add_init_script(script=RECORD_SCRIPT)
+            self._record_installed.add(page)
+
     def _ensure_record(self) -> None:
-        """只在真的要錄製或指元素時才安裝錄製腳本，避免一般執行被每次點擊拖慢。"""
-        if self._context is None:
-            return
-        if not self._record_installed:
-            self._context.expose_binding(REPORT_BINDING, self._on_report)
-            self._context.add_init_script(script=RECORD_SCRIPT)
-            self._record_installed = True
-        for page in [p for p in self._context.pages if not p.is_closed()]:
+        for page in list(self._host.pages):
+            if page.is_closed():
+                continue
+            self._install_record(page)
             for frame in page.frames:
                 try:
                     frame.evaluate(RECORD_SCRIPT)
@@ -922,7 +899,7 @@ class WebDriver:
         """在目前分頁的每個框架更新錄製與攔截狀態（只傳兩個布林值）。"""
         if self._context is None:
             return
-        for page in [p for p in self._context.pages if not p.is_closed()]:
+        for page in list(self._record_installed):
             for frame in page.frames:
                 try:
                     frame.evaluate(
@@ -1027,7 +1004,7 @@ class WebDriver:
             return False
         page = self._page
         if page is None or page.is_closed():
-            open_pages = [p for p in self._context.pages if not p.is_closed()]
+            open_pages = [p for p in self._context.pages if p in self._host.pages and not p.is_closed()]
             if not open_pages:
                 return False
             page = open_pages[-1]

@@ -62,6 +62,7 @@ def live(tmp_path, monkeypatch):
         if message is not None and "草稿" in message["text"]:
             _answer(client, message, "no")
         session.wait_until_ended(30)
+    engine.shutdown()
     server.configure(None, None, None, None)
     httpd.shutdown()
 
@@ -381,28 +382,16 @@ def test_acceptance_1_demo_pdf_list_5_items_under_5s(live, monkeypatch):
     _setup_pdf_flow(live, "/demo/02-list.html")
     # 預先測過瀏覽器啟動時間：此驗收衡量執行本身（排除單次 Chromium 冷啟動）
     started_at: list[float] = []
-    orig_factory = live.engine.drivers
+    from webrelay.drivers.browser import BrowserHost
+    launch = BrowserHost._launch
 
-    def timed_factory(system):
-        drv = orig_factory(system)
-        orig_open = drv.open
+    def timed_launch(host):
+        context = launch(host)
+        if not started_at:
+            started_at.append(time.monotonic())
+        return context
 
-        def wrapped_open(start, timeout=30):
-            orig_ensure = drv._ensure_browser  # noqa: SLF001
-
-            def ensure_then_mark():
-                b = orig_ensure()
-                if not started_at:
-                    started_at.append(time.monotonic())
-                return b
-
-            drv._ensure_browser = ensure_then_mark  # noqa: SLF001
-            return orig_open(start, timeout=timeout)
-
-        drv.open = wrapped_open
-        return drv
-
-    monkeypatch.setattr(live.engine, "drivers", timed_factory)
+    monkeypatch.setattr(BrowserHost, "_launch", timed_launch)
     resp = live.client.post("/api/session", json={"kind": "run", "flow": live.flow.id, "rows": [{}], "mode": "auto"})
     assert resp.status_code == 200, resp.get_json()
     session = live.engine._session  # noqa: SLF001

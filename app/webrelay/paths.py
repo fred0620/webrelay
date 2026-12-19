@@ -21,6 +21,7 @@ APP = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("APP_HOME") or APP.parent).resolve()
 
 WORKSPACE = HOME / "workspace"
+BROWSER = WORKSPACE / "browser"
 OUTPUT = WORKSPACE / "output"        # 匯出給使用者的檔案
 LOGS = WORKSPACE / "logs"            # 操作與錯誤紀錄，不含資料內容
 UPLOADS = WORKSPACE / "uploads"      # 暫存，結束時清除

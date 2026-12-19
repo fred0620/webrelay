@@ -119,3 +119,14 @@ uv run --project app python scripts/build_release.py     # 打包
   - 刪掉 `_web_scan.js` 沒有人呼叫的模式：`mut_install`、`mut_wait`、`mut_stop`、`highlight`、`intercept`、`rect`。
   - `docs/specs/0.5.0.md` §5 第 11 點與驗收 A16b：按搜尋後網頁不換頁、表格晚一點才更新時，會讀到舊資料。0.3 就有這個問題，留到 0.5.0 處理。
   - **沒有驗證**：Windows、Edge、SAP、真實網站。**下一步**：另一個 agent 驗收、負責人合併並發布 0.3.1，照 `docs/windows-test-checklist.md` 第 11 節在公司電腦測。0.4.0 開始前需要負責人回報 `RemoteDebuggingAllowed`。
+
+## 2026-12-19　v0.4.0 PR 1 本機開發
+
+- 負責人指定先本機開發。依 GitHub main 05c31e0 的檔案建立本機基準。feat/browser-host 已實作常駐工作執行緒、專用設定檔、分頁重設、手動關閉後重開和離開時收尾，見 ADR-0003。尚未推送或發布。
+- 獨立檢查跑過 30 項引擎與組裝測試。依回饋處理初始空白頁、noopener 連結、bench 結束時關閉引擎。新增 tests/test_browser_host.py，更新 reset 整合測試。
+- 本機 Python 3.12、Playwright 1.65.2。排除 UI、真瀏覽器測試檔及後端端對端測試檔後，514 項通過、2 項跳過、2 項排除。排除項為真實重啟與 bench 錯誤訊息。後者因沙箱禁止監聽本機埠而失敗，模擬 make_server 後單測通過。Chrome 與 Chromium 均未能在沙箱內啟動。
+- 待驗收：完整測試、benchmark、雙流程共用瀏覽器、登入重啟、縮放、網站權限、UI 異常退出與殘留程序。公司電腦 RemoteDebuggingAllowed、Windows、Edge、SSO 尚未確認。接續工作見 docs/specs/0.4.0.md §8 PR 2–4。
+
+### 驗收修正 #17
+
+清除專用視窗啟動時還原的分頁，改以 BrowserHost 計時並保留五秒門檻。真實 Chrome 結果見 PR 留言。
