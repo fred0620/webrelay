@@ -136,3 +136,44 @@
 ### 登入匯入
 
 只在專用視窗使用。POST /api/browser/cookies/inspect 接受 application/octet-stream（UTF-8，最多 5 MB），或明確授權的 JSON 物件 source=browser、consent=true。檔案只回網站與筆數，瀏覽器只列 HTTPS 網站，選定前不讀取登入資料。回應含一次性 token，5 分鐘後失效。取消時傳 cancel=true 與原 token。POST /api/browser/cookies/import 接受 token 和 hosts，瀏覽器來源限一個網站，回傳 needs_login 網站清單。連線失敗而無法判斷的網站另列於 unverified。不得記錄或回傳 Cookie 值。
+
+## v0.5.0 批次抓資料合約
+
+### 1. 資料結構（`app/webrelay/contracts/batch.py`）
+
+新流程（`flow.yaml`，`webrelay: 1`）與 0.3 舊流程（`*.json`）並存，互不覆蓋：
+
+- 流程模型：`BatchFlow`（`webrelay`、`id`、`description`、`system`、`start`、`items`、`pick`、`each`、`output`、`run`）。顯示名稱取自資料夾名稱，`flow.yaml` 不含 `name`。
+- `items`：`ItemsSpec`（`from` → Python 屬性 `from_kind`: `page`｜`list`、`row`、`frame`、`fields: dict[str, FieldSpec]`、`more: MoreSpec | None`、`source: ListSource | None`、`url`、`key: list[str]`）。
+- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。
+- `MoreSpec`：`next`＋`max_pages`，或 `scroll: true`＋`max_items`。
+- `ListSource`：`kind`（`paste`｜`excel`）、`path`（相對流程資料夾）、`sheet`。
+- `pick`：`PickSpec`（`mode`: `all`｜`rules`｜`ask`、`match`: `all`｜`any`、`where: list[Condition]`、`order: OrderSpec | None`、`limit: int | None`、`only_new: OnlyNewSpec | None`）。
+- `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。
+- `output`：`OutputSpec`（`table: TableOutputSpec | None`）；`TableOutputSpec` 含 `file`、`columns`（清單或對照字典）、`template`（相對流程資料夾的 `.xlsx`）。
+- `run`：`RunSpec`（`trial`、`stop_after_failures`、`delay_ms`）。
+- 驗證與結果：`Problem(path, line, message, suggestion)`、`ItemStatus`（`pending`｜`running`｜`ok`｜`failed`｜`skipped`｜`undecided`）、`Item`、`ItemResult`。
+- 驅動合約：`BatchDriver` Protocol（`open_url`、`collect`、`infer_row`、`open_item`、`close_item`、`read_fields`、`download_item`、`fetch_url`、`list_snapshot`、`wait_list_change`、`login_needed`、`wait_for_login`、`close`）與輔助資料 `InferredList`、`CollectedBatch`、`FetchResult`、`ListSnapshot`。
+
+### 2. HTTP API（`docs/specs/0.5.0.md` §6）
+
+| 方法 | 路徑 | 請求 | 回應 |
+|---|---|---|---|
+| GET | `/api/flows` | — | 同時回傳舊版（`kind: "legacy"`）與新版資料夾流程（`kind: "collect"`, `group`, `broken`, `problems`, `draft`, `description`） |
+| GET | `/api/flows2/<id>` | — | `{id, name, group, yaml, flow, broken, problems, draft, files}` |
+| PUT | `/api/flows2/<id>` | `{yaml, name?, group?}` | `{id, name, group, flow, yaml}`；驗證失敗 400 `{error, problems}`；執行中 409 |
+| DELETE | `/api/flows2/<id>` | — | `{ok}`（資料夾移至 `workspace/trash/`，不刪 `workspace/output/`）；執行中 409 |
+| POST | `/api/flows/check` | `{yaml}` | `{ok, flow?, problems}` |
+| POST | `/api/preview` | `{yaml, rows, history?, today?}` | `{items, counts, duplicate_count, cleaning, filenames, problems?}` |
+| POST | `/api/flows2/<id>/share` | `{preview?: bool}` | `preview=true` 回傳內容清單（含 `start_url`、固定值、`files`）；否則回傳 ZIP |
+| POST | `/api/flows2/import` | ZIP bytes（最多 100 MB、200 檔），query 可帶 `group`、`name` | `{id, name, group, flow}`；路徑越界或驗證失敗 400 |
+| POST | `/api/flows2/<id>/history/clear` | `{confirm: true}` | `{ok}` |
+| GET | `/api/runs/<id>/items` | `?status=&offset=&limit=` | `{total, offset, limit, items}` |
+
+### 3. SSE 事件
+
+在既有 `EventName` 新增：
+
+- `progress`：批次執行計數器（`total`、`done`、`ok`、`failed`、`skipped`、`undecided`、`current`），每秒最多 5 次。
+- `items`：有變動的列（`list[ItemResult]`），只送增量。
+

@@ -33,6 +33,7 @@ RUNS = WORKSPACE / "runs"            # 每次執行的紀錄與截圖（只在�
 
 EXAMPLES = APP / "examples"
 MANUAL = APP / "user-guide.html"
+FLOW_SPEC = APP / "flow-spec.md"
 GUIDES = {"user-guide.html", "update-guide.html"}  # 工具裡可以開啟的說明文件
 
 
