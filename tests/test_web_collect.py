@@ -834,10 +834,11 @@ def test_inline_query_values(collector, demo_url, tmp_path, fragment, wait, equa
     expected = [(c, "公司" + ("A" if equal and c == "B" else c)) for c in "ABCD"]
     actual = []
     for trial in (True, False):
-        if fragment:
-            flow.run.between_items = "reload"
+        if not trial and not fragment:
+            # 舊版試跑可能已經把同頁查詢記成 stay。
+            flow.run.between_items = "stay"
         result = _run_steps(collector, tmp_path, flow, "ABCD", run=str(trial), trial=trial)
-        assert result.results, result
+        assert result.ok == 4 and flow.run.between_items == "reload", result
         actual.append([(r.values["代碼"], r.values.get("公司")) for r in result.results])
     assert actual == [expected, expected]
 
