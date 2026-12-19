@@ -11,6 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from .. import paths
+from .login_import import LoginImport
 from ..contracts.driver import DriverError
 
 
@@ -49,6 +50,7 @@ class BrowserHost:
         self.recent = []
         self.settings_file = None
         self.recorders = {}
+        self.login_import = LoginImport()
 
     def load(self, path):
         self.settings_file = path
@@ -220,6 +222,7 @@ class BrowserHost:
             page.on("popup", self.track)
 
     def pump(self):
+        self.login_import.expire()
         context = self.context
         if context is None:
             return
@@ -236,6 +239,7 @@ class BrowserHost:
                 self._closed(context)
 
     def close(self):
+        self.login_import.discard()
         if self.mode == "attached":
             for tab in list(self.pages):
                 with suppress(Exception):
