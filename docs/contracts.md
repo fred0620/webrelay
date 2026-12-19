@@ -159,12 +159,13 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/flows` | — | 同時回傳舊版（`kind: "legacy"`）與新版資料夾流程（`kind: "collect"`, `group`, `broken`, `problems`, `draft`, `description`） |
-| GET | `/api/flows2/<id>` | — | `{id, name, group, yaml, flow, broken, problems, draft, files}` |
+| GET | `/api/flows` | — | 同時回傳舊版（`kind: "legacy"`）與新版資料夾流程（`kind: "collect"`, `group`, `broken`, `problems`, `draft`, `has_draft`, `description`） |
+| GET | `/api/flows2/<id>` | — | `{id, name, group, yaml, flow, broken, problems, draft, has_draft, files}` |
 | PUT | `/api/flows2/<id>` | `{yaml, name?, group?}` | `{id, name, group, flow, yaml}`；驗證失敗 400 `{error, problems}`；執行中 409 |
 | DELETE | `/api/flows2/<id>` | — | `{ok}`（資料夾移至 `workspace/trash/`，不刪 `workspace/output/`）；執行中 409 |
 | POST | `/api/flows/check` | `{yaml}` | `{ok, flow?, problems}` |
 | POST | `/api/preview` | `{yaml, rows, history?, today?}` | `{items, counts, duplicate_count, cleaning, filenames, problems?}` |
+| POST | `/api/flows2/<id>/output/open` | — | 依流程代號開啟該流程的輸出資料夾，不接受客戶端指定路徑 |
 | POST | `/api/flows2/<id>/share` | `{preview?: bool}` | `preview=true` 回傳內容清單（含 `start_url`、固定值、`files`）；否則回傳 ZIP |
 | POST | `/api/flows2/import` | ZIP bytes（最多 100 MB、200 檔），query 可帶 `group`、`name` | `{id, name, group, flow}`；路徑越界或驗證失敗 400 |
 | POST | `/api/flows2/<id>/history/clear` | `{confirm: true}` | `{ok}` |

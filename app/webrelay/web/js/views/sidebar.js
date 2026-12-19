@@ -15,6 +15,7 @@ import { DictionaryPanel } from "../components/dictionary.js";
 import { HomePanel } from "../components/home.js";
 import { RunForm } from "../components/runform.js";
 import { FlowEditor } from "../components/editor.js";
+import { CollectBuilder } from "../components/collect-builder.js";
 import { DialogPanel } from "./dialog.js";
 import { ScreenToast } from "./marks.js";
 
@@ -87,17 +88,22 @@ function Header({ s, wide, setWide, setError }) {
 }
 
 function HomeBody() {
+  const params = new URLSearchParams(window.location.search);
+  const startCollect = params.get("draft") === "collect";
+  const startCard = parseInt(params.get("card") || "1", 10) || 1;
   const [tab, setTab] = useState("flows");
   const [runFlow, setRunFlow] = useState(null);
   const [editFlow, setEditFlow] = useState(null);
+  const [collecting, setCollecting] = useState(startCollect);
   return h("div", { className: "sidebar__main" },
     h("nav", { className: "sidebar__tabs" },
       h(TabBar, { label: "首頁分頁", value: tab, onChange: setTab, tabs: [{ value: "flows", label: "流程" }, { value: "dict", label: "字典" }] })),
     h("div", { className: "sidebar__content", id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}` },
       tab === "dict" ? h(DictionaryPanel, null)
-        : runFlow ? h(RunForm, { flow: runFlow, onBack: () => setRunFlow(null) })
-          : editFlow ? h(FlowEditor, { flow: editFlow, onBack: () => setEditFlow(null) })
-            : h(HomePanel, { onRun: setRunFlow, onEdit: setEditFlow })));
+        : collecting ? h(CollectBuilder, { initialCard: startCard, onBack: () => setCollecting(false) })
+          : runFlow ? h(RunForm, { flow: runFlow, onBack: () => setRunFlow(null) })
+            : editFlow ? h(FlowEditor, { flow: editFlow, onBack: () => setEditFlow(null) })
+              : h(HomePanel, { onRun: setRunFlow, onEdit: setEditFlow, onCollect: () => setCollecting(true) })));
 }
 
 function SessionBody({ s, wide }) {

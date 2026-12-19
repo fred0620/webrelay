@@ -888,12 +888,22 @@ def run_screenshot(run_id, name):
 
 @app.post("/api/output/open")
 def output_open():
-    """用檔案總管開產出資料夾。只開這個固定的資料夾。"""
+    return _open_output_dir(paths.OUTPUT)
+
+
+@app.post("/api/flows2/<flow_id>/output/open")
+def flow_output_open(flow_id):
+    entry = _get_folder_flow(flow_id)
+    return _open_output_dir(_need_folders().output_parent(entry.group, entry.name))
+
+
+def _open_output_dir(folder):
+    """只開由伺服器決定的輸出目錄。"""
     import subprocess
     import sys
 
-    paths.OUTPUT.mkdir(parents=True, exist_ok=True)
-    target = str(paths.OUTPUT)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = str(folder)
     if sys.platform == "win32":
         os.startfile(target)  # noqa: S606 固定的本機資料夾
     elif sys.platform == "darwin":

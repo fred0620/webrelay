@@ -2,6 +2,14 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.5.0 驗收修正 #25–#28
+
+#28 首頁在原列確認刪除，可取消或按 Esc。新版「開啟資料夾」由伺服器依流程代號查出分組與流程名稱，只開該流程的輸出目錄。既有流程有草稿時顯示「有未完成的修改」。已更新 `tests/ui/screens/v05-home-{400,720}.png`，新增 `v05-delete-400.png`。首頁、假伺服器與資料夾測試 38 項通過，未在 Windows 上實際叫出檔案總管。
+
+整串 Linux Chromium 測試 712 通過、1 項 Windows 換版測試略過、1 項失敗。`tests/test_web_driver_browser.py::test_locate_missing_element_2000_rows_scan_cap_and_low_cpu` 在持續修改畫面時量到 4 次完整掃描，上限為 3。修正前的 `ad30e7d` 整組瀏覽器測試亦重現，未調整門檻。
+
+**停在 Claude 驗收。** #24 未改。通過後才做 5b，含同名欄位檢查，從一開始就用遞迴模型與執行器。5b、5c 各自停等驗收。5d 僅做假資料對話與卡片，附 400px、720px、浮動對話框、多層畫面等負責人確認。以 #29 修訂規格為準。所有 PR 保持開啟，#28 的建立、執行與修改仍是示意畫面。
+
 #27 驗收修正：plan.jsonl 保存原選取結果，依辨認欄續跑與重跑。登入期間保留明細頁；補回日期、序號、缺值、換頁逾時決策、上限警告與失敗狀態，未勾選時拒絕 ask。規則、輸出、執行器及 Chromium 驅動測試 63 項通過，含反向九份下載和停止。停止監看使用鎖定版 Playwright 的內部事件迴圈，升級須重驗。Windows 待驗。
 
 #26 驗收修正：重新查找及核對辨認欄，分頁須內容變更且穩定 300ms，逾時交給執行器；登入檢查看明細分頁。Chromium 驗證正反序九份內容、虛擬清單、慢換頁與登入，連同資料夾及頁碼測試 36 項通過。
@@ -199,6 +207,21 @@ ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖�
 - 同步修補 `drivers/web_collect.py`（`open_url()` 與 `wait_for_login()` 沿用原分頁避免清掉 `sessionStorage`）、`playground/js/13-newtab-list.js` 支援 `?count=20`（上限 50，保留預設 5 筆行為），並於 `contracts/fake.py` 加入 `FakeBatchDriver`。
 - 測試：`tests/test_batch_outputs.py`＋`tests/test_batch_run.py` **11 passed in 19.44s**；`build_release.py` 與 `networkidle` 檢查通過。未驗證：Windows、Edge、SAP GUI、真實網站。
 
-
-
-
+### PR 5 `feat/collect-ui-draft`（**停在這裡，待負責人確認截圖**）
+- 新增 `app/webrelay/web/js/components/collect-builder.js`（v0.5.0 網頁抓資料 6 張卡片草稿，使用假資料）：`從哪裡開始？`、`找到 42 筆，對嗎？`、`要哪幾筆？`、`每一筆要做什麼？`、`要交出什麼？`、`先試 3 筆`；支援單行收合摘要重開、內嵌 `規則` YAML 編輯切換（附行號與註解不保留提示）、`其他…`、條件列（切換欄位自動重設運算子與值）、動態「無法判斷」篩選、「只抓上次之後新增的」與清除紀錄、清理步驟新增／上移／下移／移除與前 3 筆預覽、變數按鈕插入與即時檔名預覽、試跑結果表與存檔確認。
+- 改寫 `app/webrelay/web/js/components/home.js`（分組白色卡片 `常用流程`／`財務`／`行政`、搜尋、`草稿`／`舊版`／`這個流程檔有問題` 展開原因、`⋯` 選單含 `分享`／`開啟資料夾`／`刪除` 與 `Escape` 關閉、`建立新流程` 展開 `網頁抓資料`／`其他（舊版）`），保留 0.3 舊版流程、字典與建立對話不動。
+- 同步更新 `app/webrelay/web/js/api.js`、`icon.js`、`ui.js`（`SelectField` `ariaLabel`）、`views/sidebar.js`（`?draft=collect&card=1..6`）、`css/app.css`（Stageshow `light` `--ss-*` token）、`scripts/dev_mock.py`（假流程與 v0.5.0 API，`CSP` 與 `server.py` 完全一致）、`tests/test_dev_mock.py`、`tests/ui/test_frontend.py`、`tests/ui/test_collect_draft.py`、`tests/ui/screens/sidebar-home.png` 與 8 張 `tests/ui/screens/v05-*.png` 截圖。
+- **獨立驗收修補（PR 1–5）**：第一輪 `research` 審查找出 0 Critical、9 Major、11 Minor；已依序在各自 PR 分支修補並重排推送（`feat/rules` `c6e6265`、`feat/flow-folders` `e4d7dd3`、`feat/collect` `4b33c24`、`feat/batch-run` `842ea49`）：
+  1. PR 1：未知 YAML tag（`!!foo`）回 `Problem` 不再丟 `ConstructorError`；複合 `key_hash` 先切 `\x1f` 再 normalize；補 `BatchDriver.download_item(..., name_resolver=)` 合約；修補 `webrelay: true`／不可雜湊值／`css: ""`／`from: list` 免 `css`／`items.source.path` `.xlsx`／`output.table.file` 越界／2 位數年份 `03/04/05` 歧義／`{date: fmt}` 優先序。
+  2. PR 2：`/api/preview` 補齊 `items` 與 `duplicate_count` 對齊 `docs/contracts.md` 並傳入 `flow_name`；`folders.py` 改用 SHA-256 穩定損毀代號、排除 symlink、`get()` 優先回正常流程、重複名稱錯誤不露資料夾名、ZIP 略過無尾 `/` 目錄項。
+  3. PR 3：中文合計列 `TOTAL_RE` 不再依賴 `\b`；`read_fields`／`download_item` 在 `on_detail=False` 時依 `item.row_ref` 鎖定該列；`more.scroll` 掃描超過 500 列且長批次尚未到底不誤判停滯（`14-lazy.js` 支援 `?batch=` 預設 15）；`open_item` 改用 `on("page")` 監聽與 `finally` 清理、支援 `host.track(tab)`、`then: "none"` 留原頁；點擊下載先存 `.tmp-dl-*` 檢查非空與非 HTML 再原子改名。
+  4. PR 4：點擊下載透過 `name_resolver` 保留瀏覽器 `suggested_filename` 作為 `{原檔名}`；`rerun_failed_from` 將沿用結果寫入新 `items.jsonl` 並略過新出現的項目；`outputs/batch.py` 寫入第 2 列前先快照樣式；補齊 `on_detail`、`close_item` 保護與 `urlsplit` 檔名處理。
+  5. 複審 subagent 結論：**PASS**（0 Critical、0 Major）。
+- **最終驗證（`feat/collect-ui-draft`）**：
+  - `uv run --project app --group ui pytest tests -q`：**676 passed, 1 skipped**（Linux 略過 Windows PowerShell 換版測試，耗時 352.55 s）。
+  - `uv run --project app --group ui python scripts/ui_check.py --force`：**28 passed**（57.65 s）。
+  - `PYTHONPATH=app uv run --project app python -m webrelay bench`：**全部 14 項在上限內**：一般 5 份 PDF **4.5 s**（≤5 s）、輪詢 **4.6 s**（≤10 s）、新分頁 **4.8 s**（殘留 **1 個** ≤1）、開瀏覽器 1.1 s、開輪詢頁 **121 ms**（多等 **0 ms** ≤500 ms）、`locate` **12 ms**（≤50 ms）、不換頁點擊 **269 ms**（≤500 ms）、`similar` **118 ms**（≤300 ms）、`collect_2000_ms` **195 ms**（≤300 ms）、等待 CPU **1.7%**（≤3%）、缺項瀏覽器 CPU **7.5%**（≤15%）、記憶體 **219 MB**（≤250 MB）。
+  - `scripts/build_release.py`：`dist/webrelay-0.4.0.zip`（1.1 MB，SHA256 `c3dc6a9024d88789f53cfe70858f60b11bcabfe1efc45aedd4d58b58e14fe347`）。
+  - `app/` 無 `networkidle`；`app/pyproject.toml` 維持 `0.4.0`、`CHANGELOG.md` 未改（留待 PR 7）。
+- **未驗證**：Windows 實機、Edge、SAP GUI、真實網站、WebView2 記憶體。
+- **下一步（停等關卡）**：請負責人檢視 PR 5 的 8 張 `v05-*.png` 截圖（400px 與 720px）並確認外觀與流程文案；確認後再開始 PR 6（`feat/collect-wire`）與 PR 7（`feat/collect-release`）。合併順序：PR #24 → #25 → #26 → #27 → PR 5。

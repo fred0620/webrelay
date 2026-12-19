@@ -248,6 +248,14 @@ def test_v05_http_apis(env, monkeypatch):
         # create via PUT /api/flows2/<id>
         resp = client.put("/api/flows2/new123456789", json={"name": "講義下載", "group": "課程", "yaml": _sample_yaml("new123456789")})
         assert resp.status_code == 200, resp.get_json()
+        opened = []
+        monkeypatch.setattr("subprocess.Popen", lambda args: opened.append(Path(args[-1])))
+        monkeypatch.setattr(os, "startfile", lambda path: opened.append(Path(path)), raising=False)
+        other = store.save(_sample_yaml("xyz123456789"), name="講義下載", group="其他")
+        for flow_id in ("new123456789", other.id):
+            assert client.post(f"/api/flows2/{flow_id}/output/open", json={}).status_code == 200
+        assert opened == [tmp / "output" / group / "講義下載" for group in ("課程", "其他")]
+        assert all(path.is_dir() and not list(path.iterdir()) for path in opened)
         # GET /api/flows 同時列舊版與新版
         all_flows = client.get("/api/flows").get_json()
         kinds = {f["id"]: f["kind"] for f in all_flows}
