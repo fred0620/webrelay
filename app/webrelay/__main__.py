@@ -15,7 +15,7 @@ import argparse
 import platform
 import sys
 
-REQUIRED = ("flask", "openpyxl", "playwright", "psutil", "webview")  # 新增套件時加在這裡
+REQUIRED = ("flask", "openpyxl", "playwright", "psutil", "regex", "webview", "yaml")  # 新增套件時加在這裡
 
 
 def _command_doctor(_args) -> int:

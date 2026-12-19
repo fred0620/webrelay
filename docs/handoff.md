@@ -163,3 +163,13 @@ uv run --project app python scripts/build_release.py     # 打包
 本機 macOS，Python 3.12、Playwright 1.65.2，指定已安裝的 Google Chrome。六項必修都有先失敗的回歸測試。六個相關測試檔排除實機重啟後 43 項通過。完整 pytest tests 結果為 541 通過、2 失敗、1 設定錯誤、77 跳過。Chrome 啟動收到 SIGABRT，專用視窗重啟測試失敗。沙箱拒絕綁定 127.0.0.1，造成速度測試錯誤訊息測試失敗與示範站台 fixture 錯誤。跳過項涵蓋無法啟動或偵測瀏覽器的測試與 Windows 換版測試。
 
 ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖。bench 在建立本機伺服器時被拒絕，沒有計時結果。請在能啟動 Chrome 和監聽本機埠的環境用鎖定版 Playwright 1.66.0 重跑全部測試，檢視 400 和 720 px 的設定、清除確認、分頁選擇截圖，以及不換頁點擊 500 ms 和五份 PDF 五秒門檻。
+
+## 2026-12-19　v0.5.0 堆疊開發（PR 1–5，停在 PR 5 截圖確認）
+
+### PR 1 `feat/rules`
+- 新增 `pyyaml`（MIT）與 `regex`（Apache-2.0），並確認 `uv.lock` 含 Windows `win_amd64` wheel；同步更新 `app/webrelay/__main__.py` 的 `REQUIRED`。
+- 先更新 `docs/contracts.md`，再新增 `app/webrelay/contracts/batch.py` 並在 `contracts/messages.py` 新增 `progress`、`items` SSE 事件。
+- 新增純函式規則層 `app/webrelay/rules/`（無檔案 I/O、無瀏覽器／Flask／openpyxl 依賴）：安全 YAML 載入與行號追蹤（擋 anchor/alias/tag/重複鍵/>200 KB）、完整驗證一次回報所有問題（含 typo 建議）、西元／民國日期與歧義格式判斷、三值邏輯條件與篩選順序、清理步驟與型別轉換（`00123` 保留文字）、變數與安全 URL 樣板展開、`regex` 500 字元與 1 秒逾時保護。
+- 新增 `app/flow-spec.md`（含 3 個通過驗證的完整範例），加入 `paths.FLOW_SPEC` 與 `scripts/build_release.py` 發布白名單。
+- 測試：`tests/test_rules.py` 涵蓋 A11、A12、範例驗證與資安邊界；`doctor` 與 `build_release.py` 確認通過。未升版號、未改 `CHANGELOG.md`（留到 PR 7）。未驗證：Windows、Edge、SAP、真實網站。
+

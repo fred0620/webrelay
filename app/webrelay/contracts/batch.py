@@ -1,0 +1,633 @@
+"""v0.5.0 批次抓資料流程的資料結構與驅動合約（docs/specs/0.5.0.md）。
+
+流程檔是 flow.yaml（`webrelay: 1`），與 0.3 的 JSON 流程並存。
+本檔只定形狀與 Protocol；驗證、條件、清理、變數展開在 rules/ 實作。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, Literal, Protocol, runtime_checkable
+
+FieldType = Literal["text", "number", "integer", "date"]
+ItemStatus = Literal["pending", "running", "ok", "failed", "skipped", "undecided"]
+FromKind = Literal["page", "list"]
+PickMode = Literal["all", "rules", "ask"]
+MatchMode = Literal["all", "any"]
+ThenMode = Literal["same", "tab", "none", "download"]
+
+
+def _clean_dict(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in data.items() if v is not None and v != [] and v != {}}
+
+
+@dataclass
+class Problem:
+    """YAML 或流程設定的一個問題。一次回報全部問題，不中途停止。"""
+    path: str = ""
+    line: int | None = None
+    message: str = ""
+    suggestion: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _clean_dict({
+            "path": self.path,
+            "line": self.line,
+            "message": self.message,
+            "suggestion": self.suggestion,
+        })
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Problem":
+        return cls(
+            path=str(data.get("path", "")),
+            line=int(data["line"]) if data.get("line") is not None else None,
+            message=str(data.get("message", "")),
+            suggestion=str(data["suggestion"]) if data.get("suggestion") is not None else None,
+        )
+
+
+@dataclass
+class StartSpec:
+    url: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _clean_dict({"url": self.url})
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "StartSpec":
+        return cls(url=data.get("url"))
+
+
+@dataclass
+class FieldSpec:
+    """一個要讀取或清理的欄位。css 為空字串 "" 代表列元素本身。"""
+    css: str = ""
+    attr: str | None = None
+    type: FieldType = "text"
+    format: str | None = None
+    clean: list[Any] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"css": self.css}
+        if self.attr:
+            out["attr"] = self.attr
+        if self.type and self.type != "text":
+            out["type"] = self.type
+        if self.format:
+            out["format"] = self.format
+        if self.clean:
+            out["clean"] = list(self.clean)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FieldSpec":
+        return cls(
+            css="" if data.get("css") is None else str(data.get("css")),
+            attr=data.get("attr"),
+            type=data.get("type") or "text",
+            format=data.get("format"),
+            clean=list(data.get("clean") or []),
+        )
+
+
+@dataclass
+class MoreSpec:
+    """分頁或往下捲動載入更多。"""
+    next: str | None = None
+    max_pages: int | None = None
+    scroll: bool = False
+    max_items: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        if self.scroll:
+            return _clean_dict({"scroll": True, "max_items": self.max_items})
+        return _clean_dict({"next": self.next, "max_pages": self.max_pages})
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "MoreSpec":
+        return cls(
+            next=data.get("next"),
+            max_pages=data.get("max_pages"),
+            scroll=bool(data.get("scroll", False)),
+            max_items=data.get("max_items"),
+        )
+
+
+@dataclass
+class ListSource:
+    """from: list 的來源。path 必須是流程資料夾底下的相對路徑。"""
+    kind: Literal["paste", "excel"] = "paste"
+    path: str | None = None
+    sheet: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _clean_dict({"kind": self.kind, "path": self.path, "sheet": self.sheet})
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ListSource":
+        return cls(kind=data.get("kind") or "paste", path=data.get("path"), sheet=data.get("sheet"))
+
+
+@dataclass
+class ItemsSpec:
+    """要處理哪些項目。YAML 鍵名是 `from`，Python 屬性是 `from_kind`。"""
+    from_kind: FromKind = "page"
+    row: str | None = None
+    frame: str | None = None
+    fields: dict[str, FieldSpec] = field(default_factory=dict)
+    more: MoreSpec | None = None
+    source: ListSource | None = None
+    url: str | None = None
+    key: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"from": self.from_kind}
+        if self.from_kind == "page":
+            if self.row is not None:
+                out["row"] = self.row
+            if self.frame:
+                out["frame"] = self.frame
+            if self.fields:
+                out["fields"] = {k: v.to_dict() for k, v in self.fields.items()}
+            if self.more is not None:
+                out["more"] = self.more.to_dict()
+        else:
+            if self.source is not None:
+                out["source"] = self.source.to_dict()
+            if self.url is not None:
+                out["url"] = self.url
+            if self.fields:
+                out["fields"] = {k: v.to_dict() for k, v in self.fields.items()}
+        if self.key:
+            out["key"] = list(self.key)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ItemsSpec":
+        fields_raw = data.get("fields") or {}
+        more_raw = data.get("more")
+        source_raw = data.get("source")
+        return cls(
+            from_kind=data.get("from") or "page",
+            row=data.get("row"),
+            frame=data.get("frame"),
+            fields={k: FieldSpec.from_dict(v) for k, v in fields_raw.items()},
+            more=MoreSpec.from_dict(more_raw) if isinstance(more_raw, dict) else None,
+            source=ListSource.from_dict(source_raw) if isinstance(source_raw, dict) else None,
+            url=data.get("url"),
+            key=list(data.get("key") or []),
+        )
+
+
+@dataclass
+class Condition:
+    field: str = ""
+    op: str = ""
+    value: Any = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"field": self.field, "op": self.op}
+        if self.value is not None:
+            out["value"] = self.value
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Condition":
+        return cls(field=str(data.get("field", "")), op=str(data.get("op", "")), value=data.get("value"))
+
+
+@dataclass
+class OrderSpec:
+    by: str = ""
+    desc: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"by": self.by, "desc": bool(self.desc)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OrderSpec":
+        return cls(by=str(data.get("by", "")), desc=bool(data.get("desc", False)))
+
+
+@dataclass
+class OnlyNewSpec:
+    retry_failed: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"retry_failed": bool(self.retry_failed)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OnlyNewSpec":
+        return cls(retry_failed=bool(data.get("retry_failed", False)))
+
+
+@dataclass
+class PickSpec:
+    mode: PickMode = "all"
+    match: MatchMode = "all"
+    where: list[Condition] = field(default_factory=list)
+    order: OrderSpec | None = None
+    limit: int | None = None
+    only_new: OnlyNewSpec | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"mode": self.mode}
+        if self.where:
+            out["match"] = self.match
+            out["where"] = [c.to_dict() for c in self.where]
+        elif self.mode == "rules":
+            out["match"] = self.match
+            out["where"] = []
+        if self.order is not None:
+            out["order"] = self.order.to_dict()
+        if self.limit is not None:
+            out["limit"] = self.limit
+        if self.only_new is not None:
+            out["only_new"] = self.only_new.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PickSpec":
+        order_raw = data.get("order")
+        only_new_raw = data.get("only_new")
+        return cls(
+            mode=data.get("mode") or "all",
+            match=data.get("match") or "all",
+            where=[Condition.from_dict(c) for c in (data.get("where") or [])],
+            order=OrderSpec.from_dict(order_raw) if isinstance(order_raw, dict) else None,
+            limit=data.get("limit"),
+            only_new=OnlyNewSpec.from_dict(only_new_raw) if isinstance(only_new_raw, dict) else None,
+        )
+
+
+@dataclass
+class OpenAction:
+    field: str | None = None
+    css: str | None = None
+    then: Literal["same", "tab", "none"] = "tab"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"open": _clean_dict({"field": self.field, "css": self.css, "then": self.then})}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OpenAction":
+        return cls(field=data.get("field"), css=data.get("css"), then=data.get("then") or "tab")
+
+
+@dataclass
+class ReadAction:
+    fields: dict[str, FieldSpec] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"read": {k: v.to_dict() for k, v in self.fields.items()}}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ReadAction":
+        return cls(fields={k: FieldSpec.from_dict(v) for k, v in data.items()})
+
+
+@dataclass
+class DownloadAction:
+    css: str | None = None
+    field: str | None = None
+    filename: str | None = None
+    then: Literal["download", "same", "tab", "none"] = "download"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"download": _clean_dict({
+            "css": self.css,
+            "field": self.field,
+            "filename": self.filename,
+            "then": self.then,
+        })}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "DownloadAction":
+        return cls(
+            css=data.get("css"),
+            field=data.get("field"),
+            filename=data.get("filename"),
+            then=data.get("then") or "download",
+        )
+
+
+EachAction = OpenAction | ReadAction | DownloadAction
+
+
+@dataclass
+class TableOutputSpec:
+    file: str = ""
+    columns: list[str] | dict[str, str] = field(default_factory=list)
+    template: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "file": self.file,
+            "columns": list(self.columns) if isinstance(self.columns, list) else dict(self.columns),
+            "template": self.template,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TableOutputSpec":
+        cols = data.get("columns")
+        if isinstance(cols, dict):
+            columns: list[str] | dict[str, str] = {str(k): str(v) for k, v in cols.items()}
+        else:
+            columns = [str(c) for c in (cols or [])]
+        return cls(file=str(data.get("file", "")), columns=columns, template=data.get("template"))
+
+
+@dataclass
+class OutputSpec:
+    table: TableOutputSpec | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"table": self.table.to_dict()} if self.table is not None else {}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OutputSpec":
+        table_raw = data.get("table")
+        return cls(table=TableOutputSpec.from_dict(table_raw) if isinstance(table_raw, dict) else None)
+
+
+@dataclass
+class RunSpec:
+    trial: int = 3
+    stop_after_failures: int = 3
+    delay_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "trial": int(self.trial),
+            "stop_after_failures": int(self.stop_after_failures),
+            "delay_ms": int(self.delay_ms),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RunSpec":
+        return cls(
+            trial=3 if data.get("trial") is None else int(data["trial"]),
+            stop_after_failures=3 if data.get("stop_after_failures") is None else int(data["stop_after_failures"]),
+            delay_ms=0 if data.get("delay_ms") is None else int(data["delay_ms"]),
+        )
+
+
+@dataclass
+class BatchFlow:
+    """新版批次抓資料流程（flow.yaml）。沒有 name 欄位，顯示名稱取自資料夾名稱。"""
+    webrelay: int = 1
+    id: str = ""
+    description: str | None = None
+    system: Literal["web"] = "web"
+    start: StartSpec | None = None
+    items: ItemsSpec = field(default_factory=ItemsSpec)
+    pick: PickSpec = field(default_factory=PickSpec)
+    each: list[EachAction] = field(default_factory=list)
+    output: OutputSpec | None = None
+    run: RunSpec = field(default_factory=RunSpec)
+
+    def all_field_names(self) -> list[str]:
+        """清單與 read 階段定義的所有欄位名稱（保持順序、不重複）。"""
+        names: list[str] = []
+        seen: set[str] = set()
+        for k in self.items.fields:
+            if k not in seen:
+                seen.add(k)
+                names.append(k)
+        for k in self.items.key:
+            if k and k not in seen:
+                seen.add(k)
+                names.append(k)
+        for action in self.each:
+            if isinstance(action, ReadAction):
+                for k in action.fields:
+                    if k not in seen:
+                        seen.add(k)
+                        names.append(k)
+        return names
+
+    def field_types(self) -> dict[str, FieldType]:
+        types: dict[str, FieldType] = {k: v.type for k, v in self.items.fields.items()}
+        for action in self.each:
+            if isinstance(action, ReadAction):
+                for k, v in action.fields.items():
+                    types[k] = v.type
+        return types
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"webrelay": self.webrelay, "id": self.id}
+        if self.description:
+            out["description"] = self.description
+        out["system"] = self.system
+        if self.start is not None and self.start.url:
+            out["start"] = self.start.to_dict()
+        out["items"] = self.items.to_dict()
+        out["pick"] = self.pick.to_dict()
+        out["each"] = [a.to_dict() for a in self.each]
+        if self.output is not None and self.output.table is not None:
+            out["output"] = self.output.to_dict()
+        out["run"] = self.run.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "BatchFlow":
+        each: list[EachAction] = []
+        for entry in data.get("each") or []:
+            if not isinstance(entry, dict):
+                continue
+            if "open" in entry:
+                each.append(OpenAction.from_dict(entry["open"]))
+            elif "read" in entry:
+                each.append(ReadAction.from_dict(entry["read"]))
+            elif "download" in entry:
+                each.append(DownloadAction.from_dict(entry["download"]))
+        start_raw = data.get("start")
+        output_raw = data.get("output")
+        return cls(
+            webrelay=int(data.get("webrelay", 1)),
+            id=str(data.get("id", "")),
+            description=data.get("description"),
+            system=data.get("system") or "web",
+            start=StartSpec.from_dict(start_raw) if isinstance(start_raw, dict) else None,
+            items=ItemsSpec.from_dict(data.get("items") or {}),
+            pick=PickSpec.from_dict(data.get("pick") or {}),
+            each=each,
+            output=OutputSpec.from_dict(output_raw) if isinstance(output_raw, dict) else None,
+            run=RunSpec.from_dict(data.get("run") or {}),
+        )
+
+
+@dataclass
+class Item:
+    """從清單收集到的一筆項目（或貼上/Excel 清單的一列）。"""
+    index: int
+    raw: dict[str, str] = field(default_factory=dict)
+    key: str = ""
+    key_values: list[str] = field(default_factory=list)
+    page_url: str | None = None
+    row_ref: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "raw": dict(self.raw),
+            "key": self.key,
+            "key_values": list(self.key_values),
+            "page_url": self.page_url,
+            "row_ref": self.row_ref,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Item":
+        return cls(
+            index=int(data.get("index", 0)),
+            raw={str(k): str(v) for k, v in (data.get("raw") or {}).items()},
+            key=str(data.get("key", "")),
+            key_values=[str(v) for v in (data.get("key_values") or [])],
+            page_url=data.get("page_url"),
+            row_ref=data.get("row_ref"),
+        )
+
+
+@dataclass
+class ItemResult:
+    """單筆項目的執行狀態與結果，寫入 items.jsonl 與結果表。"""
+    index: int
+    key: str = ""
+    key_values: list[str] = field(default_factory=list)
+    status: ItemStatus = "pending"
+    reason: str | None = None
+    values: dict[str, Any] = field(default_factory=dict)
+    raw_values: dict[str, str] = field(default_factory=dict)
+    flagged: dict[str, str] = field(default_factory=dict)
+    files: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    started_at: str | None = None
+    ended_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "index": self.index,
+            "key": self.key,
+            "key_values": list(self.key_values),
+            "status": self.status,
+        }
+        if self.reason:
+            out["reason"] = self.reason
+        if self.values:
+            out["values"] = {
+                k: (v.isoformat() if hasattr(v, "isoformat") and not isinstance(v, str) else v)
+                for k, v in self.values.items()
+            }
+        if self.raw_values:
+            out["raw_values"] = dict(self.raw_values)
+        if self.flagged:
+            out["flagged"] = dict(self.flagged)
+        if self.files:
+            out["files"] = list(self.files)
+        if self.notes:
+            out["notes"] = list(self.notes)
+        if self.started_at:
+            out["started_at"] = self.started_at
+        if self.ended_at:
+            out["ended_at"] = self.ended_at
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ItemResult":
+        return cls(
+            index=int(data.get("index", 0)),
+            key=str(data.get("key", "")),
+            key_values=[str(v) for v in (data.get("key_values") or [])],
+            status=data.get("status") or "pending",
+            reason=data.get("reason"),
+            values=dict(data.get("values") or {}),
+            raw_values={str(k): str(v) for k, v in (data.get("raw_values") or {}).items()},
+            flagged={str(k): str(v) for k, v in (data.get("flagged") or {}).items()},
+            files=[str(f) for f in (data.get("files") or [])],
+            notes=[str(n) for n in (data.get("notes") or [])],
+            started_at=data.get("started_at"),
+            ended_at=data.get("ended_at"),
+        )
+
+
+@dataclass
+class InferredList:
+    """從使用者點的 1–2 個範例推論出的清單結構。"""
+    row: str
+    fields: dict[str, FieldSpec]
+    frame: str | None = None
+    count: int = 0
+    sample_rows: list[dict[str, str]] = field(default_factory=list)
+    key_suggestion: list[str] = field(default_factory=list)
+
+
+@dataclass
+class CollectedBatch:
+    """collect() 每次回傳最多 500 筆。"""
+    rows: list[dict[str, str]]
+    page: int = 1
+    page_url: str | None = None
+    title: str | None = None
+    limit_reached: str | None = None
+
+
+@dataclass
+class FetchResult:
+    """直接以瀏覽器 Cookie 下載 URL 的結果。"""
+    ok: bool
+    status: int = 0
+    content_type: str = ""
+    retry_after: float | None = None
+    suggested_filename: str | None = None
+    size: int = 0
+    is_html: bool = False
+    path: Path | None = None
+    error: str | None = None
+
+
+@dataclass
+class ListSnapshot:
+    """用來偵測不換頁 AJAX 搜尋後清單是否已更新（A16b）。"""
+    keys: list[str]
+    text_hash: str
+
+
+@runtime_checkable
+class BatchDriver(Protocol):
+    """批次執行器（engine/batch_run.py）依賴的抽象驅動介面，不包含任何網頁專屬細節。"""
+
+    def open_url(self, url: str, timeout: float = 30) -> None: ...
+
+    def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]: ...
+
+    def infer_row(self, examples: list[Any]) -> InferredList: ...
+
+    def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
+                  timeout: float = 30) -> str:
+        """開啟單筆明細。回傳實際使用的 mode（'same' | 'tab' | 'none'）。"""
+        ...
+
+    def close_item(self, then: str) -> None: ...
+
+    def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
+                    item: Item | None = None, timeout: float = 10) -> dict[str, str]: ...
+
+    def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
+                      on_detail: bool = False, item: Item | None = None, timeout: float = 120,
+                      name_resolver: Callable[[str | None], str] | None = None) -> Path: ...
+
+    def fetch_url(self, url: str, dest: Path, *, timeout: float = 60,
+                  expect_non_html: bool = True) -> FetchResult: ...
+
+    def list_snapshot(self, spec: ItemsSpec) -> ListSnapshot: ...
+
+    def wait_list_change(self, spec: ItemsSpec, previous: ListSnapshot, *,
+                         quiet_ms: int = 300, timeout_s: float = 5.0) -> bool: ...
+
+    def login_needed(self) -> bool: ...
+
+    def wait_for_login(self, url: str | None = None, timeout: float = 30) -> None: ...
+
+    def close(self) -> None: ...
