@@ -20,6 +20,7 @@ from ..contracts.driver import Driver, ScannedElement, UserAction
 from ..contracts.messages import Answer, FormField, Mark, Message, Option, SessionState
 from ..logs import log
 from . import text as T
+from .timing import TimedDriver, Timings
 from .util import Stopped, find_step, now_iso, safe_fullmatch, step_number
 
 NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
@@ -55,6 +56,8 @@ class SessionBase:
         self._handled = 0
         self._msg_ids = itertools.count(1)
         self._cursor: tuple[int, int] | None = None
+        self.timings = Timings()
+        self._asked_at: float | None = None
         self._thread = threading.Thread(target=self._run_thread, name=f"webrelay-{self.id}", daemon=True)
 
     # ---------- 給 HTTP 執行緒呼叫 ----------
@@ -177,13 +180,21 @@ class SessionBase:
             self._capabilities = self.driver.capabilities()
         return self._capabilities
 
+    def make_driver(self, system: str) -> TimedDriver:
+        """向工廠拿驅動，包一層計時（耗時摘要用，見 timing.py）。"""
+        return TimedDriver(self.engine.drivers(system), self.timings)
+
     # ---------- 等回答 ----------
     def check_stop(self) -> None:
         if self._stop.is_set():
             raise Stopped()
 
     def _set_waiting(self, msg: Message | None) -> None:
+        now = time.monotonic()
         with self._cond:
+            if self._asked_at is not None:
+                self.timings.add("user", now - self._asked_at)
+            self._asked_at = now if msg is not None else None
             self._waiting = msg
             self._cond.notify_all()
 
@@ -417,6 +428,8 @@ class SessionBase:
                 pass
         finally:
             self._close_driver()
+            log.info("timing session=%s kind=%s %s", self.id, self.state.kind,
+                     self.timings.summary(time.monotonic() - started))
             log.info("session 結束 session=%s kind=%s status=%s secs=%.1f", self.id, self.state.kind,
                      self.state.status, time.monotonic() - started)
             with self._cond:

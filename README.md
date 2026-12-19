@@ -37,6 +37,7 @@ app/                     發布時整包給使用者的內容
     paths.py             所有檔案位置
     logs.py              本機日誌（不記資料內容）
     server.py            本機網頁後端（已含安全檢查與自動結束）、HTTP API
+    bench.py             速度測試（run.bat bench）
     hub.py、wiring.py    把引擎事件送到各頁面；把各部分接起來
     contracts/           介面合約（第 0 部分），其他部分只透過它互相使用
     model/               流程模型、元素字典、驗證、表單與流程圖推導

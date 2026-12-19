@@ -69,7 +69,7 @@ class BuildMixin:
             return
         target, idx = hit
         step = target[idx]
-        self.driver = self.engine.drivers(self.flow.system)
+        self.driver = self.make_driver(self.flow.system)
         self.say(T.REPOINT_INTRO.format(title=step.title), step=step.id)
         try:
             self.open_start()
@@ -102,7 +102,7 @@ class BuildMixin:
         self.set_state(flow=self.flow.id, flow_name=name)
         system = self.choose(T.ASK_SYSTEM, T.SYSTEM_OPTIONS)
         self.flow.system = system
-        self.driver = self.engine.drivers(system)
+        self.driver = self.make_driver(system)
         while True:
             start = Start(system=system)
             if system == T.WEB:
@@ -138,7 +138,7 @@ class BuildMixin:
         return None if picked == T.CURRENT else names[int(picked[1:]) - 1]
 
     def _start_edit(self) -> None:
-        self.driver = self.engine.drivers(self.flow.system)
+        self.driver = self.make_driver(self.flow.system)
         self.say(T.INTRO_EDIT.format(name=self.flow.name) + "\n" + self._lines())
         try:
             self.open_start()

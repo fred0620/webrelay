@@ -1,12 +1,13 @@
 [project]
 name = "webrelay"
-version = "0.3.0"
+version = "0.3.1"
 description = "WebRelay"
 requires-python = ">=3.10,<3.14"
 dependencies = [
     "flask>=3.0",
     "openpyxl>=3.1",
     "playwright>=1.48",
+    "psutil>=6",
     "pywebview>=5.3",
     "pywin32>=306 ; sys_platform == 'win32'",
 ]

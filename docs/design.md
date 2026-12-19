@@ -19,7 +19,7 @@
 - **Excel 寫入已開的活頁簿時，清空只清內容、保留格式，清之前一定確認。**（2026-12-16）
 - **視覺用 Stageshow light 主題與元件**，React 18 與 Stageshow bundle 放在 `web/vendor`，不載入外部資源。
 - **分成八個部分由不同 agent 實作**，部分之間只透過 `contracts/` 溝通；每部分用假驅動自己測完。見 [dev-process.md](dev-process.md)。
-- 套件：pywebview（BSD）、Playwright（Apache-2.0）、openpyxl（MIT）、pywin32（PSF）、Flask（BSD）、React（MIT）、Stageshow（MIT）。沒有 AGPL／GPL。
+- 套件：pywebview（BSD）、Playwright（Apache-2.0）、openpyxl（MIT）、psutil（BSD，只有速度測試用）、pywin32（PSF）、Flask（BSD）、React（MIT）、Stageshow（MIT）。沒有 AGPL／GPL。
 
 ## 共用架構：發布、更新與資料夾分工
 - 不包成 exe。PyInstaller 這類打包常被防毒誤判，每次啟動要解壓到暫存，也不能只更新一部分。資料夾加啟動腳本比較透明，IT 也容易審核。

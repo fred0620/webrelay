@@ -112,3 +112,10 @@ uv run --project app python scripts/build_release.py     # 打包
   - 重測（Linux headless Chrome）：#1 一般頁 5 筆暖啟動 4.74／4.79／4.73 s（冷啟動 5.50／5.55／5.43 s）、#2 輪詢頁 暖啟動 4.78／4.65／4.65 s（冷啟動 5.52／5.38／5.34 s）、#3 新分頁 1 context／0 reset／殘留 1 分頁（5.88 s 暖／6.59 s 冷）、#4 `locate` by id（2,000 列中位數）12.5 ms（0 次全掃）、#5 缺項 10 s 靜態 2 次全掃／瀏覽器 CPU 6.9%（持續 400 ms DOM 變動 4 次全掃／14.9%）、`similar()` 2,000 列 134.0 ms。
   - 驗證：`uv run --project app --group ui pytest tests -q` **572 passed, 1 skipped**；`scripts/ui_check.py --force` **21 passed**；`scripts/build_release.py` 打包正常；`rg -n "networkidle" app/` 為空。**未驗證**：Windows、Edge、SAP GUI、真實網站、WebView2 記憶體。
 
+- 2026-12-19（v0.3.1 PR 2，`chore/bench`，Claude 開發，因為 Antigravity 用量到上限）：PR #15 已合併。完成 `docs/specs/0.3.1.md` §2.5–2.6 與 0.3.1 收尾：
+  - `engine/timing.py`：`TimedDriver` 包住驅動計時，session 結束寫一行 `timing …`（次數/毫秒）。除了規格的六類，另加 `open`、`show` 與 `other_ms`，加總才對得上總時間。格式說明在 `docs/maintain.md` 第 5 節。
+  - `bench.py`：`run.bat bench [--json]`。流程與下載放暫存資料夾，不寫使用者的資料與 `app.log`。有超過上限時結束碼是 1。
+  - 新增套件 `psutil`（BSD-3，只有 bench 用），Windows 離線套件已能打包。`uv.lock` 用 uv 0.13.6 更新；較舊的 uv 會把 lock 的 revision 改小，不要用。
+  - 刪掉 `_web_scan.js` 沒有人呼叫的模式：`mut_install`、`mut_wait`、`mut_stop`、`highlight`、`intercept`、`rect`。
+  - `docs/specs/0.5.0.md` §5 第 11 點與驗收 A16b：按搜尋後網頁不換頁、表格晚一點才更新時，會讀到舊資料。0.3 就有這個問題，留到 0.5.0 處理。
+  - **沒有驗證**：Windows、Edge、SAP、真實網站。**下一步**：另一個 agent 驗收、負責人合併並發布 0.3.1，照 `docs/windows-test-checklist.md` 第 11 節在公司電腦測。0.4.0 開始前需要負責人回報 `RemoteDebuggingAllowed`。

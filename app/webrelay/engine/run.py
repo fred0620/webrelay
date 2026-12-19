@@ -107,7 +107,7 @@ class RunMixin:
         self.engine.store.save_run(self.record)
         log.info("開始執行 session=%s flow=%s rows=%d mode=%s", self.id, flow.id, len(self.rows), mode)
         if self.driver is None:
-            self.driver = self.engine.drivers(flow.system)
+            self.driver = self.make_driver(flow.system)
         try:
             self.run_plan()
         except RunFailed:
