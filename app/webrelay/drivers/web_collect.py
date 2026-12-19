@@ -354,7 +354,10 @@ class WebCollectDriver:
                 if not step.query and needs_query_confirmation(text, step.text, step.css, step.label):
                     raise DriverError("這個按鈕可能改動資料，尚未確認只是查詢")
                 previous_url = page.url
-                outcome = self._web.act(ref, expect=step.then if step.then in ("same", "tab") else None)
+                outcome = self._web.act(
+                    ref, expect=step.then if step.then in ("same", "tab") else None,
+                    timeout=30 if step.then == "tab" else None, check_stop=self._check_stop,
+                )
                 if outcome.kind == "tab":
                     child = self._web.page
                     self._step_tabs.append((page, child))
