@@ -11,7 +11,7 @@ WebRelay 是貼在 SAP 或網頁旁邊的**引導**：用有腳本的對話建�
 | 要做的事 | 先讀 |
 |---|---|
 | 接手未完成的工作 | `docs/handoff.md` |
-| 下一版 redesign | `docs/user-journeys.md`，**優先於 `docs/spec.md`**；還在規劃，負責人確認前不要開工 |
+| 開發 v0.4（含 0.3.1） | `docs/spec-v0.4.md`，背景看 `docs/user-journeys.md`；兩份都**優先於 `docs/spec.md`** |
 | 改功能或對話流程 | `docs/spec.md`，**第 12 節優先於前面各節** |
 | 改跨部分的資料結構、API、SSE 事件 | `docs/contracts.md` |
 | 想改變既有做法 | `docs/design.md`、`docs/adr/`（0002 優先於 0001） |

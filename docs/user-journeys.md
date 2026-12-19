@@ -1,6 +1,6 @@
 # WebRelay 使用情境（redesign 的依據）
 
-2026-12-19 與負責人問答後整理。**等負責人確認後**才開始 redesign。與 `docs/spec.md` 衝突時，以本檔為準。
+2026-12-19 與負責人問答後整理。開發規格見 `docs/spec-v0.4.md`。與 `docs/spec.md` 衝突時，以本檔為準。
 
 ## 1. 為誰、做什麼
 
@@ -103,14 +103,11 @@
 2. **網頁填資料**
 3. **SAP**
 
-## 8. 還沒驗證，開工前要先試
+## 8. 接上分頁：實驗結果
 
-| 項目 | 為什麼重要 |
-|---|---|
-| 從 Python 接上使用者正在開的 Chrome／Edge 分頁 | 有兩條路：瀏覽器內建的遠端偵錯，或擴充功能。決定整個網頁驅動的做法 |
-| 公司電腦的政策：`edge://policy`、`chrome://policy` 的 `RemoteDebuggingAllowed`，以及能不能裝擴充功能 | 不允許時要改用專用視窗 |
+2026-12-19 在 Linux、Chrome 158 上試過：一般方式開啟的 Chrome，打開 `chrome://inspect/#remote-debugging` 的開關並在允許視窗按 Allow 後，可以從 Python 接上、沿用登入狀態、操作指定分頁，離開後瀏覽器不會關。**每次連線都要再按一次 Allow**，而且允許的是整個瀏覽器。
 
-接不上時的備案：WebRelay 專用瀏覽器視窗，第一次登入後會記住。2026-12-19 已在 Linux 的 Chrome 實測可行：固定資料夾加 `--restore-last-session`，重開後兩種 cookie 都在。
+所以提供兩種方式讓使用者選：WebRelay 專用視窗（預設，會記住登入）、正在開的 Chrome／Edge。細節見 `docs/spec-v0.4.md` 第 3 節。Edge、Windows、公司政策還沒驗證。
 
 ## 9. 和 v0.3 的差別
 
