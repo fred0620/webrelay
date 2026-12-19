@@ -1087,6 +1087,25 @@ def test_self_closing_popup_returns_to_opener(driver, demo_url, sibling):
     assert driver.page == opener
 
 
+def test_late_tab_opened_from_popup_is_found(driver, demo_url):
+    driver.open(start(demo_url))
+    driver.page.evaluate("""() => {
+        const button = document.createElement('button');
+        button.id = 'detail';
+        button.textContent = '明細';
+        button.onclick = () => window.open('/persistent-password');
+        document.body.prepend(button);
+    }""")
+    driver.act(driver.locate(Cues(id="detail")).element.ref)
+    run = driver.locate(Cues(id="run"))
+    popup = driver.page
+    popup.evaluate("() => { document.getElementById('run').onclick = "
+                   "() => setTimeout(() => window.open('/wrapped-done'), 1200); }")
+    driver.act(run.element.ref)
+    assert driver.locate(Cues(id="done"), timeout=4).element.ref
+    assert driver.page != popup and driver.page.url.endswith("/wrapped-done")
+
+
 def test_last_page_closes_during_locate(driver, demo_url):
     driver.open(start(demo_url))
     page = driver.page

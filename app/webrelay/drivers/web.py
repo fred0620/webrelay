@@ -697,6 +697,10 @@ class WebDriver:
                 current = self.page
                 group = self._popup_openers.get(current)
                 candidates = [current]
+            # 尋找途中，較新的點擊才開的分頁到了（例如在彈窗裡按按鈕，晚一點又開一頁），改找那一組。
+            newer = max(self._popup_openers.values(), key=lambda g: g[1], default=None)
+            if group and newer and newer[1] > group[1]:
+                group, seen_popups, include_opener = newer, set(), False
             if group:
                 # 關閉事件會移除分頁紀錄，保留本次點擊的群組，避免改找無關分頁。
                 candidates = [t for t, g in self._popup_openers.items() if g == group and not t.is_closed()]
