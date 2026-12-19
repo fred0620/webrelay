@@ -467,6 +467,7 @@ class Item:
     key_values: list[str] = field(default_factory=list)
     page_url: str | None = None
     row_ref: int | None = None
+    page: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -476,6 +477,7 @@ class Item:
             "key_values": list(self.key_values),
             "page_url": self.page_url,
             "row_ref": self.row_ref,
+            "page": self.page,
         }
 
     @classmethod
@@ -487,6 +489,7 @@ class Item:
             key_values=[str(v) for v in (data.get("key_values") or [])],
             page_url=data.get("page_url"),
             row_ref=data.get("row_ref"),
+            page=int(data.get("page", 1)),
         )
 
 

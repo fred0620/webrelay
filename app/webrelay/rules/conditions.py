@@ -259,6 +259,7 @@ def evaluate_pick(items: list[Item], flow: BatchFlow, *,
             key_values=k_vals,
             page_url=item.page_url,
             row_ref=item.row_ref,
+            page=item.page,
         )
         entry = EvaluatedItem(item=item_copy, cleaned=cleaned, flagged=flagged)
 

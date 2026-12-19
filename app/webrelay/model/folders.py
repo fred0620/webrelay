@@ -17,6 +17,7 @@ import shutil
 import secrets
 import stat
 import tempfile
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,7 +26,7 @@ from typing import Any
 
 from ..contracts.batch import BatchFlow, Problem
 from ..contracts.errors import UserError
-from ..filenames import RESERVED, clean_filename
+from ..filenames import BAD_CHARS, RESERVED, clean_filename
 from ..logs import log
 from ..rules import dump_yaml, key_hash, parse_yaml_with_lines, validate
 
@@ -150,7 +151,7 @@ def _collect_fixed_values(flow: BatchFlow | None) -> list[dict[str, Any]]:
 
 
 def _validate_zip_member_name(name: str) -> tuple[str, ...]:
-    if not name or "\x00" in name:
+    if not name or len(name) > 4096 or "\x00" in name:
         raise UserError("匯入檔裡有不安全的路徑")
     normalized = name.replace("\\", "/")
     if normalized.startswith("/") or _DRIVE_RE.match(normalized):
@@ -158,6 +159,11 @@ def _validate_zip_member_name(name: str) -> tuple[str, ...]:
     parts = [p for p in normalized.split("/") if p and p != "."]
     if any(p == ".." for p in parts):
         raise UserError("匯入檔裡有越界路徑（..），已拒絕匯入")
+    for part in parts:
+        stem = unicodedata.normalize("NFKC", part.split(".")[0]).rstrip().casefold()
+        if (BAD_CHARS.search(part) or part.endswith((".", " ")) or len(part.encode("utf-16-le")) > 510
+                or stem in RESERVED or stem in {"conin$", "conout$"}):
+            raise UserError("匯入檔裡有 Windows 不能使用的檔名")
     return tuple(parts)
 
 
@@ -177,6 +183,11 @@ class FlowEntry:
     updated_at: str | None = None
     files: list[str] = field(default_factory=list)
 
+    @property
+    def has_draft(self) -> bool:
+        # 草稿的變更不會更新快取所依據的 flow.yaml 時間。
+        return (self.folder / "draft.yaml").is_file()
+
     def to_summary(self, last_run: dict[str, Any] | None = None) -> dict[str, Any]:
         steps = len(self.flow.each) if self.flow else 0
         return {
@@ -191,6 +202,7 @@ class FlowEntry:
             "error": self.error,
             "problems": [p.to_dict() for p in self.problems],
             "draft": self.draft,
+            "has_draft": self.has_draft,
             "updated_at": self.updated_at,
             "updated_by": None,
             "last_run": last_run,
@@ -207,6 +219,7 @@ class FlowEntry:
             "error": self.error,
             "problems": [p.to_dict() for p in self.problems],
             "draft": self.draft,
+            "has_draft": self.has_draft,
             "files": list(self.files),
         }
 
@@ -625,13 +638,24 @@ class FlowFolderStore:
             root_names: set[str] = set()
             raw_members: list[tuple[tuple[str, ...], zipfile.ZipInfo]] = []
 
+            files, directories = set(), set()
             for info in infos:
                 # 拒絕 symlink（POSIX external_attr）
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
                     raise UserError("匯入檔裡包含連結檔，已拒絕匯入")
-                parts = _validate_zip_member_name(info.filename)
-                if not parts or info.is_dir() or stat.S_ISDIR(mode):
+                parts = _validate_zip_member_name(info.orig_filename)
+                key = tuple(part.casefold() for part in parts)
+                parents = {key[:i] for i in range(1, len(key))}
+                directory = info.is_dir() or stat.S_ISDIR(mode)
+                if key in files or parents & files or (not directory and key in directories):
+                    raise UserError("匯入檔裡有重複或衝突的路徑")
+                directories.update(parents)
+                if directory:
+                    directories.add(key)
+                    continue
+                files.add(key)
+                if not parts:
                     continue
                 raw_members.append((parts, info))
                 root_names.add(parts[0])
@@ -673,12 +697,16 @@ class FlowFolderStore:
         safe_group = clean_group_path(group)
         folder_name = self._pick_unique_name(safe_group, name or inferred_name)
         target_folder = (self.flows_dir / safe_group / folder_name) if safe_group else (self.flows_dir / folder_name)
-        target_folder.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(target_folder / "flow.yaml", yaml_text)
-        for rel, content in extracted.items():
-            if rel.startswith("files/"):
-                dest = safe_subpath(target_folder, rel)
-                _atomic_write_bytes(dest, content)
+        target_folder.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target_folder.parent, prefix=".import-") as tmp:
+            staging = Path(tmp)
+            _atomic_write_text(staging / "flow.yaml", yaml_text)
+            for rel, content in extracted.items():
+                if rel.startswith("files/"):
+                    _atomic_write_bytes(safe_subpath(staging, rel), content)
+            if target_folder.exists():
+                raise UserError("同名流程資料夾已存在")
+            staging.rename(target_folder)
 
         rel_folder = target_folder.relative_to(self.flows_dir).as_posix()
         known = self._known_flows()
