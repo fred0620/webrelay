@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -28,10 +29,11 @@ from ..contracts.batch import (
     ReadAction,
 )
 from ..contracts.errors import UserError
+from ..contracts.driver import DriverError, PageLoadError
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..logs import log
 from ..rules.clean import apply_clean
-from ..rules.conditions import build_key_text, evaluate_pick
+from ..rules.conditions import build_key_text, evaluate_item, evaluate_pick, PickResult
 from ..rules.variables import expand_filename, expand_url
 
 DEFAULT_BACKOFF = (5.0, 15.0, 45.0)
@@ -140,8 +142,61 @@ def _interruptible_sleep(seconds: float, stop_event: threading.Event | None,
     return bool(stop_event and stop_event.is_set())
 
 
-def _is_login_error(exc: Exception) -> bool:
-    return "login" in type(exc).__name__.lower() or "登入" in str(exc)
+def _identity(item):
+    # 未設定辨認欄的舊清單才使用原計畫中的位置。
+    return item.key or ("position", item.index)
+
+
+def _refresh_locations(pick, live, flow, *, report_new):
+    current = {}
+    for row in live:
+        entry = evaluate_item(row, flow)
+        current.setdefault(_identity(entry.item), entry)
+    planned = [*pick.selected, *pick.skipped_seen, *pick.undecided]
+    for entry in planned:
+        match = current.pop(_identity(entry.item), None)
+        if match:
+            entry.item.page = match.item.page
+            entry.item.page_url = match.item.page_url
+            entry.item.row_ref = match.item.row_ref
+    # 維持原有的重跑結果報告，但不把新列加入計畫。
+    if report_new:
+        offset = max((e.item.index for e in planned), default=-1) + 1
+        for index, entry in enumerate(current.values(), offset):
+            entry.item.index = index
+            entry.status = "skipped_seen"
+            entry.reason = "不在上次執行計畫內"
+            pick.skipped_seen.append(entry)
+
+
+def _write_plan(path, pick, run_now, inputs):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as stream:
+        for position, entry in enumerate([*pick.selected, *pick.undecided, *pick.skipped_seen], 1):
+            row = dict(entry.item.to_dict(), position=position, started_at=run_now.isoformat(),
+                       inputs=inputs, status=entry.status, reason=entry.reason)
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+
+
+def _restore_plan(path, flow):
+    pick = PickResult()
+    started = None
+    with path.open(encoding="utf-8") as stream:
+        for position, line in enumerate(stream, 1):
+            row = json.loads(line)
+            if position != row["position"]:
+                raise UserError("上次執行的計畫不完整")
+            started = datetime.fromisoformat(row["started_at"])
+            item = Item.from_dict(row)
+            entry = evaluate_item(item, flow)
+            entry.item = item
+            entry.status, entry.reason = row["status"], row["reason"]
+            {"selected": pick.selected, "undecided": pick.undecided,
+             "skipped_seen": pick.skipped_seen}[entry.status].append(entry)
+    return pick, started
 
 
 def _download_with_retry(
@@ -234,6 +289,7 @@ class BatchRunner:
         table_writer: Callable[..., tuple[Path, list[str]]] | None = None,
         result_writer: Callable[..., Path] | None = None,
         on_login_needed: Callable[[Item], bool] | None = None,
+        on_page_timeout: Callable[[str, int], str] | None = None,
         on_empty_list: Callable[[BatchFlow], Any] | None = None,
         on_flow_updated: Callable[[BatchFlow], None] | None = None,
         stop_event: threading.Event | None = None,
@@ -249,6 +305,7 @@ class BatchRunner:
         self._table_writer = table_writer
         self._result_writer = result_writer
         self._on_login_needed = on_login_needed
+        self._on_page_timeout = on_page_timeout
         self._on_empty_list = on_empty_list
         self._on_flow_updated = on_flow_updated
         self.stop_event = stop_event or threading.Event()
@@ -269,6 +326,22 @@ class BatchRunner:
             "current": current,
         }, force=force)
 
+    def _login(self, item, *, missing=False):
+        if not self.driver.login_needed():
+            return False
+        checkpoint = getattr(self.driver, "login_checkpoint", lambda: "page")()
+        if (item.index, checkpoint, missing) in self._accepted:
+            return False
+        if checkpoint in self._confirmed and not missing:
+            return False
+        if not self._on_login_needed or not self._on_login_needed(item):
+            raise _LoginRequired()
+        self._accepted.add((item.index, checkpoint, missing))
+        self.driver.wait_for_login()
+        if self.driver.login_needed():
+            self._confirmed.add(checkpoint)
+        return True
+
     def _collect_items(self, flow: BatchFlow, input_rows: list[dict[str, str]] | None) -> tuple[list[Item], BatchFlow]:
         if flow.items.from_kind == "list":
             rows = input_rows or []
@@ -286,25 +359,26 @@ class BatchRunner:
         while True:
             if self.stop_event.is_set():
                 return [], flow
-            if self.driver.login_needed():
-                if self._on_login_needed is None or not self._on_login_needed(Item(index=-1)):
-                    raise UserError("需要登入才能讀取清單")
-                self.driver.wait_for_login(start_url)
-                continue
-            collected_rows: list[dict[str, str]] = []
-            for batch in self.driver.collect(flow.items):
-                collected_rows.extend(batch.rows)
-            if collected_rows:
-                items = []
-                for idx, r in enumerate(collected_rows):
-                    k_vals = [str(r.get(k, "")) for k in flow.items.key]
-                    items.append(Item(
-                        index=idx,
-                        raw=dict(r),
-                        key=build_key_text(k_vals),
-                        key_values=k_vals,
-                        row_ref=idx,
-                    ))
+            self._login(Item(index=-1))
+            items = []
+            try:
+                for batch in self.driver.collect(flow.items):
+                    if batch.limit_reached:
+                        self._warnings.append(batch.limit_reached)
+                    for raw in batch.rows:
+                        idx = len(items)
+                        keys = [str(raw.get(k, "")) for k in (flow.items.key or raw)]
+                        items.append(Item(idx, dict(raw), build_key_text(keys), keys,
+                                          page_url=batch.page_url, page=batch.page, row_ref=idx))
+            except PageLoadError as exc:
+                choice = self._on_page_timeout(str(exc), len(items)) if self._on_page_timeout else None
+                if choice == "retry":
+                    self.driver.open_url(start_url)
+                    continue
+                if choice != "partial":
+                    raise
+                self._warnings.append(f"{exc}，只做已經找到的 {len(items)} 筆")
+            if items:
                 return items, flow
             # 0 筆：詢問「找不到清單，網頁可能改版了」（A8）
             if self._on_empty_list is None:
@@ -345,6 +419,7 @@ class BatchRunner:
             started_at=_now_iso(),
         )
         on_detail = False
+        obtained = False
         opened_mode = "none"
         try:
             # from: list 時先開網址樣板
@@ -352,8 +427,7 @@ class BatchRunner:
                 url = expand_url(flow.items.url, cleaned, now=run_now, seq=seq, flow_name=flow_name)
                 self.driver.open_url(url)
                 on_detail = True
-                if self.driver.login_needed():
-                    raise _LoginRequired()
+                self._login(item)
 
             for action in flow.each:
                 if self.stop_event.is_set():
@@ -368,14 +442,18 @@ class BatchRunner:
                             direct_url = cand
                     opened_mode = self.driver.open_item(item, action, direct_url=direct_url)
                     on_detail = True
-                    if self.driver.login_needed():
-                        raise _LoginRequired()
+                    self._login(item)
                 elif isinstance(action, ReadAction):
                     raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
-                    if self.driver.login_needed():
-                        raise _LoginRequired()
+                    if len(raw_read) < len(action.fields) and self._login(item, missing=True):
+                        raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     for fname, fspec in action.fields.items():
-                        raw_val = raw_read.get(fname, "")
+                        if fname not in raw_read:
+                            res.flagged[fname] = "找不到"
+                            res.values[fname] = ""
+                            continue
+                        obtained = True
+                        raw_val = raw_read[fname]
                         res.raw_values[fname] = raw_val
                         val, is_flagged, raw_orig = apply_clean(
                             raw_val, fspec.clean, fspec.type, fspec.format, field_name=fname
@@ -445,15 +523,15 @@ class BatchRunner:
                         saved.unlink(missing_ok=True)
                         raise UserError("下載的檔案是空的")
                     res.files.append(saved.name)
+            if not obtained and not res.files and any(isinstance(a, ReadAction) for a in flow.each):
+                raise UserError("這一頁找不到任何要抓的內容")
             res.status = "ok"
             return res
         except _LoginRequired:
             raise
         except Exception as exc:  # noqa: BLE001
-            if _is_login_error(exc):
-                raise _LoginRequired() from None
             res.status = "failed"
-            res.reason = str(exc) if isinstance(exc, UserError) else "處理這一筆時發生錯誤"
+            res.reason = str(exc) if isinstance(exc, (UserError, DriverError)) else "處理這一筆時發生錯誤"
             return res
         finally:
             if on_detail and opened_mode in ("same", "tab"):
@@ -473,6 +551,7 @@ class BatchRunner:
         flow_name: str = "",
         flow_dir: Path | None = None,
         input_rows: list[dict[str, str]] | None = None,
+        inputs: dict[str, str] | None = None,
         trial: bool = False,
         resume: bool = False,
         rerun_failed_from: Path | None = None,
@@ -489,21 +568,49 @@ class BatchRunner:
 
         _cleanup_tmp_files(output_dir)
 
-        previous: dict[int, ItemResult] = {}
-        if resume and items_path.is_file():
-            previous = _load_jsonl(items_path)
-        failed_only_indices: set[int] | None = None
-        if rerun_failed_from is not None and Path(rerun_failed_from).is_file():
-            prev_map = _load_jsonl(Path(rerun_failed_from))
-            failed_only_indices = {idx for idx, r in prev_map.items() if r.status == "failed"}
-            previous = {idx: r for idx, r in prev_map.items() if r.status != "failed"}
-
         summary = BatchRunSummary(run_id=run_id)
+        self._warnings = summary.warnings
+        self._confirmed = set()
+        self._accepted = set()
+        if hasattr(self.driver, "set_stop_event"):
+            self.driver.set_stop_event(self.stop_event)
+        plan_path = run_folder / "plan.jsonl"
+        previous = {}
         try:
-            items, flow = self._collect_items(flow, input_rows)
-        except UserError as exc:
-            summary.status = "failed"
-            summary.stop_reason = str(exc)
+            if resume or rerun_failed_from:
+                source = Path(rerun_failed_from) if rerun_failed_from else items_path
+                plan = source.with_name("plan.jsonl")
+                if not plan.is_file():
+                    raise UserError("找不到上次的執行計畫，請重新執行")
+                pick_res, started = _restore_plan(plan, flow)
+                run_now = started or run_now
+                previous = {_identity(r): r for r in _load_jsonl(source).values()}
+                if flow.items.from_kind == "page":
+                    live, flow = self._collect_items(flow, input_rows)
+                    _refresh_locations(pick_res, live, flow, report_new=bool(rerun_failed_from))
+                if plan != plan_path:
+                    tmp = plan_path.with_suffix(".tmp")
+                    shutil.copyfile(plan, tmp)
+                    tmp.replace(plan_path)
+            else:
+                if flow.pick.mode == "ask":
+                    raise UserError("尚未勾選項目，請先選擇要執行的項目")
+                items, flow = self._collect_items(flow, input_rows)
+                history = self._history_load(flow.id) if (self._history_load and flow.pick.only_new) else {}
+                pick_res = evaluate_pick(items, flow, history=history, today=self._today)
+                if trial and flow.run.trial > 0:
+                    pick_res.selected = pick_res.selected[:flow.run.trial]
+                if not self.stop_event.is_set():
+                    _write_plan(plan_path, pick_res, run_now, inputs or {})
+        except Exception as exc:
+            if isinstance(exc, _LoginRequired) or self.stop_event.is_set():
+                summary.status = "stopped"
+                summary.stop_reason = "已停止" if self.stop_event.is_set() else "需要登入才能讀取清單"
+            else:
+                summary.status = "failed"
+                summary.stop_reason = str(exc) if isinstance(exc, (UserError, DriverError)) else "收集清單時發生錯誤"
+            (run_folder / "status.json").write_text(json.dumps(
+                {"status": summary.status, "reason": summary.stop_reason}, ensure_ascii=False), encoding="utf-8")
             return summary
 
         if self.stop_event.is_set():
@@ -511,14 +618,8 @@ class BatchRunner:
             summary.stop_reason = "已停止"
             return summary
 
-        history = self._history_load(flow.id) if (self._history_load and flow.pick.only_new) else {}
-        pick_res = evaluate_pick(items, flow, history=history, today=self._today)
         summary.duplicate_count = pick_res.duplicate_count
-
-        selected = list(pick_res.selected)
-        if trial and flow.run.trial > 0:
-            selected = selected[:flow.run.trial]
-
+        selected = pick_res.selected
         summary.total = len(selected) + len(pick_res.undecided) + len(pick_res.skipped_seen)
         # 先記錄無法判斷與已略過的列（不默默消失）
         for entry in pick_res.undecided:
@@ -534,7 +635,7 @@ class BatchRunner:
             )
             summary.undecided += 1
             summary.results.append(r)
-            if not resume or entry.item.index not in previous:
+            if not resume or _identity(entry.item) not in previous:
                 _append_jsonl(items_path, r)
         for entry in pick_res.skipped_seen:
             r = ItemResult(
@@ -548,7 +649,7 @@ class BatchRunner:
             )
             summary.skipped += 1
             summary.results.append(r)
-            if not resume or entry.item.index not in previous:
+            if not resume or _identity(entry.item) not in previous:
                 _append_jsonl(items_path, r)
 
         self._emit_progress(summary, force=True)
@@ -556,84 +657,52 @@ class BatchRunner:
         consecutive_failures = 0
         limit_fail = max(1, flow.run.stop_after_failures or 3)
         table_rows: list[dict[str, Any]] = []
-        seq = 0
+        attempted = False
 
-        for entry in selected:
+        for seq, entry in enumerate(selected, 1):
             idx = entry.item.index
             if self.stop_event.is_set():
                 summary.status = "stopped"
                 summary.stop_reason = "使用者要求停止"
                 break
 
-            # 只重跑失敗的（A4）
-            if failed_only_indices is not None and idx not in failed_only_indices:
-                prev_r = previous.get(idx)
-                if prev_r is not None:
-                    summary.results.append(prev_r)
-                    _append_jsonl(items_path, prev_r)
-                    if prev_r.status == "ok":
+            prior = previous.get(_identity(entry.item))
+            if rerun_failed_from and prior is None:
+                prior = ItemResult(index=idx, key=entry.item.key, key_values=entry.item.key_values,
+                                   status="skipped", reason="只重跑上次失敗的項目")
+            if prior and prior.status in ("ok", "skipped", "failed"):
+                if not rerun_failed_from or prior.status != "failed":
+                    prior.index = idx
+                    summary.results.append(prior)
+                    if rerun_failed_from and Path(rerun_failed_from) != items_path:
+                        _append_jsonl(items_path, prior)
+                    if prior.status == "ok":
                         summary.ok += 1
-                        table_rows.append(dict(prev_r.values))
-                    elif prev_r.status == "skipped":
+                        table_rows.append(dict(prior.values))
+                    elif prior.status == "failed":
+                        summary.failed += 1
+                    else:
                         summary.skipped += 1
-                    elif prev_r.status == "undecided":
-                        summary.undecided += 1
-                else:
-                    skipped_new = ItemResult(
-                        index=idx,
-                        key=entry.item.key,
-                        key_values=list(entry.item.key_values),
-                        status="skipped",
-                        reason="只重跑上次失敗的項目",
-                        raw_values=dict(entry.item.raw),
-                        values=dict(entry.cleaned),
-                    )
-                    summary.skipped += 1
-                    summary.results.append(skipped_new)
-                    _append_jsonl(items_path, skipped_new)
-                continue
+                    continue
 
-            # 繼續上次（A13）：已完成（ok / skipped / failed）的不重做
-            if resume and idx in previous and previous[idx].status in ("ok", "skipped", "failed"):
-                prev_r = previous[idx]
-                summary.results.append(prev_r)
-                if prev_r.status == "ok":
-                    summary.ok += 1
-                    table_rows.append(dict(prev_r.values))
-                elif prev_r.status == "failed":
-                    summary.failed += 1
-                else:
-                    summary.skipped += 1
-                continue
-
-            seq += 1
-            if seq > 1 and flow.run.delay_ms > 0:
+            if attempted and flow.run.delay_ms > 0:
                 if _interruptible_sleep(flow.run.delay_ms / 1000.0, self.stop_event, self._sleep):
                     summary.status = "stopped"
                     summary.stop_reason = "使用者要求停止"
                     break
 
-            # 執行單筆；遇登入過期時暫停並重試**同一筆**（不算失敗，A7）
-            while True:
-                try:
-                    item_res = self._run_one_item(
-                        flow,
-                        entry.item,
-                        entry.cleaned,
-                        entry.flagged,
-                        seq=seq,
-                        output_dir=output_dir,
-                        flow_name=flow_name,
-                        run_now=run_now,
-                    )
-                    break
-                except _LoginRequired:
-                    if self._on_login_needed is None or not self._on_login_needed(entry.item):
-                        summary.status = "stopped"
-                        summary.stop_reason = "登入已過期，已暫停等待重新登入"
-                        self._emit_progress(summary, current=idx, force=True)
-                        return self._finalize(summary, flow, table_rows, output_dir, flow_name, flow_dir, run_now)
-                    self.driver.wait_for_login(flow.start.url if flow.start else None)
+            attempted = True
+            try:
+                item_res = self._run_one_item(flow, entry.item, entry.cleaned, entry.flagged, seq=seq,
+                                              output_dir=output_dir, flow_name=flow_name, run_now=run_now)
+            except _LoginRequired:
+                summary.status = "stopped"
+                summary.stop_reason = "登入已過期，已暫停等待重新登入"
+                break
+            if self.stop_event.is_set() and item_res.status != "ok":
+                summary.status = "stopped"
+                summary.stop_reason = "已停止"
+                break
 
             _append_jsonl(items_path, item_res)
             summary.results.append(item_res)

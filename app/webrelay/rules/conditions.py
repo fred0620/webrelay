@@ -232,6 +232,29 @@ def _sort_items(entries: list[EvaluatedItem], by: str, desc: bool, field_type: s
     return parsed + unparsed
 
 
+def evaluate_item(item: Item, flow: BatchFlow) -> EvaluatedItem:
+    """只清理欄位與計算辨認欄，不重新套用挑選規則。"""
+    key_fields = flow.items.key
+    cleaned, flagged = _clean_item_fields(item, flow)
+    if key_fields:
+        k_vals = ["" if cleaned.get(k) is None else str(cleaned.get(k)) for k in key_fields]
+        k_text = build_key_text(k_vals)
+    else:
+        k_vals = list(item.key_values)
+        k_text = item.key or build_key_text(k_vals)
+
+    item_copy = Item(
+        index=item.index,
+        raw=dict(item.raw),
+        key=k_text,
+        key_values=k_vals,
+        page_url=item.page_url,
+        row_ref=item.row_ref,
+        page=item.page,
+    )
+    return EvaluatedItem(item=item_copy, cleaned=cleaned, flagged=flagged)
+
+
 def evaluate_pick(items: list[Item], flow: BatchFlow, *,
                   history: dict[str, str] | None = None,
                   today: date | None = None) -> PickResult:
@@ -244,24 +267,8 @@ def evaluate_pick(items: list[Item], flow: BatchFlow, *,
     candidates: list[EvaluatedItem] = []
 
     for item in items:
-        cleaned, flagged = _clean_item_fields(item, flow)
-        if key_fields:
-            k_vals = ["" if cleaned.get(k) is None else str(cleaned.get(k)) for k in key_fields]
-            k_text = build_key_text(k_vals)
-        else:
-            k_vals = list(item.key_values)
-            k_text = item.key or build_key_text(k_vals)
-
-        item_copy = Item(
-            index=item.index,
-            raw=dict(item.raw),
-            key=k_text,
-            key_values=k_vals,
-            page_url=item.page_url,
-            row_ref=item.row_ref,
-        )
-        entry = EvaluatedItem(item=item_copy, cleaned=cleaned, flagged=flagged)
-
+        entry = evaluate_item(item, flow)
+        k_text = entry.item.key
         if key_fields and not k_text:
             result.empty_key_count += 1
             entry.status = "undecided"

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Protocol, runtime_checkable
 
@@ -467,6 +468,7 @@ class Item:
     key_values: list[str] = field(default_factory=list)
     page_url: str | None = None
     row_ref: int | None = None
+    page: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -476,6 +478,7 @@ class Item:
             "key_values": list(self.key_values),
             "page_url": self.page_url,
             "row_ref": self.row_ref,
+            "page": self.page,
         }
 
     @classmethod
@@ -487,6 +490,7 @@ class Item:
             key_values=[str(v) for v in (data.get("key_values") or [])],
             page_url=data.get("page_url"),
             row_ref=data.get("row_ref"),
+            page=int(data.get("page", 1)),
         )
 
 
@@ -520,6 +524,9 @@ class ItemResult:
                 k: (v.isoformat() if hasattr(v, "isoformat") and not isinstance(v, str) else v)
                 for k, v in self.values.items()
             }
+            dates = [k for k, v in self.values.items() if isinstance(v, date)]
+            if dates:
+                out["date_fields"] = dates
         if self.raw_values:
             out["raw_values"] = dict(self.raw_values)
         if self.flagged:
@@ -542,7 +549,8 @@ class ItemResult:
             key_values=[str(v) for v in (data.get("key_values") or [])],
             status=data.get("status") or "pending",
             reason=data.get("reason"),
-            values=dict(data.get("values") or {}),
+            values={k: date.fromisoformat(v) if k in data.get("date_fields", []) else v
+                    for k, v in (data.get("values") or {}).items()},
             raw_values={str(k): str(v) for k, v in (data.get("raw_values") or {}).items()},
             flagged={str(k): str(v) for k, v in (data.get("flagged") or {}).items()},
             files=[str(f) for f in (data.get("files") or [])],

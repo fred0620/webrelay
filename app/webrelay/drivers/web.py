@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import functools
+from contextlib import nullcontext
 import json
 import logging
 import re
@@ -547,12 +548,13 @@ class WebDriver:
         return page.url
 
     @_guarded("打不開起點網頁")
-    def open(self, start: Start, timeout: float = 30) -> None:
+    def open(self, start: Start, timeout: float = 30, *, navigation_guard=nullcontext) -> None:
         self._click_opener = None
         self._new_page()
         self._initial = True
         self._start_url = start.url
-        self._goto(start, timeout)
+        with navigation_guard(self.page):
+            self._goto(start, timeout)
         self._host.remember(start.url)
         log.info("網頁已開啟")
 

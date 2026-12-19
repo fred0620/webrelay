@@ -494,3 +494,126 @@ each:
         host.close()
         httpd.shutdown()
 
+
+
+@pytest.mark.parametrize("only_new,limit", [(False, None), (True, None), (True, 4)])
+def test_a26_plan_restore(tmp_path, only_new, limit):
+    from webrelay.contracts.batch import FieldSpec
+    flow = _simple_dl_flow(only_new=only_new)
+    flow.pick.limit = limit
+    flow.items.fields["day"] = FieldSpec(css=".day", type="date")
+    flow.each[0].filename = "{序號}"
+    rows = [dict(id=str(i), url=f"https://example.com/{i}.pdf", day="2026-12-20") for i in range(7)]
+    hist = HistoryStore(tmp_path / "state")
+    stop = threading.Event()
+    config = dict(history_load=hist.load, history_record=hist.record)
+    args = dict(run_id="run", runs_dir=tmp_path, output_dir=tmp_path / "out")
+    BatchRunner(FakeBatchDriver(rows[1:]), stop_event=stop, **config).run(
+        flow, **args, on_item_done=lambda r: stop.set() if r.index == 2 else None)
+    driver = FakeBatchDriver(rows)
+    summary = BatchRunner(driver, **config).run(flow, **args, resume=True)
+    n = limit or 6
+    assert [v for k, v in driver.calls if k == "fetch_url"] == [r["url"] for r in rows[4:n+1]]
+    assert [r.key for r in summary.results if r.status == "ok"] == list("123456"[:n])
+    assert summary.results[0].values["day"] == date(2026, 12, 20)
+    assert sorted(p.name for p in (tmp_path / "out").glob("*.pdf")) == [f"{i}.pdf" for i in range(1, n+1)]
+    assert len((tmp_path / "run/plan.jsonl").read_text().splitlines()) == n
+
+
+def test_retry_ignores_history_after_reorder(tmp_path):
+    flow = _simple_dl_flow(only_new=True)
+    hist = HistoryStore(tmp_path / "state")
+    config = dict(history_load=hist.load, history_record=hist.record)
+    rows = [dict(id=str(i), url=f"https://example.com/{i}.pdf") for i in range(3)]
+    args = dict(runs_dir=tmp_path, output_dir=tmp_path / "out")
+    BatchRunner(FakeBatchDriver(rows, fail_keys={"0.pdf"}), **config).run(flow, run_id="a", **args)
+    driver = FakeBatchDriver(rows[::-1])
+    result = BatchRunner(driver, **config).run(flow, run_id="b", **args, rerun_failed_from=tmp_path / "a/items.jsonl")
+    assert [v for k, v in driver.calls if k == "fetch_url"] == [rows[0]["url"]]
+    assert result.ok == 3
+
+
+def test_detail_login_keeps_tab_and_accepts_password(tmp_path):
+    from webrelay.contracts.batch import OpenAction, ReadAction, FieldSpec
+    flow = _simple_dl_flow()
+    flow.each = [OpenAction(css="a", then="tab"), ReadAction({"price": FieldSpec(css=".price")})]
+    driver = FakeBatchDriver([{"id": "1"}, {"id": "2"}], login_on_call=2)
+    driver.wait_for_login = lambda *args: None
+    prompts = []
+
+    def confirm(item):
+        prompts.append(driver.calls[-1])
+        return len(prompts) == 1
+
+    result = BatchRunner(driver, on_login_needed=confirm).run(flow, run_id="a", runs_dir=tmp_path, output_dir=tmp_path)
+    assert prompts == [("open_item", "1")]
+    assert result.ok == 2
+
+
+def test_missing_empty_and_driver_error(tmp_path):
+    from webrelay.contracts.batch import ReadAction, FieldSpec
+    from webrelay.contracts.driver import DriverError
+    flow = _simple_dl_flow()
+    flow.each = [ReadAction({"a": FieldSpec(css="a"), "b": FieldSpec(css="b")})]
+
+    class Driver(FakeBatchDriver):
+        def read_fields(self, fields, *, item, **kw):
+            if item.index == 2:
+                raise DriverError("清單上找不到這一筆")
+            return {"a": ""} if item.index == 0 else {}
+
+    d = Driver([{"id": str(i)} for i in range(3)])
+    result = BatchRunner(d).run(flow, run_id="a", runs_dir=tmp_path, output_dir=tmp_path)
+    one, two, three = result.results
+    assert one.flagged == {"b": "找不到"} and one.status == "ok"
+    assert two.status == "failed" and two.reason == "這一頁找不到任何要抓的內容"
+    assert three.reason == "清單上找不到這一筆"
+
+
+@pytest.mark.parametrize("case", ["limit", "error", "ask", "partial", "retry"])
+def test_collection_outcomes(tmp_path, case):
+    from webrelay.contracts.batch import CollectedBatch
+    from webrelay.contracts.driver import DriverError
+    from webrelay.drivers.web_collect import PageLoadError
+    flow = _simple_dl_flow()
+    if case == "ask":
+        flow.pick.mode = "ask"
+
+    class Driver(FakeBatchDriver):
+        def collect(self, spec):
+            if case == "error":
+                raise DriverError("找不到 iframe")
+            yield CollectedBatch(rows=[{"id": "x", "url": "https://example.com/x.pdf"}],
+                                 limit_reached="已達 1 頁上限" if case == "limit" else None)
+            if case in ("partial", "retry") and not self.empty_once:
+                self.empty_once = True
+                raise PageLoadError("第 2 頁沒有載入完成")
+
+    options = {}
+    if case in ("partial", "retry"):
+        options["on_page_timeout"] = lambda msg, count: case
+    result = BatchRunner(Driver(), **options).run(flow, run_id="a", runs_dir=tmp_path, output_dir=tmp_path)
+    if case == "limit":
+        assert "已達 1 頁上限" in result.warnings
+    elif case in ("partial", "retry"):
+        assert result.ok == 1
+    else:
+        assert result.status == "failed" and result.stop_reason and not result.ok
+        assert (tmp_path / "a/status.json").exists()
+
+
+def test_resume_uses_result_keys_and_ignores_new_rows_in_plan(tmp_path):
+    rows = [dict(id=str(i), url=f"https://example.com/{i}.pdf") for i in range(3)]
+    flow = _simple_dl_flow()
+    args = dict(runs_dir=tmp_path, output_dir=tmp_path / "out")
+    BatchRunner(FakeBatchDriver(rows, fail_keys={"0.pdf"})).run(flow, run_id="old", **args)
+    path = tmp_path / "old/items.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    for record in records:
+        record["index"] = 2 - record["index"]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    driver = FakeBatchDriver([dict(id="new", url="https://example.com/new.pdf"), *rows])
+    result = BatchRunner(driver).run(flow, run_id="new", rerun_failed_from=path, **args)
+    assert [v for k, v in driver.calls if k == "fetch_url"] == [rows[0]["url"]]
+    assert result.ok == 3
+    assert (tmp_path / "new/plan.jsonl").read_bytes() == (tmp_path / "old/plan.jsonl").read_bytes()
