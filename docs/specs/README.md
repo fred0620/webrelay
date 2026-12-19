@@ -49,7 +49,9 @@ workspace/
     財務/                      a folder without flow.yaml is a group, at most 2 levels deep
       各部門報表/flow.yaml
     demo-orders.json          0.3 flow, shown as 舊版
-  output/<flow name>/<YYYY-MM-DD_HHMMSS>/     results for the user
+  output/                   results for the user; mirrors the groups and flows above
+    課程檔案/2026-12-19_160400/
+    財務/各部門報表/2026-12-19_171500/
   runs/<run id>/              run.json, items.jsonl, screenshots; keep the newest 50
   state/<flow id>/            history.jsonl: local memory, never shared
   browser/<edge|chrome>/      browser profile with logins: never shared
@@ -61,6 +63,7 @@ Rules:
 - `flow.yaml` holds `id`: 12 random lowercase base32 characters, created once. State is keyed by `id`, so renaming or moving a folder loses nothing.
 - The display name is the folder name; `flow.yaml` has no `name` key. The same name may exist in different groups.
 - If two folders have the same `id` (the user copied a folder in Explorer), keep the `id` for the folder already recorded in `settings.json` (`known_flows: {id: relative path}`) and give the other a new `id`. If neither is recorded, the oldest `flow.yaml` keeps it. The copy starts with empty history.
+- Every flow has its own output subfolder: `output/<group>/<flow name>/<YYYY-MM-DD_HHMMSS>/`. Including the group keeps flows with the same name apart. If that folder already exists, append ` (2)`. Renaming or moving a flow affects later runs only; existing results stay where they are. Deleting a flow never deletes its output.
 - Paths inside `flow.yaml` are relative to the flow folder and must resolve inside it. Reject `..`, absolute paths, drive letters and links that leave the folder.
 - Names: replace characters Windows forbids, reserved names (`CON`, `NUL`, …) and trailing dots or spaces; at most 60 characters. Compare names case-insensitively.
 - Write atomically: temporary file in the same folder, then `os.replace`. Before overwriting, copy the current file to `previous/`.
