@@ -281,6 +281,7 @@
   }
 
   function resolveAttr(el, attr) {
+    if (el && el.type === "password") return "";
     if (!el) return "";
     if (!attr) return (el.innerText || el.textContent || "").trim();
     if (attr === "href" || attr === "src") {
@@ -525,7 +526,7 @@
       else {
         target = queryAllDeep(css, root)[0] || null;
       }
-      if (target) out[name] = resolveAttr(target, attr);
+      if (target && target.type !== "password") out[name] = resolveAttr(target, attr);
     }
     return JSON.stringify(out);
   }

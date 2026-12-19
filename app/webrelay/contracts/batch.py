@@ -141,6 +141,7 @@ class ItemsSpec:
     source: ListSource | None = None
     url: str | None = None
     key: list[str] = field(default_factory=list)
+    hosts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"from": self.from_kind}
@@ -160,6 +161,8 @@ class ItemsSpec:
                 out["url"] = self.url
             if self.fields:
                 out["fields"] = {k: v.to_dict() for k, v in self.fields.items()}
+        if self.hosts:
+            out["hosts"] = self.hosts
         if self.key:
             out["key"] = list(self.key)
         return out
@@ -178,6 +181,7 @@ class ItemsSpec:
             source=ListSource.from_dict(source_raw) if isinstance(source_raw, dict) else None,
             url=data.get("url"),
             key=list(data.get("key") or []),
+            hosts=list(data.get("hosts") or []),
         )
 
 
@@ -294,12 +298,16 @@ class DownloadAction:
     field: str | None = None
     filename: str | None = None
     then: Literal["download", "same", "tab", "none"] = "download"
+    all: bool = False
+    empty: str = "fail"
 
     def to_dict(self) -> dict[str, Any]:
         return {"download": _clean_dict({
             "css": self.css,
             "field": self.field,
             "filename": self.filename,
+            "all": self.all or None,
+            "empty": self.empty if self.empty == "ok" else None,
             "then": self.then,
         })}
 
@@ -309,11 +317,58 @@ class DownloadAction:
             css=data.get("css"),
             field=data.get("field"),
             filename=data.get("filename"),
+            all=data.get("all", False),
+            empty=data.get("empty", "fail"),
             then=data.get("then") or "download",
         )
 
 
-EachAction = OpenAction | ReadAction | DownloadAction
+@dataclass
+class PageStep:
+    kind: str
+    css: str = ""
+    frame: str | None = None
+    text: str | None = None
+    label: str | None = None
+    value: str | None = None
+    then: str | None = None
+    query: bool = False
+    no_data: str | None = None
+    message: str | None = None
+
+    def to_dict(self):
+        return {self.kind: {k: v for k, v in vars(self).items()
+                            if k != "kind" and v is not None and v is not False and (k != "css" or v)}}
+
+    @classmethod
+    def from_dict(cls, entry):
+        kind, props = next(iter(entry.items()))
+        return cls(kind, **props)
+
+
+@dataclass(kw_only=True)
+class Level:
+    """清單與每筆動作共用的遞迴節點。明細表是只收集、不操作的子層。"""
+    name: str = ""
+    items: ItemsSpec = field(default_factory=ItemsSpec)
+    pick: PickSpec = field(default_factory=PickSpec)
+    enter: list[PageStep] = field(default_factory=list)
+    each: list[EachAction] = field(default_factory=list)
+
+    def to_dict(self):
+        data = self.items.to_dict()
+        data.pop("from")
+        return {"read_table": {"name": self.name, **data}}
+
+
+EachAction = OpenAction | ReadAction | DownloadAction | PageStep | Level
+
+
+@dataclass
+class SheetSpec:
+    source: str
+    sheet: str
+    columns: list[str]
 
 
 @dataclass
@@ -342,14 +397,19 @@ class TableOutputSpec:
 @dataclass
 class OutputSpec:
     table: TableOutputSpec | None = None
+    tables: list[SheetSpec] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"table": self.table.to_dict()} if self.table is not None else {}
+        out = {"table": self.table.to_dict()} if self.table is not None else {}
+        if self.tables:
+            out["tables"] = [{"from": t.source, "sheet": t.sheet, "columns": t.columns} for t in self.tables]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "OutputSpec":
         table_raw = data.get("table")
-        return cls(table=TableOutputSpec.from_dict(table_raw) if isinstance(table_raw, dict) else None)
+        return cls(table=TableOutputSpec.from_dict(table_raw) if isinstance(table_raw, dict) else None,
+                   tables=[SheetSpec(t["from"], t["sheet"], t["columns"]) for t in data.get("tables", [])])
 
 
 @dataclass
@@ -357,12 +417,14 @@ class RunSpec:
     trial: int = 3
     stop_after_failures: int = 3
     delay_ms: int = 0
+    between_items: str = "reload"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "trial": int(self.trial),
             "stop_after_failures": int(self.stop_after_failures),
             "delay_ms": int(self.delay_ms),
+            **({"between_items": "stay"} if self.between_items == "stay" else {}),
         }
 
     @classmethod
@@ -370,21 +432,20 @@ class RunSpec:
         return cls(
             trial=3 if data.get("trial") is None else int(data["trial"]),
             stop_after_failures=3 if data.get("stop_after_failures") is None else int(data["stop_after_failures"]),
+            between_items=data.get("between_items", "reload"),
             delay_ms=0 if data.get("delay_ms") is None else int(data["delay_ms"]),
         )
 
 
 @dataclass
-class BatchFlow:
+class BatchFlow(Level):
     """新版批次抓資料流程（flow.yaml）。沒有 name 欄位，顯示名稱取自資料夾名稱。"""
     webrelay: int = 1
     id: str = ""
     description: str | None = None
     system: Literal["web"] = "web"
     start: StartSpec | None = None
-    items: ItemsSpec = field(default_factory=ItemsSpec)
-    pick: PickSpec = field(default_factory=PickSpec)
-    each: list[EachAction] = field(default_factory=list)
+    inputs: dict[str, dict[str, str]] = field(default_factory=dict)
     output: OutputSpec | None = None
     run: RunSpec = field(default_factory=RunSpec)
 
@@ -423,6 +484,10 @@ class BatchFlow:
         out["system"] = self.system
         if self.start is not None and self.start.url:
             out["start"] = self.start.to_dict()
+        if self.inputs:
+            out["inputs"] = self.inputs
+        if self.enter:
+            out["enter"] = [step.to_dict() for step in self.enter]
         out["items"] = self.items.to_dict()
         out["pick"] = self.pick.to_dict()
         out["each"] = [a.to_dict() for a in self.each]
@@ -443,6 +508,11 @@ class BatchFlow:
                 each.append(ReadAction.from_dict(entry["read"]))
             elif "download" in entry:
                 each.append(DownloadAction.from_dict(entry["download"]))
+            elif "read_table" in entry:
+                table = entry["read_table"]
+                each.append(Level(name=table["name"], items=ItemsSpec.from_dict(table)))
+            else:
+                each.append(PageStep.from_dict(entry))
         start_raw = data.get("start")
         output_raw = data.get("output")
         return cls(
@@ -453,6 +523,8 @@ class BatchFlow:
             start=StartSpec.from_dict(start_raw) if isinstance(start_raw, dict) else None,
             items=ItemsSpec.from_dict(data.get("items") or {}),
             pick=PickSpec.from_dict(data.get("pick") or {}),
+            inputs=data.get("inputs", {}),
+            enter=[PageStep.from_dict(step) for step in data.get("enter", [])],
             each=each,
             output=OutputSpec.from_dict(output_raw) if isinstance(output_raw, dict) else None,
             run=RunSpec.from_dict(data.get("run") or {}),
@@ -507,6 +579,8 @@ class ItemResult:
     flagged: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    downloads: dict[int, str] = field(default_factory=dict)
+    children: dict[str, list[ItemResult]] = field(default_factory=dict)
     started_at: str | None = None
     ended_at: str | None = None
 
@@ -533,6 +607,10 @@ class ItemResult:
             out["flagged"] = dict(self.flagged)
         if self.files:
             out["files"] = list(self.files)
+        if self.downloads:
+            out["downloads"] = dict(self.downloads)
+        if self.children:
+            out["children"] = {k: [r.to_dict() for r in rows] for k, rows in self.children.items()}
         if self.notes:
             out["notes"] = list(self.notes)
         if self.started_at:
@@ -554,6 +632,8 @@ class ItemResult:
             raw_values={str(k): str(v) for k, v in (data.get("raw_values") or {}).items()},
             flagged={str(k): str(v) for k, v in (data.get("flagged") or {}).items()},
             files=[str(f) for f in (data.get("files") or [])],
+            downloads={int(k): v for k, v in (data.get("downloads") or {}).items()},
+            children={k: [cls.from_dict(r) for r in rows] for k, rows in data.get("children", {}).items()},
             notes=[str(n) for n in (data.get("notes") or [])],
             started_at=data.get("started_at"),
             ended_at=data.get("ended_at"),
@@ -608,6 +688,11 @@ class BatchDriver(Protocol):
 
     def open_url(self, url: str, timeout: float = 30) -> None: ...
 
+    def page_step(self, step: PageStep, *, item: Item | None = None) -> str: ...
+
+    def collect_detail(self, spec: ItemsSpec, *, item: Item | None = None,
+                       on_timeout: Callable[[str], str] | None = None) -> Iterator[CollectedBatch]: ...
+
     def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]: ...
 
     def infer_row(self, examples: list[Any]) -> InferredList: ...
@@ -624,6 +709,7 @@ class BatchDriver(Protocol):
 
     def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
                       on_detail: bool = False, item: Item | None = None, timeout: float = 120,
+                      attachment: tuple[Item | None, int] | None = None,
                       name_resolver: Callable[[str | None], str] | None = None) -> Path: ...
 
     def fetch_url(self, url: str, dest: Path, *, timeout: float = 60,

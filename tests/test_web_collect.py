@@ -506,3 +506,302 @@ def test_duplicate_key_first(collector, demo_url):
     spec = ItemsSpec(row="div", fields={"name": FieldSpec(css="b")}, key=["name"])
     rows = list(collector.collect(spec))[0].rows
     assert collector.read_fields({"v": FieldSpec(css="i")}, item=Item(0, rows[0])) == {"v": "first"}
+
+
+def _steps(body):
+    from webrelay.rules import validate
+    flow = validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\npick: {mode: all}\n" + body)
+    assert not isinstance(flow, list), flow
+    assert type(flow).from_dict(flow.to_dict()).to_dict() == flow.to_dict()
+    return flow
+
+
+def _run_steps(collector, tmp_path, flow, codes=(), *, run="one", callbacks=None, **kwargs):
+    from webrelay.engine.batch_run import BatchRunner
+    return BatchRunner(collector, **(callbacks or {})).run(
+        flow, run_id=run, runs_dir=tmp_path, output_dir=tmp_path,
+        input_rows=[{"代碼": c, "網址": c} for c in codes], **kwargs)
+
+
+def test_a18_reports(collector, demo_url, tmp_path):
+    flow = _steps(f"""
+start: {{url: "{demo_url}/demo/21-reports.html"}}
+inputs: {{年度: {{label: 年度, default: "115"}}}}
+enter:
+  - click: {{css: "#reports", text: 財務報告}}
+  - select: {{css: "#year", value: "{{年度}}"}}
+  - select: {{css: "#quarter", value: "2"}}
+  - click: {{css: "#search", text: 查詢}}
+items:
+  from: page
+  row: "#reports-list li"
+  fields: {{名稱: {{css: a}}, 連結: {{css: a, attr: href}}}}
+  key: [名稱]
+each:
+  - download: {{field: 連結, filename: "{{名稱}}"}}
+""")
+    asked = []
+    for run in ("one", "two"):
+        result = _run_steps(collector, tmp_path, flow, run=run,
+                            callbacks={"on_input": lambda label, default: asked.append(label) or default})
+        assert result.ok == 3, result
+        assert all(f"2026-Q2-{i}" in str(r.files) for i, r in enumerate(result.results, 1))
+    assert asked == ["年度", "年度"]
+
+
+def _form(demo_url, lose=False):
+    return _steps(f"""
+start: {{url: "{demo_url}/demo/22-form.html{'?lose=1' if lose else ''}"}}
+enter:
+  - click: {{css: "#prepare", text: 開啟查詢}}
+items: {{from: list, source: {{kind: paste}}, key: [代碼]}}
+each:
+  - fill: {{css: "#code", value: "{{代碼}}"}}
+  - click: {{css: "#query", text: 查詢, then: tab}}
+  - wait: {{css: "#result", no_data: "#empty"}}
+  - read: {{公司: {{css: "#name"}}}}
+""")
+
+
+def test_a20_form(collector, demo_url, tmp_path):
+    codes = [str(i) for i in range(11)] + ["NONE"]
+    result = _run_steps(collector, tmp_path, _form(demo_url), codes)
+    assert result.ok == 12, result
+    assert [r.values["公司"] for r in result.results[:-1]] == ["公司 " + c for c in codes[:-1]]
+    assert result.results[-1].notes == ["查無資料"]
+    assert len(collector.page.context.pages) == 1
+
+
+@pytest.mark.parametrize("lose", [True, False])
+def test_a21_form(collector, demo_url, tmp_path, lose):
+    flow = _form(demo_url, lose)
+    result = _run_steps(collector, tmp_path, flow, ["1", "2", "3"], trial=True)
+    assert result.ok == 3, result
+    assert flow.run.between_items == ("reload" if lose else "stay")
+
+
+def _company(demo_url, actions, output=""):
+    return _steps(f"""
+items:
+  from: list
+  source: {{kind: paste}}
+  key: [代碼]
+  url: "{demo_url}/demo/23-company.html?code={{代碼}}"
+each:
+{actions}
+{output}
+""")
+
+
+def test_a19_urls(collector, demo_url, tmp_path):
+    from webrelay.rules.steps import infer_url_template, confirm_hosts
+    base = demo_url + "/demo/23-company.html?code="
+    codes = [f"{i:03}" for i in range(12)]
+    template = infer_url_template("代碼", [(c, base + c) for c in codes[:2]])
+    flow = _company(demo_url, '  - read: {公司: {css: "#name"}}')
+    assert template == flow.items.url
+    result = _run_steps(collector, tmp_path, flow, codes)
+    assert [r.values["公司"] for r in result.results] == ["公司 " + c for c in codes]
+    urls = [(base if i % 2 else base.replace("127.0.0.1", "localhost")) + c for i, c in enumerate(codes)]
+    prompts = []
+    hosts = confirm_hosts(urls, lambda h: prompts.append(h) or True)
+    assert prompts == [["localhost", "127.0.0.1"]]
+    flow = _steps(f"""
+items: {{from: list, source: {{kind: paste}}, key: [網址], url: "{{網址}}", hosts: {hosts}}}
+each:
+  - read: {{公司: {{css: "#name"}}}}
+""")
+    result = _run_steps(collector, tmp_path, flow, urls + ["https://example.org"], run="two")
+    assert result.ok == 12 and result.failed == 1, result
+    assert "已確認" in result.results[-1].reason
+
+
+def test_a22_files(collector, demo_url, tmp_path, monkeypatch):
+    from webrelay.contracts.batch import FetchResult
+    flow = _company(demo_url, '  - download: {css: "#files a.pdf", all: true, filename: "{代碼}_{檔序}_{原檔名}"}')
+    fetch = collector.fetch_url
+    seen = []
+
+    def broken(url, *args, **kwargs):
+        seen.append(url)
+        if url.endswith("doc-03.pdf?code=B"):
+            return FetchResult(False, status=500, error="讀取失敗")
+        return fetch(url, *args, **kwargs)
+
+    monkeypatch.setattr(collector, "fetch_url", broken)
+    result = _run_steps(collector, tmp_path, flow, "ABC", callbacks={"backoff": ()})
+    assert result.failed == 1 and result.ok == 2, result
+    assert "1 份" in result.results[1].reason
+    assert len(list(tmp_path.glob("*.pdf"))) == 17
+    monkeypatch.setattr(collector, "fetch_url", lambda url, *a, **kw: seen.append(url) or fetch(url, *a, **kw))
+    seen.clear()
+    result = _run_steps(collector, tmp_path, flow, run="two", rerun_failed_from=tmp_path / "one/items.jsonl")
+    assert len(seen) == 1 and seen[0].endswith("doc-03.pdf?code=B"), result
+    assert len(list(tmp_path.glob("*.pdf"))) == 18
+
+
+def test_a23_table(collector, demo_url, tmp_path):
+    from openpyxl import load_workbook
+    from webrelay.outputs.batch import write_batch_table
+    flow = _company(demo_url, """
+  - read_table:
+      name: 月營收
+      row: "#monthly tbody tr"
+      fields: {月份: {css: "td:first-child"}, 金額: {css: "td:last-child", type: number}}
+""", """
+output:
+  table: {file: 公司.xlsx, columns: [代碼]}
+  tables: [{from: 月營收, sheet: 月營收, columns: [代碼, 月份, 金額]}]
+""")
+    result = _run_steps(collector, tmp_path, flow, "ABC", callbacks={"table_writer": write_batch_table})
+    assert result.ok == 3, result
+    wb = load_workbook(result.output_files[0])
+    assert list(wb["月營收"].values)[1:] == [(c, f"{i} 月", i * 100) for c in "ABC" for i in range(1, 13)]
+
+
+def test_a28_guard_and_duplicate_fields():
+    from webrelay.contracts.batch import PageStep
+    from webrelay.rules.steps import confirm_click
+    from webrelay.rules import validate
+    step = PageStep("click", css="#button", text="儲存")
+    prompts = []
+    explanations = []
+    assert confirm_click(step, lambda q, choices: prompts.append(q) or choices[0], explanations.append) is None
+    assert "只能收集資料" in explanations[0]
+    assert prompts == ["按這個會改到網站上的資料嗎？"]
+    assert confirm_click(step, lambda q, choices: choices[1]).query
+    body = """
+webrelay: 1
+id: aabbccddeeff
+system: web
+start: {url: "https://example.org"}
+items: {from: page, row: tr, fields: {代碼: {css: td}}, key: [代碼]}
+pick: {mode: all}
+each:
+  - click: {css: "#button", text: 儲存}
+  - read: {代碼: {css: b}}
+"""
+    problems = validate(body)
+    assert "query: true" in str(problems) and "重複" in str(problems)
+    assert not isinstance(validate(body.replace("儲存}", "儲存, query: true}").replace("read: {代碼", "read: {公司")), list)
+
+
+def test_a30_pause(collector, demo_url, tmp_path):
+    from webrelay.contracts.batch import PageStep
+    flow = _form(demo_url)
+    flow.start.url += "?captcha=1"
+    flow.each[1:1] = [PageStep("key", css="#code", value="Tab"),
+                      PageStep("pause", message="請輸入驗證碼 {代碼}")]
+    prompts = []
+
+    def resume(message, item):
+        prompts.append(message)
+        collector.page.locator("#captcha").fill("1234")
+        return True
+
+    result = _run_steps(collector, tmp_path, flow, "AB", callbacks={"on_pause": resume})
+    assert prompts == ["請輸入驗證碼 A", "請輸入驗證碼 B"]
+    assert [r.values["公司"] for r in result.results] == ["公司 A", "公司 B"]
+
+
+def test_steps_missing_and_empty(collector, demo_url, tmp_path):
+    from webrelay.outputs.batch import write_result_workbook
+    from openpyxl import load_workbook
+    flow = _company(demo_url, '  - read: {淨值: {css: "#value"}, 備註: {css: "#blank"}}')
+    result = _run_steps(collector, tmp_path, flow, ["MISS"], callbacks={"result_writer": write_result_workbook})
+    assert result.ok == 1 and result.results[0].flagged == {"淨值": "找不到"}, result
+    assert "淨值=找不到" in str(list(load_workbook(result.output_files[0]).active.values))
+    del flow.each[0].fields["備註"]
+    result = _run_steps(collector, tmp_path, flow, ["MISS"], run="two")
+    assert result.results[0].reason == "這一頁找不到任何要抓的內容"
+
+
+def test_steps_repoint(collector, demo_url, tmp_path):
+    from dataclasses import replace
+    flow = _form(demo_url)
+    original = flow.enter[0]
+    flow.enter[0] = replace(original, text="錯誤文字")
+    result = _run_steps(collector, tmp_path, flow, ["1"])
+    assert not result.results and "前置操作第 1 步" in result.stop_reason
+    assert (tmp_path / "one/status.json").is_file()
+    updates = []
+    result = _run_steps(collector, tmp_path, flow, ["1"], run="two", callbacks={
+        "on_enter_error": lambda i, step, reason: original,
+        "confirm_repoint": lambda old, new: True, "on_flow_updated": updates.append})
+    assert updates == [flow] and flow.enter == [original] and result.ok == 1
+
+
+def test_steps_learn_no_data(collector, demo_url, tmp_path):
+    from webrelay.contracts.batch import PageStep
+    flow = _company(demo_url, '  - read: {公司: {css: "#name"}}')
+    asked = []
+
+    def point(item):
+        asked.append(item.raw["代碼"])
+        return PageStep("wait", css="#result", no_data="#empty")
+
+    result = _run_steps(collector, tmp_path, flow, ["NONE", "A"], trial=True, callbacks={"on_no_data": point})
+    assert result.ok == 2 and asked == ["NONE"] and flow.each[0].no_data == "#empty", result
+    assert result.results[0].notes == ["查無資料"]
+
+
+def test_steps_download_click_only(collector, demo_url, tmp_path):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.route("**/23-company.html*", lambda r: r.fulfill(content_type="text/html", body="".join(
+        f'<a download="{i}.pdf" href="data:application/pdf,{i}">get {i}</a>' for i in (1, 2))))
+    flow = _company(demo_url, '  - download: {css: a, all: true, filename: "{檔序}.pdf"}')
+    result = _run_steps(collector, tmp_path, flow, ["1"])
+    assert result.ok == 1, result
+    assert [(tmp_path / f"{i}.pdf").read_bytes() for i in (1, 2)] == [b"1", b"2"]
+
+
+def test_steps_empty_children(collector, demo_url, tmp_path):
+    flow = _company(demo_url, """
+  - read_table: {name: 空表, row: ".nothing", fields: {名稱: {css: b}}}
+  - download: {css: ".nothing", all: true, empty: ok}
+""")
+    result = _run_steps(collector, tmp_path, flow, ["1"])
+    assert result.ok == 1 and result.results[0].flagged == {"空表": "明細 0 筆"}
+    flow.each[-1].empty = "fail"
+    assert _run_steps(collector, tmp_path, flow, ["1"], run="two").failed == 1
+
+
+def test_steps_password(collector, demo_url):
+    from webrelay.contracts.batch import PageStep
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.set_content('<input id="pw" type="password" value="private">')
+    with pytest.raises(DriverError, match="密碼"):
+        collector.page_step(PageStep("fill", css="#pw", value="other"))
+    assert "private" not in str(collector.read_fields({"test": FieldSpec(css="#pw", attr="value")}))
+
+
+def test_steps_stay_fallback(collector, demo_url, tmp_path):
+    flow = _form(demo_url, lose=True)
+    flow.run.between_items = "stay"
+    updates = []
+    result = _run_steps(collector, tmp_path, flow, ["A", "B"], callbacks={"on_flow_updated": updates.append})
+    assert [r.values["公司"] for r in result.results] == ["公司 A", "公司 B"]
+    assert updates == [flow] and flow.run.between_items == "reload"
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_steps_detail_pagination(collector, demo_url, tmp_path, monkeypatch, partial):
+    flow = _steps(f"""
+items: {{from: list, source: {{kind: paste}}, key: [代碼], url: "{demo_url}/demo/24-slow-pages.html?delay=800"}}
+each:
+  - read_table:
+      name: 明細
+      row: "#rows li"
+      fields: {{項目: {{css: ""}}}}
+      more: {{next: "#next"}}
+""")
+    if partial:
+        monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", .15)
+    prompts = []
+    result = _run_steps(collector, tmp_path, flow, ["A"], callbacks={
+        "on_page_timeout": lambda reason, count: prompts.append((reason, count)) or "partial"})
+    assert result.ok == 1, result
+    assert prompts == ([("第 2 頁沒有載入完成", 3)] if partial else [])
+    assert bool(result.warnings) == partial
+    assert [r.values["項目"] for r in result.results[0].children["明細"]] == [
+        f"項目 {i}" for i in range(1, 4 if partial else 10)]

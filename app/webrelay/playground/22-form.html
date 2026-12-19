@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逐筆查詢公司（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/22-form.js" defer></script>
+</head>
+<body data-system="逐筆查詢公司">
+<main>
+<h1>逐筆查詢公司</h1>
+<p class="hint">結果另開視窗。輸入 NONE 測試查無資料，lose=1 會在查詢後重設表單。</p>
+<button id="prepare">開啟查詢</button>
+<section id="form" hidden><label>公司代碼 <input id="code"></label>
+<label id="challenge" hidden>驗證碼 1234 <input id="captcha"></label>
+<button id="query" class="primary">查詢</button></section>
+</main>
+</body>
+</html>

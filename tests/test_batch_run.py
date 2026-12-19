@@ -617,3 +617,32 @@ def test_resume_uses_result_keys_and_ignores_new_rows_in_plan(tmp_path):
     assert [v for k, v in driver.calls if k == "fetch_url"] == [rows[0]["url"]]
     assert result.ok == 3
     assert (tmp_path / "new/plan.jsonl").read_bytes() == (tmp_path / "old/plan.jsonl").read_bytes()
+
+
+def test_run_inputs_filter_plan_and_resume(tmp_path):
+    flow = validate("""
+webrelay: 1
+id: aabbccddeeff
+system: web
+inputs: {年度: {label: 年度, default: "115"}}
+start: {url: "https://example.org/{年度}"}
+items: {from: page, row: tr, fields: {年: {css: td}}, key: [年]}
+pick: {mode: rules, where: [{field: 年, op: is, value: "{年度}"}]}
+each:
+  - read: {名稱: {css: b}}
+output:
+  table: {file: "公司_{年度}.xlsx", columns: [年, 名稱]}
+""")
+    assert isinstance(flow, BatchFlow), flow
+    driver = FakeBatchDriver([{"年": "114"}, {"年": "115"}])
+    asked = []
+    runner = BatchRunner(driver, table_writer=write_batch_table,
+                         on_input=lambda label, default: asked.append(label) or "114")
+    for resume in (False, True):
+        result = runner.run(flow, run_id="inputs", runs_dir=tmp_path, output_dir=tmp_path, resume=resume)
+        assert result.ok == 1 and result.results[0].values["年"] == "114", result
+        assert result.output_files[0].name.startswith("公司_114")
+    assert asked == ["年度"] and flow.pick.where[0].value == "{年度}"
+    plan = json.loads((tmp_path / "inputs/plan.jsonl").read_text(encoding="utf-8"))
+    assert plan["inputs"] == {"年度": "114"} and plan["position"] == 1
+    assert ("open_url", "https://example.org/114") in driver.calls

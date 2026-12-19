@@ -11,7 +11,7 @@ import os
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -22,10 +22,14 @@ from ..contracts.batch import (
     BatchFlow,
     DownloadAction,
     FetchResult,
+    FieldSpec,
     InferredList,
     Item,
     ItemResult,
+    ItemsSpec,
+    Level,
     OpenAction,
+    PageStep,
     ReadAction,
 )
 from ..contracts.errors import UserError
@@ -34,7 +38,8 @@ from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..logs import log
 from ..rules.clean import apply_clean
 from ..rules.conditions import build_key_text, evaluate_item, evaluate_pick, PickResult
-from ..rules.variables import expand_filename, expand_url
+from ..rules.variables import expand_filename, expand_url, expand_template
+from ..rules.steps import checked_host
 
 DEFAULT_BACKOFF = (5.0, 15.0, 45.0)
 MAX_RETRY_AFTER = 300.0
@@ -184,19 +189,21 @@ def _write_plan(path, pick, run_now, inputs):
 def _restore_plan(path, flow):
     pick = PickResult()
     started = None
+    inputs = {}
     with path.open(encoding="utf-8") as stream:
         for position, line in enumerate(stream, 1):
             row = json.loads(line)
             if position != row["position"]:
                 raise UserError("上次執行的計畫不完整")
             started = datetime.fromisoformat(row["started_at"])
+            inputs = row.get("inputs", {})
             item = Item.from_dict(row)
             entry = evaluate_item(item, flow)
             entry.item = item
             entry.status, entry.reason = row["status"], row["reason"]
             {"selected": pick.selected, "undecided": pick.undecided,
              "skipped_seen": pick.skipped_seen}[entry.status].append(entry)
-    return pick, started
+    return pick, started, inputs
 
 
 def _download_with_retry(
@@ -288,6 +295,11 @@ class BatchRunner:
         history_record: Callable[[str, str, str], None] | None = None,
         table_writer: Callable[..., tuple[Path, list[str]]] | None = None,
         result_writer: Callable[..., Path] | None = None,
+        on_input: Callable[[str, str | None], str | None] | None = None,
+        on_pause: Callable[[str, Item], bool] | None = None,
+        on_no_data: Callable[[Item], PageStep | None] | None = None,
+        on_enter_error: Callable[[int, PageStep, str], str | PageStep] | None = None,
+        confirm_repoint: Callable[[PageStep, PageStep], bool] | None = None,
         on_login_needed: Callable[[Item], bool] | None = None,
         on_page_timeout: Callable[[str, int], str] | None = None,
         on_empty_list: Callable[[BatchFlow], Any] | None = None,
@@ -304,6 +316,11 @@ class BatchRunner:
         self._history_record = history_record
         self._table_writer = table_writer
         self._result_writer = result_writer
+        self._on_input = on_input
+        self._on_pause = on_pause
+        self._on_no_data = on_no_data
+        self._on_enter_error = on_enter_error
+        self._confirm_repoint = confirm_repoint
         self._on_login_needed = on_login_needed
         self._on_page_timeout = on_page_timeout
         self._on_empty_list = on_empty_list
@@ -345,7 +362,147 @@ class BatchRunner:
             self._confirmed.add(checkpoint)
         return True
 
+    def _selection(self, flow):
+        """僅在本次挑選展開條件中的回答，保留原始流程與正規表示式量詞。"""
+        if not self._inputs or not flow.pick.where:
+            return flow
+
+        def resolve(value):
+            if isinstance(value, list):
+                return [resolve(v) for v in value]
+            if isinstance(value, str):
+                for name, answer in self._inputs.items():
+                    value = value.replace("{" + name + "}", str(answer))
+            return value
+
+        conditions = [replace(c, value=resolve(c.value)) for c in flow.pick.where]
+        return replace(flow, pick=replace(flow.pick, where=conditions))
+
+    def _questions(self, flow, supplied):
+        values = dict(supplied or {})
+        for name, question in flow.inputs.items():
+            if name in values:
+                continue
+            default = question.get("default")
+            answer = self._on_input(question["label"], default) if self._on_input else default
+            if answer is None:
+                raise UserError(f"請填寫「{question['label']}」")
+            values[name] = str(answer)
+        return values
+
+    def _step(self, step, values, item, *, row=None, seq=None):
+        def expand(text):
+            return expand_template(text, values, seq=seq, now=self._started, flow_name=self._flow_name)
+
+        if step.kind == "pause":
+            if not self._on_pause or not self._on_pause(expand(step.message), item):
+                raise _Paused(step.message)
+            return "none"
+        if step.value is not None:
+            step = replace(step, value=expand(step.value))
+        try:
+            return self.driver.page_step(step, item=row)
+        except DriverError:
+            if not self._login(item, missing=True):
+                raise
+            return self.driver.page_step(step, item=row)
+
+    def _learn_no_data(self, flow, item, row, index):
+        """試跑中讓使用者指出空結果與正常結果，保留在原來的步驟位置。"""
+        if not self._trial or not self._on_no_data or not isinstance(flow, BatchFlow):
+            return False
+        step = self._on_no_data(item)
+        if not step or step.kind != "wait" or not step.no_data or not step.css:
+            return False
+        if self.driver.page_step(step, item=row) != "no_data":
+            return False
+        if isinstance(flow.each[index], PageStep) and flow.each[index].kind == "wait":
+            flow.each[index] = step
+        else:
+            flow.each.insert(index, step)
+        if self._on_flow_updated:
+            self._on_flow_updated(flow)
+        return True
+
+    def _prepare(self, flow):
+        if not flow.start:
+            return
+        self.driver.open_url(expand_url(flow.start.url, self._inputs, now=self._started, flow_name=self._flow_name))
+        start = Item(index=-1)
+        self._login(start)
+        for index, step in enumerate(flow.enter):
+            while True:
+                if self.stop_event.is_set():
+                    raise _Paused("已停止")
+                try:
+                    self._step(step, self._inputs, start)
+                    break
+                except DriverError as exc:
+                    reason = f"前置操作第 {index + 1} 步：{exc}"
+                    if not self._on_enter_error:
+                        raise UserError(reason) from exc
+                    decision = self._on_enter_error(index, step, reason)
+                    if decision == "retry":
+                        continue
+                    if isinstance(decision, PageStep) and decision.kind == step.kind and self._confirm_repoint:
+                        if self._confirm_repoint(step, decision):
+                            flow.enter[index] = step = decision
+                            if self._on_flow_updated:
+                                self._on_flow_updated(flow)
+                            continue
+                    raise _Paused(reason) from exc
+
+    def _children(self, level, parent, row, prior, *, seq, output_dir, flow_name, run_now, files=False):
+        """明細表與整批附件共用同一層的收集、清理、遞迴執行及結果樹。"""
+        name = level.name
+        previous = {_identity(r): r for r in prior.children.get(name, [])} if prior else {}
+        results = parent.children[name] = []
+        items = []
+        occurrences = {}
+
+        def on_timeout(reason):
+            choice = self._on_page_timeout(reason, len(items))
+            if choice == "partial":
+                self._warnings.append(f"{name}：{reason}，只做已經找到的 {len(items)} 筆")
+            return choice
+
+        options = {"on_timeout": on_timeout} if self._on_page_timeout else {}
+        for batch in self.driver.collect_detail(level.items, item=row, **options):
+            if batch.limit_reached:
+                self._warnings.append(batch.limit_reached)
+            for raw in batch.rows:
+                idx = len(items)
+                keys = [raw[k] for k in level.items.key] if level.items.key else []
+                if files:
+                    href = raw["href"]
+                    occurrences[href] = occurrences.get(href, 0) + 1
+                    keys = [href, str(occurrences[href])]
+                items.append(Item(idx, raw, build_key_text(keys), keys, batch.page_url, idx, batch.page))
+        failures = 0
+        for pos, entry in enumerate(evaluate_pick(items, level).selected, 1):
+            if self.stop_event.is_set():
+                raise _Paused("已停止")
+            child = entry.item
+            old = previous.get(_identity(child))
+            if files and old and old.status == "ok":
+                result = old
+            else:
+                context = {**parent.values, **entry.cleaned}
+                if files:
+                    context["檔序"] = pos
+                result = self._run_one_item(level, child, context, entry.flagged, seq=seq if files else pos,
+                                            output_dir=output_dir, flow_name=flow_name, run_now=run_now,
+                                            prior=old, attachment=(row, child.index) if files else None)
+            results.append(result)
+            parent.files.extend(result.files)
+            if result.status == "failed":
+                failures += 1
+        if failures:
+            raise UserError(f"{len(results)} 份檔案中有 {failures} 份下載失敗")
+        return len(results)
+
     def _collect_items(self, flow: BatchFlow, input_rows: list[dict[str, str]] | None) -> tuple[list[Item], BatchFlow]:
+        self._prepare(flow)
         if flow.items.from_kind == "list":
             rows = input_rows or []
             items: list[Item] = []
@@ -354,10 +511,6 @@ class BatchRunner:
                 items.append(Item(index=idx, raw={str(k): str(v) for k, v in r.items()},
                                   key=build_key_text(k_vals), key_values=k_vals))
             return items, flow
-
-        start_url = flow.start.url if flow.start else None
-        if start_url:
-            self.driver.open_url(start_url)
 
         while True:
             if self.stop_event.is_set():
@@ -376,7 +529,7 @@ class BatchRunner:
             except PageLoadError as exc:
                 choice = self._on_page_timeout(str(exc), len(items)) if self._on_page_timeout else None
                 if choice == "retry":
-                    self.driver.open_url(start_url)
+                    self._prepare(flow)
                     continue
                 if choice != "partial":
                     raise
@@ -401,7 +554,7 @@ class BatchRunner:
 
     def _run_one_item(
         self,
-        flow: BatchFlow,
+        flow: Level,
         item: Item,
         cleaned: dict[str, Any],
         flagged: dict[str, str],
@@ -410,6 +563,8 @@ class BatchRunner:
         output_dir: Path,
         flow_name: str,
         run_now: datetime,
+        prior: ItemResult | None = None,
+        attachment: tuple[Item | None, int] | None = None,
     ) -> ItemResult:
         res = ItemResult(
             index=item.index,
@@ -421,23 +576,63 @@ class BatchRunner:
             flagged=dict(flagged),
             started_at=_now_iso(),
         )
-        on_detail = False
+        depth = getattr(self.driver, "tab_depth", lambda: 0)()
+        on_detail = attachment is not None or flow.items.from_kind == "list"
+        step_number = 0
         obtained = False
         opened_mode = "none"
         try:
             # from: list 時先開網址樣板
             if flow.items.from_kind == "list" and flow.items.url:
-                url = expand_url(flow.items.url, cleaned, now=run_now, seq=seq, flow_name=flow_name)
+                template = flow.items.url
+                if template.startswith("{") and template.endswith("}"):
+                    url = str(cleaned.get(template[1:-1], ""))
+                    if checked_host(url) not in {host.lower() for host in flow.items.hosts}:
+                        raise UserError("這一筆的網址不在已確認的網站內")
+                else:
+                    url = expand_url(template, cleaned, now=run_now, seq=seq, flow_name=flow_name)
                 self.driver.open_url(url)
                 on_detail = True
                 self._login(item)
 
-            for action in flow.each:
+            for step_number, action in enumerate(flow.each, 1):
                 if self.stop_event.is_set():
                     res.status = "skipped"
                     res.reason = "已停止"
                     return res
-                if isinstance(action, OpenAction):
+                row = None if on_detail else item
+                if isinstance(action, PageStep):
+                    try:
+                        outcome = self._step(action, res.values, item, row=row, seq=seq)
+                    except DriverError:
+                        if action.kind != "wait" or not self._learn_no_data(flow, item, row, step_number - 1):
+                            raise
+                        outcome = "no_data"
+                    if outcome == "no_data":
+                        res.notes.append("查無資料")
+                        res.status = "ok"
+                        return res
+                    if outcome in ("same", "tab"):
+                        if outcome == "same" and not on_detail:
+                            opened_mode = "same"
+                        on_detail = True
+                        self._login(item)
+                elif isinstance(action, Level):
+                    count = self._children(action, res, row, prior, seq=seq, output_dir=output_dir,
+                                           flow_name=flow_name, run_now=run_now)
+                    if count:
+                        obtained = True
+                    else:
+                        res.flagged[action.name] = "明細 0 筆"
+                elif isinstance(action, DownloadAction) and action.all:
+                    files = Level(name=f"download:{step_number}",
+                                  items=ItemsSpec(row=action.css, fields={"href": FieldSpec(attr="href")}),
+                                  each=[replace(action, all=False, field="href")])
+                    count = self._children(files, res, row, prior, seq=seq, output_dir=output_dir,
+                                           flow_name=flow_name, run_now=run_now, files=True)
+                    if not count and action.empty != "ok":
+                        raise UserError("找不到要下載的檔案")
+                elif isinstance(action, OpenAction):
                     direct_url = None
                     if action.field and cleaned.get(action.field):
                         cand = str(cleaned[action.field])
@@ -448,7 +643,7 @@ class BatchRunner:
                     self._login(item)
                 elif isinstance(action, ReadAction):
                     raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
-                    if len(raw_read) < len(action.fields) and self._login(item, missing=True):
+                    if not raw_read and self._login(item, missing=True):
                         raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     for fname, fspec in action.fields.items():
                         if fname not in raw_read:
@@ -458,6 +653,9 @@ class BatchRunner:
                         obtained = True
                         raw_val = raw_read[fname]
                         res.raw_values[fname] = raw_val
+                        if not raw_val:
+                            res.values[fname] = ""
+                            continue
                         val, is_flagged, raw_orig = apply_clean(
                             raw_val, fspec.clean, fspec.type, fspec.format, field_name=fname
                         )
@@ -465,6 +663,11 @@ class BatchRunner:
                         if is_flagged and raw_orig is not None:
                             res.flagged[fname] = raw_orig
                 elif isinstance(action, DownloadAction):
+                    if prior and step_number in prior.downloads:
+                        saved = prior.downloads[step_number]
+                        res.downloads[step_number] = saved
+                        res.files.append(saved)
+                        continue
                     dl_url = ""
                     if action.field:
                         dl_url = str(res.values.get(action.field) or item.raw.get(action.field) or "")
@@ -483,6 +686,7 @@ class BatchRunner:
                             backoff=self._backoff,
                         )
                         if saved_path is not None:
+                            res.downloads[step_number] = saved_path.name
                             res.files.append(saved_path.name)
                             continue
                         if err == "已停止":
@@ -495,7 +699,8 @@ class BatchRunner:
                         if fetch_res is not None and fetch_res.is_html and self.driver.login_needed():
                             raise _LoginRequired()
                         # attached 模式退回點擊下載；有 css 也退回點擊下載
-                        if not action.css:
+                        if not action.css or (attachment and err != "attached_mode_click_preferred"
+                                              and not (fetch_res and fetch_res.is_html)):
                             raise UserError(err or "下載失敗")
                     tmpl = action.filename or "{原檔名}"
                     fallback_name = expand_filename(
@@ -520,23 +725,44 @@ class BatchRunner:
 
                     saved = self.driver.download_item(
                         action, output_dir, fallback_name, on_detail=on_detail, item=item,
-                        name_resolver=_resolve_name,
+                        name_resolver=_resolve_name, **({"attachment": attachment} if attachment else {}),
                     )
                     if not saved.is_file() or saved.stat().st_size <= 0:
                         saved.unlink(missing_ok=True)
                         raise UserError("下載的檔案是空的")
+                    res.downloads[step_number] = saved.name
                     res.files.append(saved.name)
             if not obtained and not res.files and any(isinstance(a, ReadAction) for a in flow.each):
-                raise UserError("這一頁找不到任何要抓的內容")
+                first_read = next(i for i, step in enumerate(flow.each) if isinstance(step, ReadAction))
+                if not self._learn_no_data(flow, item, row, first_read):
+                    raise UserError("這一頁找不到任何要抓的內容")
+                res.flagged.clear()
+                res.notes.append("查無資料")
             res.status = "ok"
             return res
-        except _LoginRequired:
+        except (_Paused, _LoginRequired):
             raise
         except Exception as exc:  # noqa: BLE001
             res.status = "failed"
-            res.reason = str(exc) if isinstance(exc, (UserError, DriverError)) else "處理這一筆時發生錯誤"
+            if isinstance(exc, (UserError, DriverError)):
+                reason = str(exc)
+            elif not step_number:
+                reason = "無法開啟這一筆的網址"
+            elif isinstance(action, DownloadAction):
+                reason = "下載檔案時發生錯誤"
+            elif isinstance(action, (ReadAction, Level)):
+                reason = "讀取網頁資料時發生錯誤"
+            else:
+                reason = "操作網頁時發生錯誤"
+            res.reason = reason
+            if step_number:
+                res.notes.append(f"第 {step_number} 步：{reason}")
+                if isinstance(action, PageStep) or not isinstance(exc, (DriverError, UserError)):
+                    res.reason = res.notes[-1]
             return res
         finally:
+            if hasattr(self.driver, "close_step_tabs"):
+                self.driver.close_step_tabs(depth)
             if on_detail and opened_mode in ("same", "tab"):
                 try:
                     self.driver.close_item(opened_mode)
@@ -573,6 +799,9 @@ class BatchRunner:
 
         summary = BatchRunSummary(run_id=run_id)
         self._warnings = summary.warnings
+        self._trial = trial
+        self._started = run_now
+        self._flow_name = flow_name
         self._confirmed = set()
         self._accepted = set()
         if hasattr(self.driver, "set_stop_event"):
@@ -585,10 +814,12 @@ class BatchRunner:
                 plan = source.with_name("plan.jsonl")
                 if not plan.is_file():
                     raise UserError("找不到上次的執行計畫，請重新執行")
-                pick_res, started = _restore_plan(plan, flow)
-                run_now = started or run_now
+                pick_res, started, self._inputs = _restore_plan(plan, flow)
+                self._started = run_now = started or run_now
                 previous = {_identity(r): r for r in _load_jsonl(source).values()}
-                if flow.items.from_kind == "page":
+                if flow.items.from_kind == "list":
+                    self._prepare(flow)
+                else:
                     live, flow = self._collect_items(flow, input_rows)
                     _refresh_locations(pick_res, live, flow, report_new=bool(rerun_failed_from))
                 if plan != plan_path:
@@ -598,15 +829,18 @@ class BatchRunner:
             else:
                 if flow.pick.mode == "ask":
                     raise UserError("尚未勾選項目，請先選擇要執行的項目")
+                self._inputs = self._questions(flow, inputs)
                 items, flow = self._collect_items(flow, input_rows)
                 history = self._history_load(flow.id) if (self._history_load and flow.pick.only_new) else {}
-                pick_res = evaluate_pick(items, flow, history=history, today=self._today)
+                pick_res = evaluate_pick(items, self._selection(flow), history=history, today=self._today)
                 if trial and flow.run.trial > 0:
                     pick_res.selected = pick_res.selected[:flow.run.trial]
                 if not self.stop_event.is_set():
-                    _write_plan(plan_path, pick_res, run_now, inputs or {})
+                    _write_plan(plan_path, pick_res, run_now, self._inputs)
         except Exception as exc:
-            if isinstance(exc, _LoginRequired) or self.stop_event.is_set():
+            if isinstance(exc, _Paused):
+                summary.status, summary.stop_reason = "stopped", str(exc)
+            elif isinstance(exc, _LoginRequired) or self.stop_event.is_set():
                 summary.status = "stopped"
                 summary.stop_reason = "已停止" if self.stop_event.is_set() else "需要登入才能讀取清單"
             else:
@@ -661,6 +895,7 @@ class BatchRunner:
         limit_fail = max(1, flow.run.stop_after_failures or 3)
         table_rows: list[dict[str, Any]] = []
         attempted = False
+        test_stay = trial
 
         for seq, entry in enumerate(selected, 1):
             idx = entry.item.index
@@ -694,10 +929,37 @@ class BatchRunner:
                     summary.stop_reason = "使用者要求停止"
                     break
 
-            attempted = True
+            form = flow.items.from_kind == "list" and not flow.items.url and flow.start
+            reuse = bool(form and attempted and (flow.run.between_items == "stay" or test_stay))
             try:
-                item_res = self._run_one_item(flow, entry.item, entry.cleaned, entry.flagged, seq=seq,
+                if form and attempted and not reuse:
+                    self._prepare(flow)
+                attempted = True
+                values = {**entry.cleaned, **self._inputs}
+
+                def execute():
+                    return self._run_one_item(flow, entry.item, values, entry.flagged, seq=seq, prior=prior,
                                               output_dir=output_dir, flow_name=flow_name, run_now=run_now)
+
+                item_res = execute()
+                if reuse and item_res.status == "failed" and not self.stop_event.is_set():
+                    prior = item_res
+                    self._prepare(flow)
+                    item_res = execute()
+                    if flow.run.between_items != "reload":
+                        flow.run.between_items = "reload"
+                        if self._on_flow_updated:
+                            self._on_flow_updated(flow)
+                    test_stay = False
+                    reuse = False
+                if trial and reuse and item_res.status == "ok" and flow.run.between_items != "stay":
+                    flow.run.between_items = "stay"
+                    if self._on_flow_updated:
+                        self._on_flow_updated(flow)
+            except (_Paused, DriverError, UserError) as exc:
+                summary.status = "stopped" if isinstance(exc, _Paused) else "failed"
+                summary.stop_reason = str(exc)
+                break
             except _LoginRequired:
                 summary.status = "stopped"
                 summary.stop_reason = "登入已過期，已暫停等待重新登入"
@@ -750,7 +1012,16 @@ class BatchRunner:
         run_now: datetime,
     ) -> BatchRunSummary:
         if self._table_writer is not None and flow.output is not None and flow.output.table is not None:
-            path, warns = self._table_writer(table_rows, flow, output_dir, flow_name=flow_name,
+            extra = {}
+            if self._inputs:
+                extra["inputs"] = self._inputs
+            if flow.output.tables:
+                extra["details"] = {
+                    sheet.source: [{**r.values, **child.values} for r in summary.results if r.status == "ok"
+                                   for child in r.children.get(sheet.source, [])]
+                    for sheet in flow.output.tables
+                }
+            path, warns = self._table_writer(table_rows, flow, output_dir, flow_name=flow_name, **extra,
                                              flow_dir=flow_dir, now=run_now)
             summary.output_files.append(path)
             summary.warnings.extend(warns)
@@ -758,6 +1029,10 @@ class BatchRunner:
             res_path = self._result_writer(summary.results, flow.items.key, output_dir)
             summary.output_files.append(res_path)
         return summary
+
+
+class _Paused(Exception):
+    pass
 
 
 class _LoginRequired(Exception):

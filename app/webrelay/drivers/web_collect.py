@@ -19,6 +19,7 @@ import re
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
@@ -39,6 +40,7 @@ from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..rules.clean import parse_typed_number
 from ..rules.conditions import build_key_text
 from ..rules.dates import parse_date
+from ..rules.steps import needs_query_confirmation
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
@@ -112,6 +114,7 @@ class WebCollectDriver:
         self._stop = None
         self._attached_prefer_click = attached_prefer_click
         self._detail_page: Any = None
+        self._step_tabs = []
         self._item_url = None
         self._return_url = None
         self._list_page: Any = None
@@ -266,6 +269,7 @@ class WebCollectDriver:
     def open_url(self, url: str, timeout: float = 30) -> None:
         from ..contracts.model import Start
 
+        self.close_step_tabs()
         self.close_item("tab")
         self._item_url = url
         self._last_row_sel = None
@@ -275,6 +279,117 @@ class WebCollectDriver:
             return
         self._web.open(Start(system="web", url=url), timeout=timeout, navigation_guard=self._navigation)
         self._list_page = self._web.page
+
+    def collect_detail(self, spec, *, item=None, on_timeout=None):
+        """獨立保存內層的換頁與列辨認狀態。"""
+        child = WebCollectDriver(self._web)
+        child.set_stop_event(self._stop)
+        page = child._list_page = self._active_page(True)
+        scope = self._target_frame(page, spec.frame or (self._last_frame_sel if item else None))
+        token = None
+        try:
+            if item is not None and self._last_row_sel:
+                _, token = self._locate_in_row(scope, "", item)
+                spec = replace(spec, row=f'[data-webrelay-target="{token}"] :is({spec.row})',
+                               frame=spec.frame or self._last_frame_sel)
+            child._web._page = page
+            yield from child._collect_batches(spec, on_timeout=on_timeout)
+        finally:
+            self._clear_mark(scope, token)
+
+    def _step_target(self, step, page, scope, selector):
+        from ..contracts.model import Cues, Context
+
+        loc = scope.locator(selector)
+        name = step.text or step.label or step.css
+        if step.kind == "click" and loc.count() == 1 and not loc.is_visible():
+            ancestor = loc.locator("xpath=..")
+            while ancestor.count() and not ancestor.is_visible():
+                ancestor = ancestor.locator("xpath=..")
+            if ancestor.count():
+                ancestor.hover(timeout=1500)
+        if loc.count() != 1 or not loc.is_visible():
+            raise DriverError(f"「{name}」找不到唯一可見的元素")
+        if loc.evaluate("el => el.type === 'password'"):
+            raise DriverError("不能操作密碼欄位")
+        self._web._page = page
+        hit = self._web.locate(Cues(css=selector, text=step.text, label=step.label),
+                               Context(frame=step.frame), timeout=0)
+        ref = hit.element.ref
+        # 0.4 定位器可以用其他線索修復；批次操作必須是同一元素。
+        if loc.get_attribute("data-webrelay-ref") != ref:
+            raise DriverError(f"「{name}」的選擇器與文字不符")
+        return loc, ref
+
+    def page_step(self, step, *, item=None):
+        page = self._active_page(True)
+        scope = self._target_frame(page, step.frame or (self._last_frame_sel if item else None))
+        token = None
+        try:
+            self._check_stop()
+            selector = step.css
+            if item is not None and self._last_row_sel:
+                _, token = self._locate_in_row(scope, "", item)
+                selector = f'[data-webrelay-target="{token}"] :is({step.css})'
+                step = replace(step, frame=step.frame or self._last_frame_sel)
+            if step.kind == "wait":
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    self._check_stop()
+                    if step.no_data and scope.locator(step.no_data).first.is_visible():
+                        return "no_data"
+                    if scope.locator(selector).first.is_visible():
+                        self._step_target(step, page, scope, selector)
+                        return "none"
+                    page.wait_for_timeout(80)
+                raise DriverError(f"等待「{step.css}」逾時")
+            loc, ref = self._step_target(step, page, scope, selector)
+            if step.kind == "click":
+                text = loc.evaluate("e => [e.innerText, e.value, e.getAttribute('aria-label')].join(' ')")
+                if not step.query and needs_query_confirmation(text, step.text, step.css, step.label):
+                    raise DriverError("這個按鈕可能改動資料，尚未確認只是查詢")
+                previous_url = page.url
+                outcome = self._web.act(ref, expect=step.then if step.then in ("same", "tab") else None)
+                if outcome.kind == "tab":
+                    child = self._web.page
+                    self._step_tabs.append((page, child))
+                    self._detail_page = child
+                    child.wait_for_load_state("domcontentloaded", timeout=30000)
+                elif step.then == "tab":
+                    raise DriverError("沒有開啟預期的明細分頁")
+                elif outcome.kind == "same" or step.then == "same":
+                    self._return_url = previous_url
+                    self._detail_page = page
+                    page.wait_for_load_state("domcontentloaded", timeout=30000)
+                self._item_url = self._active_page(True).url
+                return "same" if step.then == "same" and outcome.kind == "none" else outcome.kind
+            if step.kind == "fill":
+                loc.fill(step.value, timeout=3000)
+                if loc.input_value() != step.value:
+                    raise DriverError("輸入結果與指定值不同")
+            elif step.kind == "select":
+                by_label = loc.evaluate("(e, v) => Array.from(e.options).some(o => o.label === v)", step.value)
+                loc.select_option(**({"label": step.value} if by_label else {"value": step.value}), timeout=3000)
+            elif step.kind == "key":
+                loc.press(step.value, timeout=3000)
+            return "none"
+        except DriverError:
+            raise
+        except Exception as exc:
+            raise DriverError(f"無法操作「{step.label or step.text or step.css}」") from exc
+        finally:
+            self._clear_mark(scope, token)
+
+    def close_step_tabs(self, depth=0):
+        while len(self._step_tabs) > depth:
+            parent, child = self._step_tabs.pop()
+            if not child.is_closed():
+                child.close()
+            self._web._page = parent
+            self._detail_page = parent if parent is not self._list_page else None
+
+    def tab_depth(self):
+        return len(self._step_tabs)
 
     def infer_row(self, examples: list[str], *, frame: str | None = None) -> InferredList:
         page = self._active_page(False)
@@ -353,7 +468,7 @@ class WebCollectDriver:
                 self._locations.setdefault(key, (batch.page, batch.page_url, scroll))
             yield batch
 
-    def _collect_batches(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:
+    def _collect_batches(self, spec: ItemsSpec, *, on_timeout=None) -> Iterator[CollectedBatch]:
         page = self._active_page(False)
         self._list_page = page
         self._last_frame_sel = spec.frame
@@ -462,10 +577,10 @@ class WebCollectDriver:
             if page_no == max_pages and batches:
                 batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
             yield from batches
-            if page_no == max_pages or not self._advance(scope, spec, page_no + 1):
+            if page_no == max_pages or not self._advance(scope, spec, page_no + 1, on_timeout=on_timeout):
                 return
 
-    def _advance(self, scope, spec, page_no):
+    def _advance(self, scope, spec, page_no, *, on_timeout=None):
         def rows():
             return [r for batch in self._collect_page_batches(scope, spec, page_no) for r in batch.rows]
 
@@ -475,7 +590,16 @@ class WebCollectDriver:
             return False
         deadline = time.monotonic() + PAGE_TIMEOUT
         last = None
-        while time.monotonic() < deadline:
+        while True:
+            if time.monotonic() >= deadline:
+                reason = f"第 {page_no} 頁沒有載入完成"
+                choice = on_timeout(reason) if on_timeout else None
+                if choice == "partial":
+                    return False
+                if choice != "retry":
+                    raise PageLoadError(reason)
+                # 換頁請求可能仍在進行，再等一次，避免重按而跳頁。
+                deadline = time.monotonic() + PAGE_TIMEOUT
             self._check_stop()
             self._list_page.wait_for_timeout(75)
             try:
@@ -489,7 +613,6 @@ class WebCollectDriver:
                 last, since = current, time.monotonic()
             elif time.monotonic() - since >= .3:
                 return True
-        raise PageLoadError(f"第 {page_no} 頁沒有載入完成")
 
     def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
                   timeout: float = 30) -> str:
@@ -586,6 +709,7 @@ class WebCollectDriver:
 
     def download_item(self, action: DownloadAction, folder: Path, filename: str, *,
                       on_detail: bool = False, item: Item | None = None, timeout: float = 120,
+                      attachment: tuple[Item | None, int] | None = None,
                       name_resolver: Callable[[str | None], str] | None = None) -> Path:
         page = self._active_page(on_detail)
         scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
@@ -595,7 +719,17 @@ class WebCollectDriver:
         try:
             with page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
                 if action.css is not None:
-                    if on_detail:
+                    if attachment is not None:
+                        parent, index = attachment
+                        root = scope
+                        if parent is not None:
+                            scope = self._target_frame(page, self._last_frame_sel)
+                            root, tok = self._locate_in_row(scope, "", parent)
+                        link = root.locator(action.css).nth(index)
+                        if item.raw.get("href") and link.evaluate("a => a.href") != item.raw["href"]:
+                            raise DriverError("附件連結已改變")
+                        link.click(timeout=timeout * 1000, no_wait_after=True)
+                    elif on_detail:
                         (scope.locator(action.css).first if action.css else scope.locator("body").first).click(timeout=timeout * 1000, no_wait_after=True)
                     else:
                         el, tok = self._locate_in_row(scope, action.css, item)
@@ -757,5 +891,6 @@ class WebCollectDriver:
             self._web.wait_ready(timeout)
 
     def close(self) -> None:
+        self.close_step_tabs()
         self.close_item("tab")
         self._web.close()
