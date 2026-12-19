@@ -12,12 +12,18 @@
   document.addEventListener("DOMContentLoaded", () => {
     const { params, v2, keep, el } = window.PG;
     const rawCount = parseInt(params.get("count") || "5", 10);
-    const count = Number.isFinite(rawCount) ? Math.min(DOCS.length, Math.max(1, rawCount)) : 5;
+    const count = Number.isFinite(rawCount) ? Math.min(50, Math.max(1, rawCount)) : 5;
     const rawLate = parseInt(params.get("late") || "3", 10);
     const lateIdx = Number.isFinite(rawLate) ? Math.max(1, Math.min(count, rawLate)) : 3;
     const rawDelay = parseInt(params.get("delay") || "1500", 10);
     const delayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(5000, rawDelay)) : 1500;
-    const items = DOCS.slice(0, count);
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      const base = DOCS[i % DOCS.length];
+      items.push(i < DOCS.length
+        ? base
+        : { id: base.id, name: `${base.name} #${i + 1}`, date: base.date, extra: i + 1 });
+    }
 
     document.getElementById("list-summary").textContent = `共 ${items.length} 份文件`;
     const table = document.getElementById("doc-list");
@@ -29,7 +35,8 @@
 
     const tbody = document.getElementById("doc-body");
     items.forEach((doc, idx) => {
-      const href = keep(`02-detail.html?id=${encodeURIComponent(doc.id)}`);
+      const suffix = doc.extra ? `&item=${doc.extra}` : "";
+      const href = keep(`02-detail.html?id=${encodeURIComponent(doc.id)}${suffix}`);
       const isLate = (idx + 1) === lateIdx;
       const makeLink = (cls, text) => {
         const a = el("a", {

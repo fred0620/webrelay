@@ -525,7 +525,7 @@
       else {
         target = queryAllDeep(css, root)[0] || null;
       }
-      out[name] = target ? resolveAttr(target, attr) : "";
+      if (target) out[name] = resolveAttr(target, attr);
     }
     return JSON.stringify(out);
   }

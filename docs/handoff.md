@@ -2,6 +2,8 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+#27 驗收修正：plan.jsonl 保存原選取結果，依辨認欄續跑與重跑。登入期間保留明細頁；補回日期、序號、缺值、換頁逾時決策、上限警告與失敗狀態，未勾選時拒絕 ask。規則、輸出、執行器及 Chromium 驅動測試 63 項通過，含反向九份下載和停止。停止監看使用鎖定版 Playwright 的內部事件迴圈，升級須重驗。Windows 待驗。
+
 #26 驗收修正：重新查找及核對辨認欄，分頁須內容變更且穩定 300ms，逾時交給執行器；登入檢查看明細分頁。Chromium 驗證正反序九份內容、虛擬清單、慢換頁與登入，連同資料夾及頁碼測試 36 項通過。
 
 #25 驗收修正：摘要與詳情提供 has_draft，匯入先檢查 Windows 路徑再由暫存目錄改名。流程與 API 測試 36 項通過，Windows 待實測。
@@ -190,6 +192,13 @@ ui_check.py --force 整組跳過，即使開啟 UI_SCREENS=1 也沒有新截圖�
 - `app/webrelay/bench.py` 新增 `collect_2000_ms`（上限 300 ms）。
 - 實測（Linux headless Chrome）：一般 5 份 PDF **4.6 s**、輪詢 **4.6 s**、新分頁 **4.9 s**（殘留 1 分頁）、`locate` **10 ms**、`similar` **118 ms**、`collect_2000_ms` **205 ms**（上限 300 ms）、等待時 CPU **1.6%**、缺項瀏覽器 CPU **6.5%**、記憶體 **216 MB**——全部在上限內。
 - 測試：`tests/test_web_collect.py` 全數通過（含 A3 分頁／延遲／1,000 筆虛擬清單、A16b AJAX 搜尋等待、iframe 與 Shadow DOM、429 端點）。未驗證：Windows、Edge、SAP GUI、真實網站。
+
+### PR 4 `feat/batch-run`
+- 新增 `app/webrelay/outputs/batch.py`：Level 0 純表格（強制文字 `@` 防公式注入與保留 `00123`）、Level 1 樣板表格（複製後寫入、標題列正規比對、未對應欄提示、複製第 2 列樣式、直接檢查 ZIP 成員拒絕巨集／圖表／圖片／樞紐分析表／標題列下已有資料，不需 Pillow）與 `結果.xlsx`（空白異常原本值顯示 `（空白）`）。
+- 新增 `app/webrelay/engine/batch_run.py`（嚴格驅動無關：無 Playwright／drivers／openpyxl／Flask／webview 依賴）：逐筆執行、`items.jsonl` 逐筆 flush＋fsync、續跑（A13，清除 `.tmp-*`）、只重跑失敗（A4）、原子暫存下載與 HTML 檢查、429／503 `Retry-After`（上限 300 s）與 5／15／45 s 退避、登入過期暫停續跑同一筆（A7）、連續失敗停止（A5）、0 列改版提示與更新流程（A8）、AJAX 不換頁等待記 `內容沒有變`（A16b）、Stop < 1 s、試做歷史 `commit_trial_history()`（存檔後才寫入）、SSE `progress` 每秒最多 5 次節流。
+- 同步修補 `drivers/web_collect.py`（`open_url()` 與 `wait_for_login()` 沿用原分頁避免清掉 `sessionStorage`）、`playground/js/13-newtab-list.js` 支援 `?count=20`（上限 50，保留預設 5 筆行為），並於 `contracts/fake.py` 加入 `FakeBatchDriver`。
+- 測試：`tests/test_batch_outputs.py`＋`tests/test_batch_run.py` **11 passed in 19.44s**；`build_release.py` 與 `networkidle` 檢查通過。未驗證：Windows、Edge、SAP GUI、真實網站。
+
 
 
 

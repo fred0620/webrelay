@@ -418,3 +418,113 @@ def answer(message_id: str, option: str | None = None, **values) -> Answer:
     """測試輔助：快速組一個回答。text= 給 text 類訊息。"""
     text = values.pop("text", None)
     return Answer(message=message_id, option=option, text=text, values=values)
+
+
+class FakeBatchDriver:
+    """BatchDriver 的測試假實作（支援注入失敗、429/503、登入過期、0 列改版與 AJAX 延遲）。"""
+
+    def __init__(self, rows: list[dict[str, str]] | None = None, *,
+                 detail_values: dict[str, dict[str, str]] | None = None,
+                 fail_keys: set[str] | None = None,
+                 flaky_429: dict[str, int] | None = None,
+                 login_on_call: int | None = None,
+                 empty_once: bool = False):
+        self.rows = list(rows or [])
+        self.detail_values = dict(detail_values or {})
+        self.fail_keys = set(fail_keys or set())
+        self.flaky_429 = dict(flaky_429 or {})
+        self.login_on_call = login_on_call
+        self.empty_once = empty_once
+        self.calls: list[tuple] = []
+        self._login_calls = 0
+        self._need_login = False
+        self._fetch_counts: dict[str, int] = {}
+        self._closed = False
+
+    def open_url(self, url: str, timeout: float = 30) -> None:
+        self.calls.append(("open_url", url))
+        self._login_calls += 1
+        if self.login_on_call is not None and self._login_calls == self.login_on_call:
+            self._need_login = True
+
+    def collect(self, spec):
+        from .batch import CollectedBatch
+
+        self.calls.append(("collect", spec.row))
+        if self.empty_once:
+            self.empty_once = False
+            yield CollectedBatch(rows=[], page=1)
+            return
+        yield CollectedBatch(rows=list(self.rows), page=1)
+
+    def infer_row(self, examples):
+        from .batch import InferredList
+
+        return InferredList(row="tr", fields={}, count=len(self.rows), sample_rows=self.rows[:3])
+
+    def open_item(self, item, action, *, direct_url=None, timeout=30) -> str:
+        self.calls.append(("open_item", item.key))
+        self._login_calls += 1
+        if self.login_on_call is not None and self._login_calls == self.login_on_call:
+            self._need_login = True
+        if item.key in self.fail_keys:
+            raise RuntimeError("boom")
+        return action.then if action.then in ("same", "tab") else "tab"
+
+    def close_item(self, then: str) -> None:
+        self.calls.append(("close_item", then))
+
+    def read_fields(self, fields, *, on_detail=False, item=None, timeout=10) -> dict[str, str]:
+        key = item.key if item else ""
+        self.calls.append(("read_fields", key))
+        if key in self.fail_keys:
+            raise RuntimeError("read failed")
+        if key in self.detail_values:
+            return dict(self.detail_values[key])
+        return {k: f"val-{key}" for k in fields}
+
+    def download_item(self, action, folder: Path, filename: str, *, on_detail=False, item=None, timeout=120,
+                      name_resolver=None) -> Path:
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        resolved = name_resolver("fake-doc.pdf") if name_resolver is not None else filename
+        path = folder / (resolved if "." in resolved else f"{resolved}.pdf")
+        path.write_bytes(b"%PDF-1.4 fake")
+        self.calls.append(("download_item", path.name))
+        return path
+
+    def fetch_url(self, url: str, dest: Path, *, timeout=60, expect_non_html=True):
+        from .batch import FetchResult
+
+        self.calls.append(("fetch_url", url))
+        if any(fk in url for fk in self.fail_keys):
+            return FetchResult(ok=False, status=500, error="HTTP 500")
+        if url in self.flaky_429:
+            seen = self._fetch_counts.get(url, 0) + 1
+            self._fetch_counts[url] = seen
+            if seen <= self.flaky_429[url]:
+                return FetchResult(ok=False, status=429, retry_after=1.0, error="HTTP 429")
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"%PDF-1.4 fake-bytes")
+        return FetchResult(ok=True, status=200, content_type="application/pdf",
+                           suggested_filename=Path(url).name or "doc.pdf", size=19, path=dest)
+
+    def list_snapshot(self, spec):
+        from .batch import ListSnapshot
+
+        return ListSnapshot(keys=[r.get("id", "") for r in self.rows], text_hash=str(len(self.rows)))
+
+    def wait_list_change(self, spec, previous, *, quiet_ms=300, timeout_s=5.0) -> bool:
+        return self.list_snapshot(spec).keys != previous.keys
+
+    def login_needed(self) -> bool:
+        return self._need_login
+
+    def wait_for_login(self, url=None, timeout=30) -> None:
+        self._need_login = False
+        self.calls.append(("wait_for_login", url))
+
+    def close(self) -> None:
+        self._closed = True
+
