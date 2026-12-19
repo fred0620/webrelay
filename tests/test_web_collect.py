@@ -892,3 +892,94 @@ def test_resume_download_all(collector, demo_url, tmp_path, monkeypatch):
     assert sorted(p.name for p in tmp_path.glob("*.pdf")) == [f"{c}_{i}.pdf" for c in "ABC" for i in range(1, 5)]
     assert len(requested) == len(set(requested)) == 12
     assert result.results[1].files == [f"B_{i}.pdf" for i in range(1, 5)]
+
+
+def _async_query(collector, demo_url, actions, *, initial=True, frame=False):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    html = """<meta charset=utf-8><input id=code><button id=go>查詢</button>
+        <div id=spinner></div><div id=res></div>
+        <script>
+        function render(c) {
+          res.innerHTML = c === "NONE" ? '<div id=empty>查無資料</div>' :
+            '<div id=result><b id=name>公司' + c + '</b><table><tbody><tr><td>明細' + c +
+            '</td></tr></tbody></table><a class=pdf download="file.pdf" href="data:application/pdf,' +
+            c + '-1">下載</a></div>';
+        }
+        INITIAL
+        go.onclick = () => {
+          const c = code.value;
+          spinner.textContent = "載入中";
+          console.log("started");
+          if (c !== "STOP") setTimeout(() => { render(c); spinner.textContent = ""; }, 800);
+        };
+        </script>""".replace("INITIAL", 'render("DEFAULT");' if initial else '')
+    if frame:
+        collector.page.route("**/inside", lambda r: r.fulfill(content_type="text/html", body=html))
+        outer = '<b id=name>wrong frame</b><iframe id=panel src="/inside"></iframe>'
+    else:
+        outer = html
+    collector.page.route("**/async-query", lambda r: r.fulfill(content_type="text/html", body=outer))
+    target = ', frame: "#panel"' if frame else ''
+    return _steps(f"""
+start: {{url: "{demo_url}/async-query"}}
+items: {{from: list, source: {{kind: paste}}, key: [代碼]}}
+each:
+  - fill: {{css: "#code", value: "{{代碼}}"{target}}}
+  - click: {{css: "#go", then: none{target}}}
+{actions}
+""")
+
+
+_READ_NAME = '  - read: {公司: {css: "#name"}}'
+_WAIT_RESULT = '  - wait: {css: "#result", no_data: "#empty"}'
+_DETAIL_ROWS = '  - read_table: {name: 明細, row: "tbody tr", fields: {值: {css: td}}}'
+_FILES = '  - download: {css: "a.pdf", all: true, filename: "{代碼}_{檔序}.pdf"}'
+
+
+@pytest.mark.parametrize("actions,initial", [
+    (_WAIT_RESULT + "\n" + _READ_NAME, True), (_READ_NAME, True),
+    (_DETAIL_ROWS, True), (_DETAIL_ROWS, False), (_FILES, True), (_FILES, False),
+])
+def test_async_query_content(collector, demo_url, tmp_path, actions, initial):
+    flow = _async_query(collector, demo_url, actions, initial=initial)
+    codes = "ABCD"
+    result = _run_steps(collector, tmp_path, flow, codes)
+    assert [r.values["代碼"] for r in result.results] == list(codes), result
+    if actions == _FILES:
+        assert [(p.name, p.read_bytes()) for p in sorted(tmp_path.glob("*.pdf"))] == [
+            (f"{c}_1.pdf", f"{c}-1".encode()) for c in codes]
+    elif actions == _DETAIL_ROWS:
+        assert [[row.values["值"] for row in r.children["明細"]] for r in result.results] == [
+            ["明細" + c] for c in codes]
+    else:
+        assert [r.values["公司"] for r in result.results] == ["公司" + c for c in codes]
+    assert result.ok == 4
+
+
+def test_async_query_unchanged(collector, demo_url, tmp_path):
+    flow = _async_query(collector, demo_url, _READ_NAME)
+    result = _run_steps(collector, tmp_path, flow, ["DEFAULT"])
+    assert result.ok == 1 and result.results[0].values["公司"] == "公司DEFAULT"
+    assert "內容沒有變" in result.results[0].notes
+
+
+@pytest.mark.parametrize("frame,initial", [(False, True), (False, False), (True, True)])
+def test_async_query_no_data(collector, demo_url, tmp_path, frame, initial):
+    wait = _WAIT_RESULT.replace('css:', 'frame: "#panel", css:') if frame else _WAIT_RESULT
+    flow = _async_query(collector, demo_url, wait + "\n" + _READ_NAME, initial=initial, frame=frame)
+    start = time.monotonic()
+    result = _run_steps(collector, tmp_path, flow, ["NONE", "B"])
+    assert time.monotonic() - start < 8
+    assert result.ok == 2, result
+    empty, valid = result.results
+    assert empty.notes == ["查無資料"] and "公司" not in empty.values
+    assert valid.values["公司"] == "公司B"
+
+
+def test_async_query_stop(collector, demo_url, tmp_path):
+    flow = _async_query(collector, demo_url, _READ_NAME)
+    event = threading.Event()
+    collector.page.on("console", lambda m: threading.Timer(.4, event.set).start() if m.text == "started" else None)
+    started = time.monotonic()
+    result = _run_steps(collector, tmp_path, flow, ["STOP"], callbacks={"stop_event": event})
+    assert result.status == "stopped" and not result.ok and time.monotonic() - started < 2
