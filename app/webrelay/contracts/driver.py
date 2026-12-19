@@ -99,7 +99,7 @@ class Driver(Protocol):
         """開到起點：網頁開網址並等渲染完成；SAP 連到 connection 並進入 tcode。"""
 
     def reset(self, start: Start, timeout: float = 30) -> None:
-        """回到乾淨狀態：網頁開新的 browser context；SAP 用 /n＋交易代碼，必要時開新 session 關舊的。"""
+        """回到乾淨狀態：網頁先開新分頁再關閉工具開的舊分頁，保留 cookies、localStorage，捨棄 sessionStorage；SAP 用 /n＋交易代碼，必要時開新 session 關舊的。"""
 
     def close(self) -> None:
         """結束並釋放資源。重複呼叫不會出錯。"""

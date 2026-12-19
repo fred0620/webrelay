@@ -74,16 +74,21 @@ class PlacedDriver:
 
 def build_engine(store, base_url: str = "", shell=None):
     from .drivers import make_driver
+    from .drivers.browser import BrowserHost
     from .engine import Engine
     from .outputs import make_output
 
+    host = BrowserHost()
+
     def drivers(system):
-        return PlacedDriver(make_driver(system, output_dir=paths.OUTPUT), base_url, shell)
+        options = {"host": host} if system == "web" else {}
+        driver = make_driver(system, output_dir=paths.OUTPUT, **options)
+        return PlacedDriver(driver, base_url, shell)
 
     def read_rows(source):
         return model.read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
 
-    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows)
+    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows, host=host)
 
 
 def wire(shell=None, base_url: str = ""):

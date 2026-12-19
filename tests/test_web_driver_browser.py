@@ -250,15 +250,24 @@ def test_screen_box_window_box_highlight(driver, demo_url):
     driver.move_window((0, 0, 1000, 700))                # headless 可能不支援，但不能丟錯
 
 
-def test_screenshot_and_reset_opens_fresh_context(driver, demo_url, tmp_path):
+def test_screenshot_and_reset_opens_fresh_page(driver, demo_url, tmp_path):
     driver.open(start(demo_url))
     old_context = driver._context
+    old_page = driver.page
+    old_page.evaluate("""() => {
+        localStorage.setItem('remember', 'yes')
+        sessionStorage.setItem('temporary', 'yes')
+        document.cookie = 'test_session=demo'
+    }""")
     ref = driver.locate(Cues(id="customer")).element.ref
     driver.input(ref, "C123")
     shot = driver.screenshot(tmp_path / "runs" / "s1.png")
     assert shot.read_bytes().startswith(b"\x89PNG")
     driver.reset(start(demo_url))
-    assert driver._context is not old_context and old_context.pages == []
+    assert driver._context is old_context and old_page.is_closed()
+    assert driver.page.evaluate("localStorage.getItem('remember')") == "yes"
+    assert driver.page.evaluate("sessionStorage.getItem('temporary')") is None
+    assert "test_session=demo" in driver.page.evaluate("document.cookie")
     fresh = driver.locate(Cues(id="customer")).element
     assert fresh.value == "" and fresh.ref != ref
     with pytest.raises(NotFound):
