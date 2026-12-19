@@ -424,3 +424,31 @@ def test_a24_batch_reverse_order_and_plan(collector, demo_url, tmp_path):
     plan = [json.loads(line) for line in (tmp_path / "order/plan.jsonl").read_text().splitlines()]
     assert [r["page"] for r in plan] == [3, 3, 3, 2, 2, 2, 1, 1, 1]
     assert all(r["page_url"].endswith("/test-pages") for r in plan)
+
+
+def _details(collector, base, mode, count):
+    from webrelay.contracts.batch import BatchFlow, ReadAction
+    collector.open_url(base + "/demo/02-list.html")
+    collector.page.set_content("".join(f'<div class="row"><a href="{base}/d/{i}">{i}</a></div>'
+                                       for i in range(count)))
+    return BatchFlow(id="login", items=ItemsSpec(from_kind="page", row=".row", key=["url"],
+                     fields={"url": FieldSpec(css="a", attr="href")}),
+                     each=[OpenAction(field="url", then=mode), ReadAction({"value": FieldSpec(css="b")})])
+
+
+@pytest.mark.parametrize("mode", ["tab", "same"])
+def test_login_redirect_reopens_detail(collector, demo_url, tmp_path, mode):
+    from webrelay.engine.batch_run import BatchRunner
+    flow = _details(collector, demo_url, mode, 2)
+    accepted = []
+    collector.page.context.route("**/d/*", lambda r: r.fulfill(content_type="text/html",
+        body=f"<b>{r.request.url[-1]}</b>" if accepted else '<input type="password">'))
+
+    def login(item):
+        accepted.append(item.index)
+        collector._detail_page.goto(demo_url + "/demo/02-list.html?home")
+        return True
+
+    result = BatchRunner(collector, on_login_needed=login).run(flow, run_id="x", runs_dir=tmp_path, output_dir=tmp_path)
+    assert accepted == [0]
+    assert [r.values.get("value") for r in result.results] == ["0", "1"]

@@ -334,10 +334,11 @@ class BatchRunner:
             return False
         if checkpoint in self._confirmed and not missing:
             return False
+        target = getattr(self.driver, "login_target", lambda: None)()
         if not self._on_login_needed or not self._on_login_needed(item):
             raise _LoginRequired()
         self._accepted.add((item.index, checkpoint, missing))
-        self.driver.wait_for_login()
+        self.driver.wait_for_login(target)
         if self.driver.login_needed():
             self._confirmed.add(checkpoint)
         return True

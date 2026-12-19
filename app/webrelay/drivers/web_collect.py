@@ -112,6 +112,8 @@ class WebCollectDriver:
         self._stop = None
         self._attached_prefer_click = attached_prefer_click
         self._detail_page: Any = None
+        self._item_url = None
+        self._return_url = None
         self._list_page: Any = None
         self._last_frame_sel: str | None = None
         self._last_row_sel: str | None = None
@@ -265,6 +267,7 @@ class WebCollectDriver:
         from ..contracts.model import Start
 
         self.close_item("tab")
+        self._item_url = url
         self._last_row_sel = None
         if self._list_page is not None and not self._list_page.is_closed():
             self._goto(self._list_page, url, timeout)
@@ -487,6 +490,8 @@ class WebCollectDriver:
                   timeout: float = 30) -> str:
         list_page = self._list_page or self._web.page
         target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
+        self._return_url = list_page.url
+        self._item_url = target_url or None
         if target_url and target_url.startswith(("http://", "https://")):
             if action.then in ("same", "none"):
                 self._goto(list_page, target_url, timeout)
@@ -554,6 +559,8 @@ class WebCollectDriver:
             if self._list_page is not None and not self._list_page.is_closed():
                 try:
                     self._list_page.go_back(wait_until="domcontentloaded", timeout=10000)
+                    if self._return_url and self._list_page.url != self._return_url:
+                        self._goto(self._list_page, self._return_url, 10)
                 except Exception:  # noqa: BLE001
                     pass
             self._detail_page = None
@@ -721,6 +728,9 @@ class WebCollectDriver:
             page.wait_for_timeout(60)
         return changed
 
+    def login_target(self):
+        return self._item_url or self._active_page(True).url
+
     def login_checkpoint(self):
         url = urlsplit(self._active_page(True).url)
         return url.hostname, url.path
@@ -732,7 +742,10 @@ class WebCollectDriver:
             return False
 
     def wait_for_login(self, url: str | None = None, timeout: float = 30) -> None:
-        self._active_page(True).wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+        page = self._active_page(True)
+        page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+        if url and page.url != url:
+            self._goto(page, url, timeout)
         if self._detail_page is None:
             self._web.wait_ready(timeout)
 
