@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -295,8 +296,11 @@ class FlowFolderStore:
 
         yaml_text = yaml_path.read_text(encoding="utf-8", errors="replace")
         files_dir = folder / "files"
-        files = sorted(p.relative_to(files_dir).as_posix() for p in files_dir.rglob("*") if p.is_file()) \
-            if files_dir.is_dir() else []
+        files = sorted(
+            p.relative_to(files_dir).as_posix()
+            for p in files_dir.rglob("*")
+            if p.is_file() and not p.is_symlink()
+        ) if files_dir.is_dir() else []
         updated_at = datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")  # noqa: DTZ006
 
         result = validate(yaml_text)
@@ -315,7 +319,8 @@ class FlowFolderStore:
                 files=files,
             )
         else:
-            raw_id = _extract_raw_id(yaml_text) or f"broken-{abs(hash(rel_path)) % 10**10:010d}"
+            digest = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:12]
+            raw_id = _extract_raw_id(yaml_text) or f"broken-{digest}"
             entry = FlowEntry(
                 id=raw_id,
                 name=folder.name,
@@ -407,10 +412,13 @@ class FlowFolderStore:
         return entries
 
     def get(self, flow_id: str) -> FlowEntry:
-        for entry in self.scan():
-            if entry.id == flow_id:
+        matches = [entry for entry in self.scan() if entry.id == flow_id]
+        if not matches:
+            raise KeyError(flow_id)
+        for entry in matches:
+            if not entry.broken:
                 return entry
-        raise KeyError(flow_id)
+        return matches[0]
 
     def _check_name_available(self, group: str, name: str, *, exclude_folder: Path | None = None) -> None:
         parent = self.flows_dir / group if group else self.flows_dir
@@ -423,7 +431,7 @@ class FlowFolderStore:
             if exclude_folder is not None and child.resolve() == exclude_folder.resolve():
                 continue
             if child.name.casefold() == lower:
-                raise UserError(f"同一個分組裡已經有「{child.name}」，請換一個名稱")
+                raise UserError("同一個分組裡已經有相同名稱的流程，請換一個名稱")
 
     def _backup_previous(self, folder: Path) -> None:
         flow_file = folder / "flow.yaml"
@@ -623,7 +631,7 @@ class FlowFolderStore:
                 if stat.S_ISLNK(mode):
                     raise UserError("匯入檔裡包含連結檔，已拒絕匯入")
                 parts = _validate_zip_member_name(info.filename)
-                if not parts or info.is_dir():
+                if not parts or info.is_dir() or stat.S_ISDIR(mode):
                     continue
                 raw_members.append((parts, info))
                 root_names.add(parts[0])

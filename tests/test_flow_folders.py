@@ -262,6 +262,9 @@ def test_v05_http_apis(env, monkeypatch):
             "rows": [{"名稱": "A1", "連結": "https://example.com/1"}, {"名稱": "B1", "連結": "https://example.com/2"}],
         }).get_json()
         assert prev["counts"]["selected"] == 1 and prev["counts"]["excluded"] == 1
+        assert prev["duplicate_count"] == 0
+        assert [it["index"] for it in prev["items"]] == [0, 1]
+        assert [it["status"] for it in prev["items"]] == ["selected", "excluded"]
         # share preview & ZIP & import
         sp = client.post("/api/flows2/new123456789/share", json={"preview": True}).get_json()
         assert sp["start_url"] == "https://example.com/list"
@@ -286,3 +289,16 @@ def test_v05_http_apis(env, monkeypatch):
         assert (store.trash_dir).is_dir()
     finally:
         server.configure(None, None, None, None)
+
+
+def test_broken_flow_id_is_deterministic_sha256(env):
+    import hashlib
+
+    store, _history, _tmp = env
+    broken_dir = store.flows_dir / "損毀流程"
+    broken_dir.mkdir(parents=True, exist_ok=True)
+    (broken_dir / "flow.yaml").write_text("webrelay: 2\n", encoding="utf-8")
+    expected = "broken-" + hashlib.sha256("損毀流程".encode("utf-8")).hexdigest()[:12]
+    entry = next(e for e in store.scan() if e.name == "損毀流程")
+    assert entry.broken is True
+    assert entry.id == expected

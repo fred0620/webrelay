@@ -570,7 +570,10 @@ def flow_preview():
             row_preview[fname] = {"raw": raw_val, "cleaned": format_value_for_display(val), "flagged": flagged}
         cleaning.append(row_preview)
         if dl_action is not None:
-            filenames.append(expand_filename(dl_action.filename, entry.cleaned, seq=seq, orig_filename="sample.pdf"))
+            filenames.append(expand_filename(
+                dl_action.filename, entry.cleaned, seq=seq,
+                flow_name=str(body.get("flow_name") or ""), orig_filename="sample.pdf",
+            ))
 
     def _pack(entries):
         return [
@@ -585,8 +588,19 @@ def flow_preview():
             for e in entries
         ]
 
+    selected_packed = _pack(pick_res.selected)
+    excluded_packed = _pack(pick_res.excluded)
+    undecided_packed = _pack(pick_res.undecided)
+    skipped_packed = _pack(pick_res.skipped_seen)
+    all_items = sorted(
+        selected_packed + excluded_packed + undecided_packed + skipped_packed,
+        key=lambda row: row["index"],
+    )
+
     return jsonify({
         "ok": True,
+        "items": all_items,
+        "duplicate_count": pick_res.duplicate_count,
         "counts": {
             "total": pick_res.total_rows,
             "selected": len(pick_res.selected),
@@ -596,10 +610,10 @@ def flow_preview():
             "duplicates": pick_res.duplicate_count,
             "empty_keys": pick_res.empty_key_count,
         },
-        "selected": _pack(pick_res.selected),
-        "excluded": _pack(pick_res.excluded),
-        "undecided": _pack(pick_res.undecided),
-        "skipped_seen": _pack(pick_res.skipped_seen),
+        "selected": selected_packed,
+        "excluded": excluded_packed,
+        "undecided": undecided_packed,
+        "skipped_seen": skipped_packed,
         "cleaning": cleaning,
         "filenames": filenames,
     })
