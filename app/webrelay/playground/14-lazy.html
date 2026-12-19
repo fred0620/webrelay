@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>捲動延遲載入清單（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/14-lazy.js" defer></script>
+</head>
+<body data-system="捲動載入中心">
+<main>
+  <h1>捲動載入清單</h1>
+  <p id="lazy-status" class="summary">往下捲動會自動載入更多項目（共 60 筆）。</p>
+  <div id="lazy-box" class="scroll-box" style="height:320px;overflow-y:auto;border:1px solid #d4d4d8;padding:8px;">
+    <ul id="lazy-list" class="items"></ul>
+    <p id="lazy-loading" class="hint" hidden>載入中…</p>
+  </div>
+</main>
+</body>
+</html>

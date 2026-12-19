@@ -1,0 +1,580 @@
+/* v0.5.0 批次清單推論、單次 evaluate 收集、捲動與 AJAX 變更指紋。
+ * 全部函式以單次 evaluate 執行並回傳 JSON 字串，減少 Playwright IPC 序列化成本。
+ */
+(function () {
+  "use strict";
+
+  const TOTAL_RE = /^(?:(?:合計|小計|總計|總金額)(?:$|[\s:：(\[（【\d.,，])|(?:total|subtotal|grand\s*total)\b)/i;
+  const GEN_TOKEN_RE = /\d{5,}|^[a-f0-9]{8,}$|__[a-z0-9]{5,}$|css-[a-z0-9]{5,}$|sc-[a-z0-9]{5,}$/i;
+
+  function hasShadow(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let node = walker.nextNode();
+    while (node) {
+      if (node.shadowRoot) return true;
+      node = walker.nextNode();
+    }
+    return false;
+  }
+
+  function queryAllDeep(selector, root) {
+    const base = root || document;
+    let direct = [];
+    try {
+      direct = Array.from(base.querySelectorAll(selector));
+    } catch (_e) {
+      return [];
+    }
+    if (direct.length > 0) return direct;
+    // 只有找不到時才穿透 open shadowRoot，避免一般頁面多掃一次整棵 DOM
+    const found = [];
+    const seen = new Set();
+    const visit = (scope) => {
+      try {
+        for (const el of scope.querySelectorAll(selector)) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            found.push(el);
+          }
+        }
+      } catch (_e) { /* ignore invalid selector in sub-scope */ }
+      const els = scope.querySelectorAll ? scope.querySelectorAll("*") : [];
+      for (const el of els) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      }
+    };
+    visit(base);
+    return found;
+  }
+
+  function isGeneratedToken(tok) {
+    return !tok || tok.length > 40 || GEN_TOKEN_RE.test(tok);
+  }
+
+  function semanticClasses(el) {
+    if (!el || !el.classList) return [];
+    const out = [];
+    for (const c of el.classList) {
+      if (!isGeneratedToken(c) && !/^(active|selected|hover|focus|hidden|v2|even|odd|row-\d+)$/i.test(c)) {
+        out.push(c);
+      }
+    }
+    return out;
+  }
+
+  function cssEscapeIdent(s) {
+    return (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/([^a-zA-Z0-9_-])/g, "\\$1");
+  }
+
+  function stableContainerSelector(el) {
+    if (!el || el === document.body || el === document.documentElement) return "";
+    if (el.id && !isGeneratedToken(el.id)) return "#" + cssEscapeIdent(el.id);
+    for (const attr of el.attributes || []) {
+      if (attr.name === "data-testid" || attr.name === "data-list" || attr.name === "data-table") {
+        if (attr.value && !isGeneratedToken(attr.value)) {
+          return `${el.tagName.toLowerCase()}[${attr.name}="${attr.value.replace(/"/g, '\\"')}"]`;
+        }
+      }
+    }
+    const classes = semanticClasses(el);
+    if (classes.length) {
+      const sel = `${el.tagName.toLowerCase()}.${cssEscapeIdent(classes[0])}`;
+      if (document.querySelectorAll(sel).length === 1) return sel;
+    }
+    return "";
+  }
+
+  function isRowHidden(el) {
+    if (!el) return true;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return true;
+    const style = el.style;
+    if (style && (style.display === "none" || style.visibility === "hidden")) return true;
+    if (el.classList && (el.classList.contains("hidden") || el.classList.contains("sr-only"))) return true;
+    return false;
+  }
+
+  function isHeaderOrTotalRow(row) {
+    if (!row || !row.tagName) return false;
+    const tag = row.tagName.toLowerCase();
+    if (tag === "tr") {
+      const parent = row.parentElement;
+      if (parent) {
+        const ptag = parent.tagName.toLowerCase();
+        if (ptag === "thead" || ptag === "tfoot") return true;
+      }
+      const cells = Array.from(row.children).filter((c) => c.tagName === "TD" || c.tagName === "TH");
+      if (cells.length > 0 && cells.every((c) => c.tagName === "TH")) return true;
+      if (row.classList && (row.classList.contains("total") || row.classList.contains("subtotal") || row.classList.contains("summary") || row.classList.contains("total-row"))) {
+        return true;
+      }
+      const firstText = (cells[0] ? cells[0].textContent : row.textContent || "").trim();
+      if (TOTAL_RE.test(firstText)) return true;
+      if (cells.length === 1) {
+        const span = parseInt(cells[0].getAttribute("colspan") || "1", 10);
+        if (span >= 2) return true;
+      }
+    } else if (row.classList && (row.classList.contains("total") || row.classList.contains("subtotal") || row.classList.contains("header"))) {
+      return true;
+    }
+    return false;
+  }
+
+  function isDataRow(row) {
+    return !isRowHidden(row) && !isHeaderOrTotalRow(row);
+  }
+
+  function buildRowSelector(rowEl) {
+    const tag = rowEl.tagName.toLowerCase();
+    const parent = rowEl.parentElement;
+    if (tag === "tr") {
+      const table = rowEl.closest("table");
+      if (table) {
+        const tSel = stableContainerSelector(table) || "table";
+        if (parent && parent.tagName.toLowerCase() === "tbody") {
+          return `${tSel} > tbody > tr`;
+        }
+        return `${tSel} > tr`;
+      }
+    }
+    if (parent) {
+      const pSel = stableContainerSelector(parent);
+      const role = rowEl.getAttribute("role");
+      const rCls = semanticClasses(rowEl);
+      let child = tag;
+      if (role === "row" || role === "listitem") {
+        child = `${tag}[role="${role}"]`;
+      } else if (rCls.length) {
+        child = `${tag}.${cssEscapeIdent(rCls[0])}`;
+      }
+      if (pSel) return `${pSel} > ${child}`;
+      // 往上再找一層有穩定 id/class 的容器，避免誤抓別的清單
+      let anc = parent.parentElement;
+      let chain = [parent.tagName.toLowerCase()];
+      while (anc && chain.length < 3) {
+        const aSel = stableContainerSelector(anc);
+        if (aSel) return `${aSel} > ${chain.reverse().join(" > ")} > ${child}`;
+        chain.push(anc.tagName.toLowerCase());
+        anc = anc.parentElement;
+      }
+      return child;
+    }
+    return tag;
+  }
+
+  function structuralSig(el) {
+    return el.tagName + ":" + (el.getAttribute("role") || "") + ":" + el.children.length;
+  }
+
+  function rowPriority(el) {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute("role") || "";
+    if (tag === "tr") return 4;
+    if (tag === "li") return 3;
+    if (role === "row" || role === "listitem") return 2;
+    return 1;
+  }
+
+  function inferFromOne(el) {
+    let best = null;
+    let cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const parent = cur.parentElement;
+      if (parent && parent !== document.documentElement) {
+        const tag = cur.tagName;
+        const sibs = Array.from(parent.children).filter(
+          (c) => c.tagName === tag && !isRowHidden(c) && !isHeaderOrTotalRow(c)
+        );
+        if (sibs.length >= 2) {
+          const sig = structuralSig(cur);
+          const sameSig = sibs.filter((s) => s.tagName === tag && ((s.getAttribute("role") || "") === (cur.getAttribute("role") || "")));
+          if (sameSig.length >= 2) {
+            const prio = rowPriority(cur);
+            if (!best || prio > best.prio) {
+              best = { el: cur, prio, sig };
+              if (prio >= 3) break;
+            }
+          }
+        }
+      }
+      cur = parent;
+    }
+    return best ? best.el : el;
+  }
+
+  function inferFromTwo(a, b) {
+    if (a === b) return inferFromOne(a);
+    const ancA = new Set();
+    let cur = a;
+    while (cur) { ancA.add(cur); cur = cur.parentElement; }
+    let lca = b;
+    while (lca && !ancA.has(lca)) lca = lca.parentElement;
+    if (!lca) return inferFromOne(a);
+    let branchA = a;
+    while (branchA && branchA.parentElement !== lca) branchA = branchA.parentElement;
+    let branchB = b;
+    while (branchB && branchB.parentElement !== lca) branchB = branchB.parentElement;
+    return branchA || branchB || lca;
+  }
+
+  function tableHeaders(rowEl) {
+    const table = rowEl.closest("table");
+    if (!table) return [];
+    const headerRow = table.querySelector("thead tr");
+    if (!headerRow) return [];
+    const names = [];
+    for (const cell of headerRow.children) {
+      if (cell.tagName !== "TH" && cell.tagName !== "TD") continue;
+      const span = Math.max(1, parseInt(cell.getAttribute("colspan") || "1", 10));
+      const label = (cell.textContent || "").trim();
+      for (let i = 0; i < span; i++) names.push(label);
+    }
+    return names;
+  }
+
+  function uniqueName(raw, used) {
+    const base = (raw || "").trim().slice(0, 30) || `欄${used.size + 1}`;
+    let name = base;
+    let n = 2;
+    while (used.has(name)) {
+      name = `${base}${n}`;
+      n += 1;
+    }
+    used.add(name);
+    return name;
+  }
+
+  function expandTableRowsWithRowspan(rows) {
+    // 僅在真的有 rowspan 時才建矩陣；保留每列的有效儲存格文字與連結
+    const matrix = [];
+    const active = []; // colIdx -> {text, href, remaining}
+    for (const row of rows) {
+      if (row.tagName !== "TR") {
+        matrix.push(null);
+        continue;
+      }
+      const cells = Array.from(row.children).filter((c) => c.tagName === "TD" || c.tagName === "TH");
+      const out = [];
+      let col = 0;
+      let ci = 0;
+      while (ci < cells.length || col < active.length) {
+        while (active[col] && active[col].remaining > 0) {
+          out[col] = { text: active[col].text, href: active[col].href, el: null };
+          active[col].remaining -= 1;
+          col += 1;
+        }
+        if (ci >= cells.length) break;
+        const cell = cells[ci++];
+        const rs = Math.max(1, parseInt(cell.getAttribute("rowspan") || "1", 10));
+        const cs = Math.max(1, parseInt(cell.getAttribute("colspan") || "1", 10));
+        const link = cell.querySelector("a[href]");
+        const text = (cell.innerText || cell.textContent || "").trim();
+        const href = link ? resolveAttr(link, "href") : null;
+        for (let k = 0; k < cs; k++) {
+          out[col] = { text, href, el: cell };
+          if (rs > 1) active[col] = { text, href, remaining: rs - 1 };
+          col += 1;
+        }
+      }
+      matrix.push(out);
+    }
+    return matrix;
+  }
+
+  function resolveAttr(el, attr) {
+    if (!el) return "";
+    if (!attr) return (el.innerText || el.textContent || "").trim();
+    if (attr === "href" || attr === "src") {
+      const raw = el.getAttribute(attr);
+      if (!raw) return "";
+      try {
+        return new URL(raw, document.baseURI).href;
+      } catch (_e) {
+        return raw;
+      }
+    }
+    if (attr === "value") return el.value !== undefined ? String(el.value) : (el.getAttribute("value") || "");
+    return el.getAttribute(attr) || "";
+  }
+
+  function guessFields(sampleRow) {
+    const used = new Set();
+    const fields = {};
+    if (sampleRow.tagName === "TR") {
+      const headers = tableHeaders(sampleRow);
+      const cells = Array.from(sampleRow.children).filter((c) => c.tagName === "TD" || c.tagName === "TH");
+      cells.forEach((cell, idx) => {
+        const rawLabel = headers[idx] || cell.getAttribute("aria-label") || `欄${idx + 1}`;
+        const link = cell.querySelector("a[href]");
+        const text = (cell.textContent || "").trim();
+        const colSel = `td:nth-of-type(${idx + 1})`;
+        if (link) {
+          const name = uniqueName(rawLabel, used);
+          fields[name] = { css: `${colSel} a` };
+          const linkName = uniqueName(`${name}連結`, used);
+          fields[linkName] = { css: `${colSel} a`, attr: "href" };
+        } else if (text || headers[idx]) {
+          const name = uniqueName(rawLabel, used);
+          fields[name] = { css: colSel };
+        }
+      });
+      return fields;
+    }
+
+    // 非表格項目：挑有語意的子元素與連結
+    const candidates = Array.from(sampleRow.querySelectorAll("a[href], [data-field], span, div, p, h2, h3, h4, time"));
+    const picked = [];
+    for (const node of candidates) {
+      if (node.children.length > 0 && node.tagName !== "A") continue;
+      if (node.closest("table") && node.closest("table") !== sampleRow.closest("table")) continue;
+      const text = (node.textContent || "").trim();
+      const cls = semanticClasses(node);
+      if (!text && node.tagName !== "A") continue;
+      let sel = "";
+      if (node.dataset && node.dataset.field) sel = `[data-field="${node.dataset.field}"]`;
+      else if (cls.length) sel = `.${cssEscapeIdent(cls[0])}`;
+      else if (node.tagName === "A") sel = "a[href]";
+      else if (node.tagName === "TIME") sel = "time";
+      else continue;
+      if (sampleRow.querySelectorAll(sel).length !== 1) continue;
+      const label = node.getAttribute("aria-label") || (node.dataset && node.dataset.field) || (cls[0] || `欄${used.size + 1}`);
+      if (node.tagName === "A") {
+        const name = uniqueName(label, used);
+        fields[name] = { css: sel };
+        const linkName = uniqueName(`${name}連結`, used);
+        fields[linkName] = { css: sel, attr: "href" };
+      } else {
+        const name = uniqueName(label, used);
+        fields[name] = { css: sel };
+      }
+      picked.push(node);
+      if (picked.length >= 10) break;
+    }
+    if (!Object.keys(fields).length) {
+      fields["內容"] = { css: "" };
+      const link = sampleRow.querySelector("a[href]");
+      if (link) fields["連結"] = { css: "a[href]", attr: "href" };
+    }
+    return fields;
+  }
+
+  function hasRowspan(rows) {
+    for (const r of rows) {
+      if (r.tagName === "TR" && r.querySelector("td[rowspan], th[rowspan]")) return true;
+    }
+    return false;
+  }
+
+  function collectBatch(rowSelector, fieldsSpec, offset, limit) {
+    const allDom = queryAllDeep(rowSelector);
+    const dataRows = allDom.filter(isDataRow);
+    const total = dataRows.length;
+    const start = Math.max(0, offset || 0);
+    const end = Math.min(total, start + (limit || 500));
+    const useMatrix = dataRows.length > 0 && hasRowspan(dataRows);
+    const matrix = useMatrix ? expandTableRowsWithRowspan(dataRows.slice(0, end)) : null;
+    const fieldEntries = Object.entries(fieldsSpec || {});
+    const rows = [];
+
+    for (let i = start; i < end; i++) {
+      const row = dataRows[i];
+      const rec = {};
+      for (const [name, spec] of fieldEntries) {
+        const css = spec.css || "";
+        const attr = spec.attr || null;
+        if (useMatrix && matrix[i] && css) {
+          const m = /^td:nth-of-type\((\d+)\)(?:\s+(a(?:\[href\])?))?$/.exec(css.trim());
+          if (m) {
+            const cIdx = parseInt(m[1], 10) - 1;
+            const slot = matrix[i][cIdx];
+            if (slot) {
+              if (attr === "href" && m[2]) {
+                rec[name] = slot.href || "";
+                continue;
+              }
+              if (!attr) {
+                rec[name] = slot.text || "";
+                continue;
+              }
+            }
+          }
+        }
+        let target = null;
+        if (!css) {
+          target = row;
+        } else {
+          try {
+            target = row.querySelector(css);
+          } catch (_e) {
+            target = null;
+          }
+          if (!target && row.shadowRoot) {
+            try { target = row.shadowRoot.querySelector(css); } catch (_e) { target = null; }
+          }
+        }
+        rec[name] = target ? resolveAttr(target, attr) : "";
+      }
+      rows.push(rec);
+    }
+
+    return JSON.stringify({
+      rows,
+      total,
+      offset: start,
+      pageUrl: location.href,
+      title: document.title || "",
+    });
+  }
+
+  function inferRow(selectors) {
+    const els = [];
+    for (const sel of selectors || []) {
+      const found = queryAllDeep(sel);
+      if (!found.length) return JSON.stringify({ error: "not_found" });
+      const el = found[0];
+      // 偵測 closed shadow root：自訂元素且沒有 shadowRoot 也沒有子節點
+      if (el.tagName && el.tagName.includes("-") && el.shadowRoot === null && el.children.length === 0 && !(el.textContent || "").trim()) {
+        return JSON.stringify({ closedShadow: true });
+      }
+      els.push(el);
+    }
+    if (!els.length) return JSON.stringify({ error: "empty" });
+    const rowEl = els.length >= 2 ? inferFromTwo(els[0], els[1]) : inferFromOne(els[0]);
+    const rowSelector = buildRowSelector(rowEl);
+    const matches = queryAllDeep(rowSelector).filter(isDataRow);
+    const fields = guessFields(matches[0] || rowEl);
+    const sampleData = JSON.parse(collectBatch(rowSelector, fields, 0, Math.min(20, matches.length || 1)));
+    return JSON.stringify({
+      row: rowSelector,
+      fields,
+      count: sampleData.total,
+      sampleRows: sampleData.rows,
+    });
+  }
+
+  function findScrollContainer(rowSelector) {
+    const first = queryAllDeep(rowSelector)[0];
+    let cur = first ? first.parentElement : null;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = getComputedStyle(cur);
+      if ((style.overflowY === "auto" || style.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 2) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function scrollStep(rowSelector) {
+    const el = findScrollContainer(rowSelector);
+    const before = el.scrollTop;
+    const step = Math.max(200, Math.floor((el.clientHeight || window.innerHeight || 600) * 0.8));
+    el.scrollTop = Math.min(el.scrollHeight, before + step);
+    const atBottom = el.scrollTop + (el.clientHeight || window.innerHeight) >= el.scrollHeight - 4;
+    return JSON.stringify({
+      moved: el.scrollTop > before,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      atBottom,
+    });
+  }
+
+  function findRow([selector, fields, expected]) {
+    const rows = queryAllDeep(selector).filter(isDataRow);
+    const values = JSON.parse(collectBatch(selector, fields, 0, rows.length)).rows;
+    const matches = rows.filter((_, i) => Object.keys(expected).every(k => values[i][k] === expected[k]));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function markRowTarget(identity, css, token) {
+    const row = findRow(identity);
+    if (!row) return false;
+    const target = css ? (queryAllDeep(css, row)[0] || null) : row;
+    if (!target) return false;
+    target.setAttribute("data-webrelay-target", String(token));
+    // 等待可點擊期間，虛擬清單可能已經重用同一個節點。
+    const guard = event => {
+      if (findRow(identity) !== row || !row.contains(target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    target.addEventListener("click", guard, {capture: true, once: true});
+    target.__wrGuard = guard;
+    return true;
+  }
+
+  function clearRowTarget(token) {
+    const sel = `[data-webrelay-target="${cssEscapeIdent(String(token))}"]`;
+    for (const el of queryAllDeep(sel)) {
+      el.removeEventListener("click", el.__wrGuard, true);
+      delete el.__wrGuard;
+      el.removeAttribute("data-webrelay-target");
+    }
+    return true;
+  }
+
+  function readFields(fieldsSpec, identity) {
+    const root = identity ? findRow(identity) : document;
+    if (!root) return JSON.stringify(null);
+    const out = {};
+    for (const [name, spec] of Object.entries(fieldsSpec || {})) {
+      const css = spec.css || "";
+      const attr = spec.attr || null;
+      let target = null;
+      if (!css) target = root === document ? document.body : root;
+      else {
+        target = queryAllDeep(css, root)[0] || null;
+      }
+      out[name] = target ? resolveAttr(target, attr) : "";
+    }
+    return JSON.stringify(out);
+  }
+
+  function hashText(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16);
+  }
+
+  function listFingerprint(rowSelector, keySpec) {
+    const rows = queryAllDeep(rowSelector).filter(isDataRow);
+    const keys = [];
+    const parts = [];
+    for (const row of rows) {
+      parts.push((row.textContent || "").trim().slice(0, 120));
+      if (keySpec && keySpec.css !== undefined) {
+        let target = keySpec.css ? row.querySelector(keySpec.css) : row;
+        keys.push(target ? resolveAttr(target, keySpec.attr || null) : "");
+      } else {
+        keys.push((row.textContent || "").trim().slice(0, 60));
+      }
+    }
+    return JSON.stringify({ keys, textHash: hashText(parts.join("\n")) });
+  }
+
+  function clickNextControl(selector) {
+    const el = queryAllDeep(selector)[0];
+    if (!el) return JSON.stringify({ status: "missing" });
+    if (el.disabled || el.getAttribute("aria-disabled") === "true" || (el.classList && el.classList.contains("disabled"))) {
+      return JSON.stringify({ status: "disabled" });
+    }
+    el.click();
+    return JSON.stringify({ status: "clicked" });
+  }
+
+  window.__webrelayCollect = {
+    inferRow,
+    collectBatch,
+    scrollStep,
+    findScrollContainer,
+    readFields,
+    markRowTarget,
+    clearRowTarget,
+    listFingerprint,
+    clickNextControl,
+    queryAllDeep,
+  };
+})();

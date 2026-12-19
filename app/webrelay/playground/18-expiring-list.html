@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登入途中過期清單（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/18-expiring-list.js" defer></script>
+</head>
+<body data-system="登入過期測試">
+<main>
+  <h1>登入途中過期</h1>
+  <section id="login-view" class="panel" hidden>
+    <p>登入已過期，請重新登入後繼續（驗收 A7）。</p>
+    <div class="field"><label for="ex-user">帳號</label><input id="ex-user" type="text" value="demo"></div>
+    <div class="field"><label for="ex-pass">密碼</label><input id="ex-pass" type="password" value="demo"></div>
+    <button id="ex-login" type="button" class="primary">重新登入</button>
+  </section>
+  <section id="item-view">
+    <p id="ex-status" class="summary"></p>
+    <dl class="kv">
+      <dt>編號</dt><dd id="ex-id"></dd>
+      <dt>內容</dt><dd id="ex-value"></dd>
+    </dl>
+  </section>
+</main>
+</body>
+</html>

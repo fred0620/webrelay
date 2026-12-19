@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>合併列與合計列清單（測試場）</title>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/common.js" defer></script>
+<script src="js/19-rowspan-totals.js" defer></script>
+</head>
+<body data-system="報表表格測試">
+<main>
+  <h1>含合併列、合計與隱藏列的表格</h1>
+  <table id="complex-table" class="grid">
+    <thead>
+      <tr><th>部門</th><th>項目</th><th>金額</th><th>備註</th></tr>
+    </thead>
+    <tbody id="complex-body"></tbody>
+    <tfoot>
+      <tr class="total"><td colspan="2">總計</td><td>1200</td><td></td></tr>
+    </tfoot>
+  </table>
+</main>
+</body>
+</html>

@@ -14,6 +14,13 @@
     { num: "11", title: "背景輪詢清單", desc: "每 300 ms 發送背景請求不增刪節點，練習不會一直等網路閒置。", href: "11-polling.html" },
     { num: "12", title: "長清單（2000 列）", desc: "動態產生 2000 列項目，測試定位與找同類的速度與 CPU。", href: "12-long.html" },
     { num: "13", title: "新分頁文件清單", desc: "明細以新分頁開啟（含延遲 1.5 秒才開啟），練習關閉彈出分頁並保持登入狀態。", href: "13-newtab-list.html" },
+    { num: "14", title: "捲動延遲載入清單", desc: "捲到底自動載入下一批項目（共 60 筆）。", href: "14-lazy.html" },
+    { num: "15", title: "虛擬化長清單", desc: "預設 1000 筆（支援 ?count=5000），只繪製可視列。", href: "15-virtual.html" },
+    { num: "16", title: "需登入的課程清單", desc: "假登入後顯示 A／B 開頭與不同日期的可下載講義（A1）。", href: "16-login-list.html" },
+    { num: "17", title: "依代碼查詢頁", desc: "以 ?code= 開啟，含 00123 前導零、金額與缺值案例（A2）。", href: "17-code-page.html?code=00123" },
+    { num: "18", title: "登入途中過期", desc: "請求達 ?expire=N 次後出現假登入畫面（A7）。", href: "18-expiring-list.html?expire=3" },
+    { num: "19", title: "合併列與合計列", desc: "含 rowspan、小計／合計、隱藏列與巢狀表格。", href: "19-rowspan-totals.html" },
+    { num: "20", title: "不換頁 AJAX 搜尋", desc: "點擊搜尋 1.5 秒後取代清單，支援相同結果案例（A16b）。", href: "20-ajax-search.html" },
   ];
 
   document.addEventListener("DOMContentLoaded", () => {
