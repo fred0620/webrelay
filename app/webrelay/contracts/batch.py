@@ -335,6 +335,7 @@ class PageStep:
     query: bool = False
     no_data: str | None = None
     message: str | None = None
+    title: str | None = None
 
     def to_dict(self):
         return {self.kind: {k: v for k, v in vars(self).items()
@@ -682,13 +683,21 @@ class ListSnapshot:
     text_hash: str
 
 
+@dataclass
+class QueryScope:
+    """同一框架內，點選後要觀察的資料與查無資料標記。"""
+    fields: list[FieldSpec] = field(default_factory=list)
+    no_data: list[str] = field(default_factory=list)
+
+
 @runtime_checkable
 class BatchDriver(Protocol):
     """批次執行器（engine/batch_run.py）依賴的抽象驅動介面，不包含任何網頁專屬細節。"""
 
     def open_url(self, url: str, timeout: float = 30) -> None: ...
 
-    def page_step(self, step: PageStep, *, item: Item | None = None) -> str: ...
+    def page_step(self, step: PageStep, *, item: Item | None = None,
+                  targets: dict[str | None, QueryScope] | None = None) -> str: ...
 
     def collect_detail(self, spec: ItemsSpec, *, item: Item | None = None,
                        on_timeout: Callable[[str], str] | None = None) -> Iterator[CollectedBatch]: ...
@@ -703,8 +712,6 @@ class BatchDriver(Protocol):
         ...
 
     def close_item(self, then: str) -> None: ...
-
-    def wait_for_fields(self, fields: dict[str, FieldSpec]) -> dict[str, str]: ...
 
     def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
                     item: Item | None = None, timeout: float = 10) -> dict[str, str]: ...

@@ -115,6 +115,7 @@ class WebCollectDriver:
         self._attached_prefer_click = attached_prefer_click
         self._detail_page: Any = None
         self._step_tabs = []
+        self._result_frame = None
         self._item_url = None
         self._return_url = None
         self._list_page: Any = None
@@ -250,11 +251,12 @@ class WebCollectDriver:
         except Exception:  # noqa: BLE001 頁面可能已導航
             pass
 
-    def _target_frame(self, page: Any, frame_sel: str | None) -> Any:
+    def _target_frame(self, page: Any, frame_sel: str | None, *, probe=False) -> Any:
         if not frame_sel:
             return page.main_frame
         try:
-            handle = page.locator(frame_sel).first.element_handle(timeout=5000)
+            # 點選前或等待更新中，結果 iframe 可能尚未建立，不阻塞停止與輪詢。
+            handle = page.query_selector(frame_sel) if probe else page.locator(frame_sel).first.element_handle(timeout=5000)
             frame = handle.content_frame() if handle is not None else None
             if frame is not None:
                 return frame
@@ -264,6 +266,8 @@ class WebCollectDriver:
         for f in page.frames:
             if f != page.main_frame and (frame_sel in (f.name or "") or frame_sel in (f.url or "")):
                 return f
+        if probe:
+            return None
         raise DriverError("找不到清單所在的內嵌框架（iframe）")
 
     def open_url(self, url: str, timeout: float = 30) -> None:
@@ -272,6 +276,7 @@ class WebCollectDriver:
         self.close_step_tabs()
         self.close_item("tab")
         self._item_url = url
+        self._result_frame = None
         self._last_row_sel = None
         if self._list_page is not None and not self._list_page.is_closed():
             # 含片段的同文件導航只改錨點，舊查詢結果仍存在。
@@ -290,6 +295,8 @@ class WebCollectDriver:
         child = WebCollectDriver(self._web)
         child.set_stop_event(self._stop)
         page = child._list_page = self._active_page(True)
+        if not item and not spec.frame and self._result_frame:
+            spec = replace(spec, frame=self._result_frame)
         scope = self._target_frame(page, spec.frame or (self._last_frame_sel if item else None))
         token = None
         try:
@@ -326,8 +333,10 @@ class WebCollectDriver:
             raise DriverError(f"「{name}」的選擇器與文字不符")
         return loc, ref
 
-    def page_step(self, step, *, item=None):
+    def page_step(self, step, *, item=None, targets=None):
         page = self._active_page(True)
+        if step.kind == "wait" and not item and not step.frame and self._result_frame:
+            step = replace(step, frame=self._result_frame)
         scope = self._target_frame(page, step.frame or (self._last_frame_sel if item else None))
         token = None
         try:
@@ -345,19 +354,30 @@ class WebCollectDriver:
                         return "no_data"
                     if scope.locator(selector).first.is_visible():
                         self._step_target(step, page, scope, selector)
+                        self._result_frame = step.frame
                         return "none"
                     page.wait_for_timeout(80)
                 raise DriverError(f"等待「{step.css}」逾時")
             loc, ref = self._step_target(step, page, scope, selector)
             if step.kind == "click":
-                text = loc.evaluate("e => [e.innerText, e.value, e.getAttribute('aria-label')].join(' ')")
-                if not step.query and needs_query_confirmation(text, step.text, step.css, step.label):
+                clues = loc.evaluate("""e => [
+                    e.innerText, e.value, e.getAttribute('aria-label'), e.title,
+                    ...Array.from(e.labels || [], label => label.innerText)
+                ]""")
+                if not step.query and needs_query_confirmation(
+                    *clues, step.text, step.label, step.title, selector=step.css
+                ):
                     raise DriverError("這個按鈕可能改動資料，尚未確認只是查詢")
                 previous_url = page.url
+                before = self._query_snapshot(page, targets) if targets else None
                 outcome = self._web.act(
                     ref, expect=step.then if step.then in ("same", "tab") else None,
                     timeout=30 if step.then == "tab" else None, check_stop=self._check_stop,
                 )
+                self._result_frame = None
+                if outcome.kind == "none" and targets:
+                    self._result_frame = step.frame
+                    return self._wait_for_query(page, targets, before)
                 if outcome.kind == "tab":
                     child = self._web.page
                     self._step_tabs.append((page, child))
@@ -624,6 +644,7 @@ class WebCollectDriver:
 
     def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
                   timeout: float = 30) -> str:
+        self._result_frame = None
         list_page = self._list_page or self._web.page
         target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
         self._return_url = list_page.url
@@ -701,25 +722,53 @@ class WebCollectDriver:
                     pass
             self._detail_page = None
 
-    def wait_for_fields(self, fields):
-        """同頁查詢省略 wait 時，等待欄位出現且值穩定 300 ms。"""
-        page = self._active_page(True)
-        deadline = time.monotonic() + 30
-        previous = None
-        while time.monotonic() < deadline:
+    def _query_snapshot(self, page, targets):
+        values = {}
+        for frame, target in targets.items():
             self._check_stop()
-            current = self.read_fields(fields, on_detail=True)
-            if current != previous:
-                previous, since = current, time.monotonic()
-            elif current and time.monotonic() - since >= .3:
-                return current
+            scope = self._target_frame(page, frame, probe=True)
+            if scope is None:
+                continue
+            try:
+                self._inject(scope)
+                data = scope.evaluate("args => window.__webrelayCollect.querySnapshot(args)", {
+                    "fields": [[f.css, f.attr] for f in target.fields], "noData": target.no_data,
+                })
+            except Exception as exc:
+                if scope.is_detached() or "Execution context was destroyed" in str(exc):
+                    continue
+                raise
+            if data.get("empty"):
+                return None
+            if data["values"]:
+                values[frame] = data["values"]
+        return values
+
+    def _wait_for_query(self, page, targets, before):
+        """空白與載入中的過渡畫面不能提前結束等待。"""
+        started = time.monotonic()
+        previous = None
+        since = started
+        while time.monotonic() - started < PAGE_TIMEOUT:
+            current = self._query_snapshot(page, targets)
+            now = time.monotonic()
+            if current is None:
+                return "no_data"
+            if not current or current == before:
+                previous = None
+                if current and now - started >= 5:
+                    return "unchanged"
+            elif current != previous:
+                previous, since = current, now
+            elif now - since >= .3:
+                return "none"
             page.wait_for_timeout(80)
-        return {}
+        raise DriverError("等待查詢結果逾時")
 
     def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
                     item: Item | None = None, timeout: float = 10) -> dict[str, str]:
         page = self._active_page(on_detail)
-        scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
+        scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
         payload = {k: {"css": v.css, "attr": v.attr} for k, v in fields.items()}
         identity = None
@@ -735,7 +784,7 @@ class WebCollectDriver:
                       attachment: tuple[Item | None, int] | None = None,
                       name_resolver: Callable[[str | None], str] | None = None) -> Path:
         page = self._active_page(on_detail)
-        scope = page.main_frame if on_detail else self._target_frame(page, self._last_frame_sel)
+        scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         tok: str | None = None

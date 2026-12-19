@@ -7,13 +7,33 @@ from ..contracts.errors import UserError
 from .variables import expand_url
 
 
-def needs_query_confirmation(*clues):
-    return any(re.search(r"存檔|儲存|送出|刪除|簽核|過帳|核准|確認|申請|更新|新增|匯入|save|submit|delete", str(c or ""), re.I) for c in clues)
+_WRITE_ZH = re.compile("存檔|儲存|送出|刪除|簽核|過帳|核准|確認|申請|更新|新增|匯入")
+_WRITE_EN = frozenset(
+    "save submit send delete remove sign post approve reject confirm apply update add new create insert import upload".split()
+)
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _button_selector(selector):
+    # 屬性值中的空白不分隔選擇器。祖先的名稱不代表按鈕的用途。
+    parts = re.findall(r"(?:\[[^\]]*\]|[^\s>+~\[])+", str(selector or ""))
+    return parts[-1] if parts else ""
+
+
+def needs_query_confirmation(*clues, selector=None):
+    for clue in (*clues, _button_selector(selector)):
+        text = str(clue or "")
+        if _WRITE_ZH.search(text):
+            return True
+        for word in re.findall(r"[A-Za-z]+", text):
+            if word.lower() in _WRITE_EN or any(part.lower() in _WRITE_EN for part in _CAMEL.split(word)):
+                return True
+    return False
 
 
 def confirm_click(step, ask, explain=None):
     """記錄時由對話確認。只有明確選擇純查詢才保留這一步。"""
-    if step.kind != "click" or not needs_query_confirmation(step.text, step.label, step.css):
+    if step.kind != "click" or not needs_query_confirmation(step.text, step.label, step.title, selector=step.css):
         return step
     if ask("按這個會改到網站上的資料嗎？", ["會", "不會，只是查詢"]) != "不會，只是查詢":
         if explain:

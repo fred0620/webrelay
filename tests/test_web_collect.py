@@ -659,7 +659,10 @@ output:
     assert list(wb["月營收"].values)[1:] == [(c, f"{i} 月", i * 100) for c in "ABC" for i in range(1, 13)]
 
 
-@pytest.mark.parametrize("word", "存檔 儲存 送出 刪除 簽核 過帳 核准 確認 申請 更新 新增 匯入 save submit delete".split())
+@pytest.mark.parametrize("word", (
+    "存檔 儲存 送出 刪除 簽核 過帳 核准 確認 申請 更新 新增 匯入 "
+    "save submit send delete remove sign post approve reject confirm apply update add new create insert import upload"
+).split())
 def test_a28_guard_and_duplicate_fields(word):
     from webrelay.contracts.batch import PageStep
     from webrelay.rules.steps import confirm_click
@@ -983,3 +986,83 @@ def test_async_query_stop(collector, demo_url, tmp_path):
     started = time.monotonic()
     result = _run_steps(collector, tmp_path, flow, ["STOP"], callbacks={"stop_event": event})
     assert result.status == "stopped" and not result.ok and time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("text", ["btnSave", "SAVE", "save-as", "btnXMLUpload", "send2", "請先確認內容"])
+def test_button_word_boundaries(text):
+    from webrelay.rules.steps import needs_query_confirmation
+    assert needs_query_confirmation(text)
+
+
+@pytest.mark.parametrize("text", ["address", "news", "important", "design", "saved", "postage"])
+def test_button_substrings(text):
+    from webrelay.rules.steps import needs_query_confirmation
+    assert not needs_query_confirmation(text)
+
+
+def test_button_selector_and_title(collector, demo_url):
+    from webrelay.contracts.batch import PageStep
+    from webrelay.rules import confirm_click, validate
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.set_content("""
+      <div id="new"><button id="address">查詢</button></div>
+      <button id="go" title="Approve" onclick="this.remove()">查詢</button>
+      <label for="op">Upload</label><input type=button id="op" value="Go">
+    """)
+    safe = PageStep("click", css="#new > #address")
+    assert confirm_click(safe, lambda *_: pytest.fail("不能比對父層")) == safe
+    collector.page_step(safe)
+    for css in ("#go", "#op"):
+        with pytest.raises(DriverError, match="改動"):
+            collector.page_step(PageStep("click", css=css))
+        assert collector.page.locator(css).count() == 1
+    assert confirm_click(PageStep("click", css="form #btnUpload"), lambda *_: "會") is None
+    body = """
+webrelay: 1
+id: aabbccddeeff
+system: web
+start: {url: "https://example.org"}
+items: {from: list, source: {kind: paste}, key: [代碼]}
+each:
+  - click: {css: "#new > #address"}
+  - read: {公司: {css: b}}
+"""
+    assert not isinstance(validate(body), list)
+    assert "query: true" in str(validate(body.replace("#address", "#btnUpload")))
+    titled = body.replace('click: {css:', 'click: {title: "Approve", css:')
+    assert "query: true" in str(validate(titled))
+    assert validate(titled.replace('title:', 'query: true, title:')).each[0].title == "Approve"
+
+
+def test_async_query_late_frame(collector, demo_url, tmp_path):
+    collector.open_url(demo_url + "/demo/02-list.html")
+    collector.page.route("**/outer", lambda r: r.fulfill(content_type="text/html", body="""
+      <meta charset=utf-8><input id=code><button id=go>Go</button><b id=name>wrong frame</b>
+      <script>go.onclick = () => {
+        const frame = document.createElement("iframe");
+        frame.id = "panel";
+        frame.srcdoc = '<div id=result><b id=name>載入中</b></div>';
+        document.body.append(frame);
+        const c = code.value;
+        setTimeout(() => {
+          frame.contentDocument.querySelector("#result").innerHTML = '<b id=name>' + c +
+            '</b><table><tbody><tr><td>row-' + c +
+            '</td></tr></tbody></table><a class=pdf download="x.pdf" href="data:application/pdf,' + c + '">get</a>';
+        }, 1100);
+      }</script>"""))
+    flow = _steps(f"""
+start: {{url: "{demo_url}/outer"}}
+items: {{from: list, source: {{kind: paste}}, key: [代碼]}}
+each:
+  - fill: {{css: "#code", value: "{{代碼}}"}}
+  - click: {{css: "#go", then: none}}
+  - wait: {{css: "#result", frame: "#panel"}}
+{_READ_NAME}
+{_DETAIL_ROWS}
+{_FILES}
+""")
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert [r.values.get("公司") for r in result.results] == ["A", "B"], result
+    for code, row in zip("AB", result.results):
+        assert row.children["明細"][0].values["值"] == "row-" + code
+        assert (tmp_path / f"{code}_1.pdf").read_bytes() == code.encode()

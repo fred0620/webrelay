@@ -86,7 +86,7 @@ If `after`, `before`, `regex`, `date`, or `type` conversion fails, the cleaned v
 
 Each step has one key. Supply a CSS selector, optional iframe selector (`frame`) and optional matching `text` or `label`. Never target password fields.
 
-- `click: {css: "#search", text: 查詢, then: tab}`. Use `same`, `tab` or `none` for the observed navigation. For possible writes, stop and ask. Only include the step with `query: true` if the user explicitly confirms that it only queries.
+- `click: {css: "#search", text: 查詢, then: tab}`. Use `same`, `tab` or `none` for the observed navigation. Include the button's `title` when available. Check text, value, aria-label, title, label and the final selector component for possible writes. Match Chinese substrings and English words split on punctuation and camelCase, ignoring case. For possible writes, stop and ask. Only include the step with `query: true` if the user explicitly confirms that it only queries.
 - `fill: {css: "#code", value: "{代碼}"}` and `select: {css: "#year", value: "{年度}"}`. Select by label first, then by value.
 - `key: {css: "#code", value: Enter}` accepts Enter, Tab or Escape.
 - `wait: {css: "#result", no_data: "#empty"}` waits up to 30 seconds. The optional no-data marker ends the current item successfully.

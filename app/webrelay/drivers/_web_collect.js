@@ -540,6 +540,26 @@
     return (h >>> 0).toString(16);
   }
 
+  // 只比較指定欄位、明細列與連結。相同文字的附件也要檢查網址。
+  function querySnapshot({fields, noData}) {
+    const visible = el => !isRowHidden(el) && el.getClientRects().length &&
+      getComputedStyle(el).visibility !== "hidden";
+    if (noData.some(css => queryAllDeep(css).some(visible))) return {empty: true};
+    const values = [];
+    fields.forEach(([css, attr], index) => {
+      for (const el of css ? queryAllDeep(css) : [document.body]) {
+        if (!el || el.type === "password" || !visible(el)) continue;
+        const text = resolveAttr(el);
+        if (el.closest('[aria-busy="true"]') || /^(載入中|查詢中|loading)[.…。]*$/i.test(text)) continue;
+        const data = [text, resolveAttr(el, "href")];
+        if (attr && attr !== "href") data.push(resolveAttr(el, attr));
+        for (const link of el.querySelectorAll("a[href]")) data.push(resolveAttr(link, "href"));
+        if (data.some(Boolean)) values.push([index, ...data]);
+      }
+    });
+    return {values};
+  }
+
   function listFingerprint(rowSelector, keySpec) {
     const rows = queryAllDeep(rowSelector).filter(isDataRow);
     const keys = [];
@@ -575,6 +595,7 @@
     markRowTarget,
     clearRowTarget,
     listFingerprint,
+    querySnapshot,
     clickNextControl,
     queryAllDeep,
   };

@@ -43,7 +43,7 @@ RUN_KEYS = frozenset({"trial", "stop_after_failures", "delay_ms", "between_items
 
 TARGET = {"css", "frame", "text", "label"}
 STEP_KEYS = {
-    "click": TARGET | {"query", "then"}, "fill": TARGET | {"value"},
+    "click": TARGET | {"query", "then", "title"}, "fill": TARGET | {"value"},
     "select": TARGET | {"value"}, "key": TARGET | {"value"},
     "wait": TARGET | {"no_data"}, "pause": {"message"},
 }
@@ -222,7 +222,9 @@ class _Validator:
         if kind == "click":
             if spec.get("then", "none") not in ("same", "tab", "none"):
                 self.add(path, "then 只能是 same、tab 或 none")
-            if needs_query_confirmation(spec.get("css"), spec.get("text"), spec.get("label")) and spec.get("query") is not True:
+            guarded = needs_query_confirmation(spec.get("text"), spec.get("label"), spec.get("title"),
+                                               selector=spec.get("css"))
+            if guarded and spec.get("query") is not True:
                 self.add(path, "這個操作可能改動資料。確認只是查詢後才能設定 query: true")
         if kind == "key" and spec.get("value") not in ("Enter", "Tab", "Escape"):
             self.add(path, "只接受 Enter、Tab、Escape")

@@ -30,6 +30,7 @@ from ..contracts.batch import (
     Level,
     OpenAction,
     PageStep,
+    QueryScope,
     ReadAction,
 )
 from ..contracts.errors import UserError
@@ -145,6 +146,27 @@ def _interruptible_sleep(seconds: float, stop_event: threading.Event | None,
         sleep_fn(chunk)
         remaining -= chunk
     return bool(stop_event and stop_event.is_set())
+
+
+def _query_targets(click, following):
+    """只觀察下一次點選或開頁前會用到的結果，不拿整頁變化當作查詢完成。"""
+    targets = {}
+    frame = click.frame
+    for action in following:
+        if isinstance(action, OpenAction) or (isinstance(action, PageStep) and action.kind == "click"):
+            break
+        if isinstance(action, PageStep) and action.kind == "wait":
+            frame = action.frame or frame
+            if action.no_data:
+                targets.setdefault(frame, QueryScope()).no_data.append(action.no_data)
+        elif isinstance(action, ReadAction):
+            targets.setdefault(frame, QueryScope()).fields.extend(action.fields.values())
+        elif isinstance(action, Level):
+            scope = targets.setdefault(action.items.frame or frame, QueryScope())
+            scope.fields.append(FieldSpec(css=action.items.row))
+        elif isinstance(action, DownloadAction) and action.css:
+            targets.setdefault(frame, QueryScope()).fields.append(FieldSpec(css=action.css, attr="href"))
+    return targets if any(t.fields for t in targets.values()) else None
 
 
 def _identity(item):
@@ -390,7 +412,7 @@ class BatchRunner:
             values[name] = str(answer)
         return values
 
-    def _step(self, step, values, item, *, row=None, seq=None):
+    def _step(self, step, values, item, *, row=None, seq=None, targets=None):
         def expand(text):
             return expand_template(text, values, seq=seq, now=self._started, flow_name=self._flow_name)
 
@@ -400,12 +422,13 @@ class BatchRunner:
             return "none"
         if step.value is not None:
             step = replace(step, value=expand(step.value))
+        options = {"targets": targets} if targets else {}
         try:
-            return self.driver.page_step(step, item=row)
+            return self.driver.page_step(step, item=row, **options)
         except DriverError:
             if not self._login(item, missing=True):
                 raise
-            return self.driver.page_step(step, item=row)
+            return self.driver.page_step(step, item=row, **options)
 
     def _learn_no_data(self, flow, item, row, index):
         """試跑中讓使用者指出空結果與正常結果，保留在原來的步驟位置。"""
@@ -583,7 +606,6 @@ class BatchRunner:
         step_number = 0
         obtained = False
         opened_mode = "none"
-        pending_inline = False
         try:
             # from: list 時先開網址樣板
             if flow.items.from_kind == "list" and flow.items.url:
@@ -605,16 +627,17 @@ class BatchRunner:
                     return res
                 row = None if on_detail else item
                 if isinstance(action, PageStep):
+                    targets = None
+                    if on_detail and action.kind == "click" and action.then in (None, "none"):
+                        targets = _query_targets(action, flow.each[step_number:])
                     try:
-                        outcome = self._step(action, res.values, item, row=row, seq=seq)
+                        outcome = self._step(action, res.values, item, row=row, seq=seq, targets=targets)
                     except DriverError:
                         if action.kind != "wait" or not self._learn_no_data(flow, item, row, step_number - 1):
                             raise
                         outcome = "no_data"
-                    if action.kind == "click":
-                        pending_inline = outcome == "none" and flow.items.from_kind == "list"
-                    elif action.kind == "wait":
-                        pending_inline = False
+                    if outcome == "unchanged":
+                        res.notes.append("內容沒有變")
                     if outcome == "no_data":
                         res.notes.append("查無資料")
                         res.status = "ok"
@@ -649,11 +672,7 @@ class BatchRunner:
                     on_detail = True
                     self._login(item)
                 elif isinstance(action, ReadAction):
-                    if pending_inline:
-                        raw_read = self.driver.wait_for_fields(action.fields)
-                        pending_inline = False
-                    else:
-                        raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
+                    raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     if not raw_read and self._login(item, missing=True):
                         raw_read = self.driver.read_fields(action.fields, on_detail=on_detail, item=item)
                     for fname, fspec in action.fields.items():
