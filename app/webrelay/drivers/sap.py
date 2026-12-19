@@ -1099,7 +1099,7 @@ class SapDriver:
             return action
         return None
 
-    def login_needed(self, start):
+    def login_needed(self, start, *, missing_target=False):
         return False
 
     def _diff(self, before: tuple, now: tuple) -> UserAction | None:

@@ -33,6 +33,10 @@ def demo_url():
     def framed():  # 測試 context.frame 用：把查詢頁放進 iframe
         return '<!doctype html><p>外框</p><iframe id="inner" src="/demo/query" width="700" height="500"></iframe>'
 
+    @app.get("/persistent-password")
+    def persistent_password():
+        return '<input type="password"><button id="run">執行</button>'
+
     @app.get("/wrapped-done")
     def wrapped_done():
         return '<!doctype html><p id="done">DONE</p>'
@@ -1028,3 +1032,65 @@ def test_import_cookie_scope_in_chrome(shared_browser, tmp_path):
             assert page.evaluate("document.cookie") == expected
     finally:
         host.close()
+
+
+def test_persistent_password_across_rows_and_expired_login(driver, demo_url):
+    from unittest.mock import Mock
+    from webrelay.engine.actions import ActionsMixin
+
+    actions = ActionsMixin()
+    actions.driver = driver
+    actions.flow = Mock(start=start(demo_url, "/persistent-password"))
+    actions.overrides = {}
+    actions.element_of = Mock(return_value=Mock(cues=Cues(id="run"), context=None))
+    actions.choose = Mock(return_value="continue")
+    actions.open_start()
+    for row in range(4):
+        if row:
+            actions.reset_start(actions.flow.start)
+        driver.click(actions.locate("run", timeout=1).element.ref)
+        driver.step_finished()
+    assert actions.choose.call_count == 1
+
+    # 同一列第一步找不到按鈕，登入後繼續原步驟。
+    actions.reset_start(actions.flow.start)
+    driver.page.locator("#run").evaluate("button => button.remove()")
+
+    def login(*args):
+        driver.page.reload()
+        return "continue"
+
+    actions.choose.side_effect = login
+    assert actions.locate("run", timeout=.3).element.ref
+    assert actions.choose.call_count == 2
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_self_closing_popup_returns_to_opener(driver, demo_url, sibling):
+    driver.open(start(demo_url))
+    opener = driver.page
+    opener.evaluate("""sibling => {
+        const button = document.createElement('button');
+        button.id = 'process';
+        button.textContent = '處理';
+        button.onclick = () => {
+            if (sibling) window.open('/wrapped-done?other');
+            const popup = window.open('/wrapped-done');
+            setTimeout(() => popup.close(), 700);
+            setTimeout(() => button.id = 'ready', 1800);
+        };
+        document.body.prepend(button);
+    }""", sibling)
+    driver.act(driver.locate(Cues(id="process")).element.ref)
+    assert driver.page != opener
+    assert driver.locate(Cues(id="ready"), timeout=4).element.ref
+    assert driver.page == opener
+
+
+def test_last_page_closes_during_locate(driver, demo_url):
+    driver.open(start(demo_url))
+    page = driver.page
+    page.once("console", lambda _: page.close())
+    page.evaluate("() => { setTimeout(() => console.log('close'), 300); }")
+    with pytest.raises(DriverError, match="瀏覽器.*已經關閉"):
+        driver.locate(Cues(id="missing"), timeout=2)
