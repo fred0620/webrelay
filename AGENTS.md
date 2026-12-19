@@ -158,7 +158,7 @@ uv run --project app python scripts/build_release.py          # 試打包
 bash run.sh                                                   # 用使用者的方式啟動
 ```
 
-GitHub 上沒有跑測試的 CI（只有發布測試場的 `pages.yml`），所以**本機測試就是唯一關卡**。
+GitHub 上沒有跑測試的 CI（只有發布測試場的 `pages.yml`）；`.gitlab-ci.yml` 只在 GitLab 執行，而且映像檔沒有瀏覽器，真瀏覽器測試會略過。所以**本機的全部測試才是關卡**。
 
 回報完成前：
 
@@ -183,4 +183,4 @@ GitHub 上沒有跑測試的 CI（只有發布測試場的 `pages.yml`），所�
 
 - 沒有公司內部網址、主機名稱、proxy、CI component 路徑、人員資料。
 - 沒有真實的 SAP 畫面、截圖、匯出檔或流程；測試資料都是假的。
-- 公司版專屬內容（公司的 `.gitlab-ci.yml`、`docs/company-ci.md`）直接交給負責人，不 commit 到這裡。
+- `.gitlab-ci.yml` 維持通用版。公司版專屬內容（公司的 `.gitlab-ci.yml`、`docs/company-ci.md`）直接交給負責人，不 commit 到這裡。
