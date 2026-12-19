@@ -169,6 +169,10 @@ class WebCollectDriver:
 
         self.close_item("tab")
         self._last_row_sel = None
+        if self._list_page is not None and not self._list_page.is_closed():
+            self._list_page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            self._web.wait_ready(timeout)
+            return
         self._web.open(Start(system="web", url=url), timeout=timeout)
         self._list_page = self._web.page
 
@@ -606,10 +610,12 @@ class WebCollectDriver:
             return False
 
     def wait_for_login(self, url: str | None = None, timeout: float = 30) -> None:
-        if url:
-            self.open_url(url, timeout=timeout)
-        else:
-            self._web.wait_ready(timeout)
+        page = self._active_page(False)
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+        except Exception:  # noqa: BLE001
+            pass
+        self._web.wait_ready(timeout)
 
     def close(self) -> None:
         self.close_item("tab")
