@@ -466,6 +466,11 @@ class RunMixin:
     def _return_to_anchor(self, loop: Step, top_i: int, base: dict) -> None:
         if self._at_anchor(loop.anchor):
             return
+        try:
+            if self.driver.close_popup() and self._at_anchor(loop.anchor):
+                return
+        except DriverError:
+            pass
         how = loop.back
         if how == "back":
             self.driver.back()
@@ -1009,6 +1014,10 @@ class RunMixin:
                 if total_items > 1:
                     self.toast(T.ITEM_DONE.format(row=idx + 1))
 
+        try:
+            self.driver.close_popup()
+        except DriverError:
+            pass
         self.status[loop.id] = "done"
         self.emit_steps()
         return None

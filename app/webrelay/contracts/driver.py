@@ -105,7 +105,7 @@ class Driver(Protocol):
         """結束並釋放資源。重複呼叫不會出錯。"""
 
     def wait_ready(self, timeout: float = 30) -> None:
-        """等畫面穩定（網頁 load＋網路閒置；SAP session.Busy 為 False）。"""
+        """等畫面穩定（網頁 domcontentloaded＋DOM 無增刪節點 300 ms、上限 2 秒；SAP session.Busy 為 False）。"""
 
     def scan(self, window: str | None = None) -> list[ScannedElement]:
         """列出目前畫面所有可操作元素。SAP 可指定 wnd[1] 掃彈出視窗；預設掃最上層視窗。"""
@@ -149,6 +149,9 @@ class Driver(Protocol):
 
     def back(self) -> None:
         """回上一頁：網頁 history.back 並等就緒；SAP F3（VKey 3）並等就緒。"""
+
+    def close_popup(self) -> bool:
+        """若目前分頁是工具點擊開出來的新分頁且原分頁仍開著，一併關掉同一次點擊開啟的所有新分頁、切回原分頁並回傳 True；否則回傳 False。"""
 
     def page_signature(self) -> dict:
         """目前頁面的特徵：{"url"|"tcode", "title"}，用來比對 Anchor。"""

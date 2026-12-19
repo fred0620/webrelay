@@ -102,6 +102,91 @@ def test_css_and_near_and_nothing():
     assert logic.match_cues(Cues(id="nope", label="沒有"), ITEMS) is None
 
 
+def test_verify_hit_combinations():
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "匯出", "匯出")
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), " 匯出： ", "Export")
+    assert logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "Export", "匯出*")
+    assert not logic.verify_hit(Cues(id="x", label="匯出", text="匯出"), "刪除", "刪除")
+    assert logic.verify_hit(Cues(id="x", label="客戶"), "客戶：", "")
+    assert not logic.verify_hit(Cues(id="x", label="客戶"), "金額", "")
+    assert logic.verify_hit(Cues(id="x", text="確認"), "", "確認")
+    assert not logic.verify_hit(Cues(id="x", text="確認"), "", "取消")
+    assert logic.verify_hit(Cues(id="x"), "任何", "內容")
+
+
+def test_match_cues_rejects_stolen_id_and_css():
+    moved = [
+        cand("w1", id="export", label="刪除", role="button", tag="button", text="刪除", css_hit=True),
+        cand("w2", id="export-new", label="匯出", role="button", tag="button", text="匯出"),
+    ]
+    cues = Cues(id="export", label="匯出", text="匯出", css="#export")
+    assert logic.match_cues(cues, moved) == ("label", [moved[1]])
+    gone = [cand("w1", id="export", label="刪除", role="button", tag="button", text="刪除", css_hit=True)]
+    assert logic.match_cues(cues, gone) is None
+
+
+def test_match_cues_fallback_accept_rules():
+    # 純文字／儲存格（非按鈕、連結、輸入欄位）：tag 相同就接受；tag 不同則拒絕
+    p_changed = [cand("p1", id="amt", tag="p", text="222", css_hit=True)]
+    assert logic.match_cues(Cues(id="amt", type="p", text="111", css="#amt"), p_changed) == ("id", p_changed)
+    assert logic.match_cues(Cues(css=".amt", type="p", text="111"), p_changed) == ("css", p_changed)
+    assert logic.match_cues(Cues(id="amt", type="div", text="111", css="#amt"), p_changed) is None
+
+    td_changed = [cand("td1", id="cell", tag="td", text="999", css_hit=True)]
+    assert logic.match_cues(Cues(id="cell", type="td", text="100"), td_changed) == ("id", td_changed)
+    assert logic.match_cues(Cues(id="cell", type="span", text="100"), td_changed) is None
+
+    # 按鈕／連結：tag 與 role 相同，且去掉數字後文字相同才接受
+    btn_count = [cand("b1", id="inbox", label="待審核 (222)", role="button", tag="button", text="待審核 (222)")]
+    assert logic.match_cues(
+        Cues(id="inbox", label="待審核 (111)", role="button", type="button", text="待審核 (111)"), btn_count
+    ) == ("id", btn_count)
+    btn_comma = [cand("b2", id="inbox", label="待審核 (56)", role="button", tag="button", text="待審核 (56)")]
+    assert logic.match_cues(
+        Cues(id="inbox", label="待審核 (1,234)", role="button", type="button", text="待審核 (1,234)"), btn_comma
+    ) == ("id", btn_comma)
+    # 純數字按鈕去掉數字後為空，不可接受
+    btn_num = [cand("b3", id="cnt", label="222", role="button", tag="button", text="222")]
+    assert logic.match_cues(
+        Cues(id="cnt", label="111", role="button", type="button", text="111"), btn_num
+    ) is None
+    # 按鈕變連結（tag/role 不同）不可接受
+    link_item = [cand("a1", id="inbox", label="待審核 (222)", role="link", tag="a", text="待審核 (222)")]
+    assert logic.match_cues(
+        Cues(id="inbox", label="待審核 (111)", role="button", type="button", text="待審核 (111)"), link_item
+    ) is None
+    # 被搶走的按鈕（刪除 vs 匯出）仍拒絕
+    stolen = [cand("b4", id="export", label="刪除", role="button", tag="button", text="刪除", css_hit=True)]
+    assert logic.match_cues(
+        Cues(id="export", label="匯出", role="button", type="button", text="匯出", css="#export"), stolen
+    ) is None
+
+    # 輸入欄位：label 不同就不接受
+    field_diff = [cand("f1", id="customer", label="金額", role="textbox", tag="input", css_hit=True)]
+    assert logic.match_cues(
+        Cues(id="customer", label="客戶", role="textbox", type="input", css="#customer"), field_diff
+    ) is None
+
+    # 圖示／aria-label 按鈕（沒有 text）：被搶走仍拒絕，數字變動則在最後一層接受
+    icon_stolen = [cand("i1", id="icon", label="刪除", role="button", tag="button", css_hit=True)]
+    assert logic.match_cues(
+        Cues(id="icon", label="匯出", role="button", type="button", css="#icon"), icon_stolen
+    ) is None
+    icon_count = [cand("i2", id="icon", label="待審核 (222)", role="button", tag="button", css_hit=True)]
+    assert logic.match_cues(
+        Cues(id="icon", label="待審核 (111)", role="button", type="button", css="#icon"), icon_count
+    ) == ("id", icon_count)
+
+    # 若真正按鈕搬家了，label 層要優先於核對沒過的 fallback id
+    moved_count = [
+        cand("w1", id="inbox", label="待審核 (222)", role="button", tag="button", text="待審核 (222)"),
+        cand("w2", id="inbox-new", label="待審核 (111)", role="button", tag="button", text="待審核 (111)"),
+    ]
+    assert logic.match_cues(
+        Cues(id="inbox", label="待審核 (111)", role="button", type="button", text="待審核 (111)"), moved_count
+    ) == ("label", [moved_count[1]])
+
+
 def test_pick_near_sides():
     anchor = [(20, 52, 60, 20)]
     assert [c.ref for c in logic.pick_near(anchor, "right", ITEMS)] == ["w2"]

@@ -363,3 +363,146 @@ def test_scenario_10_read_and_saved_value_across_pages(live):
     assert checks and checks[0]["payload"]["ok"] is True
     assert checks[0]["payload"]["rules"][0]["actual"] == "驗證通過：VR-20261217-042"
 
+
+# ---------- v0.3.1 驗收（§4 #1, #2, #3, #8） ----------
+
+def _setup_pdf_flow(live, path: str) -> Flow:
+    flow = _load_example_workspace(live, "demo-pdf-list")
+    assert flow is not None
+    flow.start.url = f"http://127.0.0.1:{live.port}{path}"
+    flow.steps[1].pick = "all"
+    flow.steps[1].anchor.url = f"http://127.0.0.1:{live.port}{path.split('?')[0]}"
+    live.store.save_flow(flow)
+    live.flow = flow
+    return flow
+
+
+def test_acceptance_1_demo_pdf_list_5_items_under_5s(live, monkeypatch):
+    _setup_pdf_flow(live, "/demo/02-list.html")
+    # 預先測過瀏覽器啟動時間：此驗收衡量執行本身（排除單次 Chromium 冷啟動）
+    started_at: list[float] = []
+    orig_factory = live.engine.drivers
+
+    def timed_factory(system):
+        drv = orig_factory(system)
+        orig_open = drv.open
+
+        def wrapped_open(start, timeout=30):
+            orig_ensure = drv._ensure_browser  # noqa: SLF001
+
+            def ensure_then_mark():
+                b = orig_ensure()
+                if not started_at:
+                    started_at.append(time.monotonic())
+                return b
+
+            drv._ensure_browser = ensure_then_mark  # noqa: SLF001
+            return orig_open(start, timeout=timeout)
+
+        drv.open = wrapped_open
+        return drv
+
+    monkeypatch.setattr(live.engine, "drivers", timed_factory)
+    resp = live.client.post("/api/session", json={"kind": "run", "flow": live.flow.id, "rows": [{}], "mode": "auto"})
+    assert resp.status_code == 200, resp.get_json()
+    session = live.engine._session  # noqa: SLF001
+    session.wait_until_ended(30)
+    elapsed = time.monotonic() - started_at[0]
+    snap = session.snapshot()
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    assert not any(m["kind"] in NEEDS_ANSWER for m in snap["messages"])
+    pdfs = [p for p in live.output.iterdir() if p.suffix == ".pdf"]
+    assert len(pdfs) == 5
+    assert elapsed < 5.0, f"demo-pdf-list normal (warm) took {elapsed:.2f}s"
+
+
+def test_acceptance_2_demo_pdf_list_polling_under_10s(live):
+    _setup_pdf_flow(live, "/demo/11-polling.html")
+    t0 = time.monotonic()
+    snap, seen = _run_to_end(live, [{}])
+    elapsed = time.monotonic() - t0
+    assert not seen
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    pdfs = [p for p in live.output.iterdir() if p.suffix == ".pdf"]
+    assert len(pdfs) == 5
+    assert elapsed < 10.0, f"demo-pdf-list polling took {elapsed:.2f}s"
+
+
+def test_acceptance_3_demo_pdf_list_newtab_one_context_no_extra_tab(live, monkeypatch):
+    _setup_pdf_flow(live, "/demo/13-newtab-list.html")
+    seen_drivers = []
+    seen_contexts = []
+    reset_calls = []
+    open_pages_after_run = []
+    orig_factory = live.engine.drivers
+
+    def wrapped_factory(system):
+        drv = orig_factory(system)
+        seen_drivers.append(drv)
+        orig_reset = drv.reset
+        orig_close = drv.close
+        orig_open = drv.open
+
+        def tracked_open(start, timeout=30):
+            res = orig_open(start, timeout=timeout)
+            seen_contexts.append(id(drv._context))  # noqa: SLF001
+            return res
+
+        def tracked_reset(start, timeout=30):
+            reset_calls.append(start.url)
+            res = orig_reset(start, timeout=timeout)
+            seen_contexts.append(id(drv._context))  # noqa: SLF001
+            return res
+
+        def tracked_close():
+            if drv._context is not None:  # noqa: SLF001
+                seen_contexts.append(id(drv._context))  # noqa: SLF001
+                open_pages_after_run.append(
+                    len([p for p in drv._context.pages if not p.is_closed()])  # noqa: SLF001
+                )
+            return orig_close()
+
+        drv.open = tracked_open
+        drv.reset = tracked_reset
+        drv.close = tracked_close
+        return drv
+
+    monkeypatch.setattr(live.engine, "drivers", wrapped_factory)
+    snap, seen = _run_to_end(live, [{}])
+    assert not seen
+    assert any(m["kind"] == "done" for m in snap["messages"])
+    pdfs = [p for p in live.output.iterdir() if p.suffix == ".pdf"]
+    assert len(pdfs) == 5
+    assert len(seen_drivers) == 1
+    assert reset_calls == []
+    assert len(set(seen_contexts)) == 1
+    assert open_pages_after_run == [1]
+
+
+def test_acceptance_8_build_on_polling_page_opens_within_3s(live):
+    client = live.client
+    assert client.post("/api/session", json={"kind": "build"}).status_code == 200
+    msg = _waiting(client)
+    assert "取個名字" in msg["text"]
+    resp = client.post("/api/session/answer", json={"message": msg["id"], "text": "輪詢建立測試"})
+    assert resp.status_code == 200, resp.get_json()
+    msg = _waiting(client, after=msg["id"])
+    assert "哪個系統" in msg["text"]
+    _answer(client, msg, "web")
+    msg = _waiting(client, after=msg["id"])
+    assert "網址" in msg["text"]
+    url = f"http://127.0.0.1:{live.port}/demo/11-polling.html"
+    t0 = time.monotonic()
+    resp = client.post("/api/session/answer", json={"message": msg["id"], "text": url})
+    assert resp.status_code == 200
+    next_msg = _waiting(client, timeout=15, after=msg["id"])
+    elapsed = time.monotonic() - t0
+    assert next_msg is not None and "下一步" in next_msg["text"]
+    assert elapsed < 3.0, f"building on polling page took {elapsed:.2f}s"
+    live.engine.current().stop()
+    draft = _waiting(client, timeout=10, after=next_msg["id"])
+    if draft is not None and "草稿" in draft["text"]:
+        _answer(client, draft, "no")
+    live.engine._session.wait_until_ended(15)  # noqa: SLF001
+
+

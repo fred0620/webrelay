@@ -3,6 +3,9 @@
 // 所以網站的 CSP 再嚴格也能用。前面由 WebDriver 接上 _web_scan.js，名稱是 __webrelayScan。
 // 回報經 expose_binding 的 window.__webrelayReport；驅動沒在等的時候，回報直接被丟掉。
 // 不回報密碼欄位的內容，一般打字也不回報（只回報 Enter、Esc、F1–F12 與 Ctrl／Alt 組合鍵）。
+if (window.__webrelayRecordInstalled) return;
+window.__webrelayRecordInstalled = true;
+
 const send = (payload) => {
   try {
     const fn = window.__webrelayReport;
@@ -19,7 +22,7 @@ const mark = (target) => {
 // 指元素（point）時攔下點擊：在 capture 階段 preventDefault＋stopImmediatePropagation，頁面不會換頁，
 // 之後由工具自己點一次（試做）。手動錄製時不攔。驅動用 window.__webrelayIntercept 切換。
 const blockIfPointing = (event) => {
-  if (!window.__webrelayIntercept) return false;
+  if (window.__webrelayWatching === false || !window.__webrelayIntercept) return false;
   event.preventDefault();
   event.stopImmediatePropagation();
   return true;
@@ -29,12 +32,14 @@ for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclic
 }
 
 window.addEventListener("click", (event) => {
+  if (window.__webrelayWatching === false) return;
   const intercepted = blockIfPointing(event);
   const info = mark(event.target);
   if (info) send({ kind: "click", intercepted, ...info });
 }, true);
 
 document.addEventListener("change", (event) => {
+  if (window.__webrelayWatching === false) return;
   const info = mark(event.target);
   if (info) send({ kind: "input", value: info.item.value, ...info });
 }, true);
@@ -54,6 +59,7 @@ const keyName = (event) => {
 };
 
 document.addEventListener("keydown", (event) => {
+  if (window.__webrelayWatching === false) return;
   const name = keyName(event);
   if (!name) return;
   const info = mark(event.target);

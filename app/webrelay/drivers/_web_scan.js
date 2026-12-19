@@ -8,7 +8,12 @@
 //   similar   arg.element 同一排的相似元素（同表格同欄、同清單同層、相同路徑樣式），設 ref
 //   slot      arg.element 所在表格同一欄第 arg.row 個看得見的列
 //   scroll    把 arg.element 所在表格的捲動區往下捲 arg.rows 列
-//   intercept 設定錄製腳本要不要攔下點擊（指元素時）
+//   intercept   設定錄製腳本要不要攔下點擊（指元素時）
+//   wait_quiet  等 DOM 在 quietMs ms 內無增刪節點（上限 capMs ms），回傳 "quiet" 或 "cap"
+//   fast_locate 直接用 id / data-testid / css 找單一可見元素，不掃描整個頁面
+//   mut_install 在目前框架裝一個 MutationObserver（已有則沿用）
+//   mut_wait    等到 DOM 變動（250 ms debounce）或 waitMs 到期
+//   mut_stop    卸除 MutationObserver
 //   rect / read / table / options / highlight   對 arg.element 這一個元素
 (arg) => {
   const SELECTOR = [
@@ -69,13 +74,30 @@
     tag === "button" || tag === "a" || BUTTON_TYPES.has(type) ||
     ["button", "link", "tab", "menuitem", "checkbox", "radio"].includes(role) && tag !== "input";
 
-  const ownText = (el) => clean(el.innerText || el.textContent);
+  const fastText = (el) => {
+    if (!el) return "";
+    if (el.childElementCount === 0) return clean(el.textContent);
+    return clean(el.innerText || el.textContent);
+  };
+  const ownText = (el) => fastText(el);
+
+  const buildForLabels = () => {
+    const map = new Map();
+    for (const lab of document.querySelectorAll("label[for]")) {
+      const id = lab.getAttribute("for");
+      if (id && !map.has(id)) {
+        const t = trimLabel(fastText(lab));
+        if (t) map.set(id, t);
+      }
+    }
+    return map;
+  };
 
   // 同一列前面的文字：表格的前一格，或往前（最多往上三層）找到的第一段文字；中間隔著別的控制項就停。
   const prevText = (el) => {
     const cell = el.closest("td, th");
     if (cell && cell.previousElementSibling) {
-      const t = trimLabel(cell.previousElementSibling.innerText);
+      const t = trimLabel(fastText(cell.previousElementSibling));
       if (t) return t;
     }
     let node = el;
@@ -86,7 +108,7 @@
           if (t) return t.slice(0, 40);
         } else if (sib.nodeType === 1) {
           if (sib.matches(SELECTOR) || sib.querySelector(SELECTOR)) return "";
-          const t = trimLabel(sib.innerText);
+          const t = trimLabel(fastText(sib));
           if (t) return t.slice(0, 40);
         }
       }
@@ -95,7 +117,7 @@
     return "";
   };
 
-  const labelOf = (el, tag, type, role) => {
+  const labelOf = (el, tag, type, role, forLabels) => {
     const by = el.getAttribute("aria-labelledby");
     if (by) {
       const t = trimLabel(by.split(/\s+/).map((id) => document.getElementById(id))
@@ -105,9 +127,14 @@
     const aria = trimLabel(el.getAttribute("aria-label"));
     if (aria) return aria;
     if (el.id) {
-      const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      const t = forLabel && trimLabel(forLabel.innerText);
-      if (t) return t;
+      if (forLabels) {
+        const t = forLabels.get(el.id);
+        if (t) return t;
+      } else {
+        const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        const t = forLabel && trimLabel(forLabel.innerText);
+        if (t) return t;
+      }
     }
     const wrap = el.closest("label");
     if (wrap) {
@@ -134,6 +161,69 @@
 
   const unique = (sel) => {
     try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; }
+  };
+
+  const childNthMap = (container) => {
+    const children = container.children;
+    const counts = new Map();
+    for (let i = 0; i < children.length; i++) {
+      const tag = children[i].tagName;
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    }
+    const seen = new Map();
+    const map = new Map();
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const tag = child.tagName;
+      const idx = (seen.get(tag) || 0) + 1;
+      seen.set(tag, idx);
+      const part = counts.get(tag) > 1 ? `${tag.toLowerCase()}:nth-of-type(${idx})` : tag.toLowerCase();
+      map.set(child, part);
+    }
+    return map;
+  };
+
+  const cssPathFast = (el, ancestorCache, nthCache) => {
+    if (el.id && unique(`#${CSS.escape(el.id)}`)) return `#${CSS.escape(el.id)}`;
+    const tid = el.getAttribute("data-testid");
+    if (tid && unique(`[data-testid="${CSS.escape(tid)}"]`)) return `[data-testid="${CSS.escape(tid)}"]`;
+    const chain = [];
+    const nodes = [];
+    let node = el;
+    let base = "";
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      if (node !== el) {
+        if (ancestorCache.has(node)) {
+          base = ancestorCache.get(node);
+          break;
+        }
+        if (node.id && unique(`#${CSS.escape(node.id)}`)) {
+          const idSel = `#${CSS.escape(node.id)}`;
+          ancestorCache.set(node, idSel);
+          base = idSel;
+          break;
+        }
+      }
+      const parent = node.parentElement;
+      let part = tagOf(node);
+      if (parent) {
+        let map = nthCache.get(parent);
+        if (!map) {
+          map = childNthMap(parent);
+          nthCache.set(parent, map);
+        }
+        part = map.get(node) || part;
+      }
+      chain.unshift(part);
+      if (node !== el) nodes.unshift(node);
+      node = parent;
+    }
+    let prefix = base;
+    for (let i = 0; i < nodes.length; i++) {
+      prefix = prefix ? `${prefix} > ${chain[i]}` : chain[i];
+      ancestorCache.set(nodes[i], prefix);
+    }
+    return base ? (chain.length ? `${base} > ${chain.join(" > ")}` : base) : chain.join(" > ");
   };
 
   const cssPath = (el) => {
@@ -175,7 +265,8 @@
     return null;
   };
 
-  const describe = (el) => {
+  const describe = (el, opts) => {
+    const o = opts || {};
     const tag = tagOf(el);
     const type = typeOf(el);
     const role = (el.getAttribute("role") || implicitRole(el, tag, type)).toLowerCase();
@@ -186,16 +277,18 @@
     let text = "";
     if (tag === "input" && BUTTON_TYPES.has(type)) text = clean(el.value);
     else if (tag !== "table" && !textual && tag !== "select" && !el.isContentEditable) text = ownText(el);
+    const visible = o.visible !== undefined ? o.visible : isVisible(el);
+    const rect = o.rect !== undefined ? o.rect : rectOf(el);
     return {
       ref: el.getAttribute("data-webrelay-ref") || "",
       tag, type, role,
       id: el.id || "",
       testid: el.getAttribute("data-testid") || "",
-      label: labelOf(el, tag, type, role),
+      label: labelOf(el, tag, type, role, o.forLabels),
       text,
-      css: cssPath(el),
-      visible: isVisible(el),
-      rect: rectOf(el),
+      css: o.css !== undefined ? o.css : cssPath(el),
+      visible,
+      rect,
       enabled: !disabled,
       editable,
       contenteditable: !!el.isContentEditable,
@@ -296,21 +389,25 @@
   if (mode === "metrics") return metrics();
   if (mode === "scan") {
     const state = { next: arg.next || 1, seen: new Set() };
+    const forLabels = buildForLabels();
+    const ancestorCache = new Map();
+    const nthCache = new Map();
     let cssHits = null;
     if (arg.css) {
       try { cssHits = new Set(document.querySelectorAll(arg.css)); } catch (e) { cssHits = new Set(); }
     }
     const items = [];
+    const pending = [];
     const seenEls = new Set();
     const push = (el) => {
       if (!el || seenEls.has(el)) return;
       seenEls.add(el);
       if (tagOf(el) === "input" && typeOf(el) === "hidden") return;
       if (!isVisible(el)) return;
-      const item = describe(el);
-      item.ref = assign(el, state);
+      const item = describe(el, { forLabels, css: cssPathFast(el, ancestorCache, nthCache) });
       item.cssHit = cssHits ? cssHits.has(el) : false;
       items.push(item);
+      pending.push({ el, item });
     };
     for (const el of document.querySelectorAll(SELECTOR)) push(el);
     if (arg.id) {
@@ -322,7 +419,217 @@
     if (cssHits) {
       for (const el of cssHits) push(el);
     }
-    return { items, next: state.next, metrics: metrics(), anchors: arg.near ? anchorsFor(arg.near) : [] };
+    const m = metrics();
+    const anchors = arg.near ? anchorsFor(arg.near) : [];
+    for (const { el, item } of pending) {
+      item.ref = assign(el, state);
+    }
+    const out = { items, next: state.next, metrics: m, anchors };
+    return arg.asJson ? JSON.stringify(out) : out;
+  }
+  if (mode === "wait_quiet") {
+    const quietMs = Math.max(0, Number(arg.quietMs ?? 300));
+    const capMs = Math.max(0, Number(arg.capMs ?? 2000));
+    const root = document.documentElement || document;
+    if (capMs <= 0 || !root || typeof MutationObserver === "undefined") return "cap";
+    return new Promise((resolve) => {
+      let done = false;
+      let quietTimer = null;
+      let capTimer = null;
+      const finish = (status) => {
+        if (done) return;
+        done = true;
+        observer.disconnect();
+        clearTimeout(quietTimer);
+        clearTimeout(capTimer);
+        resolve(status);
+      };
+      const bump = () => {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(() => finish("quiet"), quietMs);
+      };
+      const observer = new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.addedNodes.length || r.removedNodes.length) {
+            bump();
+            break;
+          }
+        }
+      });
+      observer.observe(root, { childList: true, subtree: true });
+      bump();
+      capTimer = setTimeout(() => finish("cap"), capMs);
+    });
+  }
+  if (mode === "fast_locate") {
+    const visibleMatches = (nodes) => {
+      const out = [];
+      const seen = new Set();
+      for (const el of nodes) {
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        if (tagOf(el) === "input" && typeOf(el) === "hidden") continue;
+        if (!isVisible(el)) continue;
+        out.push(el);
+      }
+      return out;
+    };
+    const state = { next: arg.next || 1, seen: new Set() };
+    let idEl = null;
+    let idHit = null;
+    let idCount = 0;
+    if (arg.id) {
+      let nodes = [];
+      try {
+        nodes = Array.from(document.querySelectorAll(`#${CSS.escape(arg.id)}`));
+      } catch (e) {
+        const byId = document.getElementById(arg.id);
+        nodes = byId ? [byId] : [];
+      }
+      if (!nodes.length) {
+        const byId = document.getElementById(arg.id);
+        if (byId) nodes = [byId];
+      }
+      let vis = visibleMatches(nodes);
+      if (vis.length === 0) {
+        try {
+          vis = visibleMatches(document.querySelectorAll(`[data-testid="${CSS.escape(arg.id)}"]`));
+        } catch (e) {
+          vis = [];
+        }
+      }
+      idCount = vis.length;
+      if (idCount === 1) {
+        idEl = vis[0];
+        idHit = describe(idEl);
+      }
+    }
+    const verifyOk = (item) => {
+      const wl = norm(arg.wantLabel);
+      const wt = norm(arg.wantText);
+      if (!wl && !wt) return true;
+      if (wl && norm(item.label) === wl) return true;
+      if (wt && norm(item.text) === wt) return true;
+      return false;
+    };
+    let idVerified = false;
+    if (idHit && verifyOk(idHit)) idVerified = true;
+    let cssHit = null;
+    let cssCount = 0;
+    let cssSameAsId = false;
+    let cssEl = null;
+    if (arg.css && !idVerified) {
+      let vis = [];
+      try {
+        vis = visibleMatches(document.querySelectorAll(arg.css));
+      } catch (e) {
+        vis = [];
+      }
+      cssCount = vis.length;
+      if (cssCount === 1) {
+        cssEl = vis[0];
+        if (idEl && cssEl === idEl) {
+          cssSameAsId = true;
+        } else {
+          cssHit = describe(cssEl);
+        }
+      }
+    }
+    const m = (idHit || cssHit) ? metrics() : null;
+    if (idHit && idEl) idHit.ref = assign(idEl, state);
+    if (cssHit && cssEl) cssHit.ref = assign(cssEl, state);
+    return {
+      idHit, idCount, cssHit, cssCount, cssSameAsId,
+      next: state.next,
+      metrics: m,
+    };
+  }
+  const ensureMut = (debounceMs, maxWaitMs) => {
+    const key = "__webrelayMut";
+    const deb = Math.max(0, Number(debounceMs ?? 250));
+    const maxW = Math.max(deb, Number(maxWaitMs ?? 500));
+    let st = window[key];
+    if (st) {
+      if (debounceMs !== undefined) st.debounceMs = deb;
+      if (maxWaitMs !== undefined) st.maxWaitMs = maxW;
+      return st;
+    }
+    st = { observer: null, seq: 0, timer: null, maxTimer: null, waiter: null, debounceMs: deb, maxWaitMs: maxW };
+    const fire = () => {
+      clearTimeout(st.timer);
+      clearTimeout(st.maxTimer);
+      st.timer = null;
+      st.maxTimer = null;
+      st.seq += 1;
+      if (st.waiter) {
+        const w = st.waiter;
+        st.waiter = null;
+        clearTimeout(w.timer);
+        w.resolve({ status: "mutated", seq: st.seq });
+      }
+    };
+    const root = document.documentElement || document;
+    if (root && typeof MutationObserver !== "undefined") {
+      st.observer = new MutationObserver((records) => {
+        let relevant = false;
+        for (const r of records) {
+          if (r.type === "attributes" && r.attributeName && r.attributeName.startsWith("data-webrelay-")) continue;
+          relevant = true;
+          break;
+        }
+        if (!relevant) return;
+        clearTimeout(st.timer);
+        st.timer = setTimeout(fire, st.debounceMs);
+        if (!st.maxTimer) {
+          st.maxTimer = setTimeout(fire, Math.max(st.debounceMs, st.maxWaitMs));
+        }
+      });
+      st.observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+    }
+    window[key] = st;
+    return st;
+  };
+  if (mode === "mut_install") {
+    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
+    return { seq: st.seq };
+  }
+  if (mode === "mut_wait") {
+    const st = ensureMut(arg.debounceMs, arg.maxWaitMs);
+    const since = Number(arg.since ?? 0);
+    if (st.seq > since) return { status: "mutated", seq: st.seq };
+    const waitMs = Math.max(10, Number(arg.waitMs ?? 300));
+    if (st.waiter) {
+      const old = st.waiter;
+      st.waiter = null;
+      clearTimeout(old.timer);
+      old.resolve({ status: "tick", seq: st.seq });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (st.waiter && st.waiter.resolve === resolve) st.waiter = null;
+        resolve({ status: "tick", seq: st.seq });
+      }, waitMs);
+      st.waiter = { resolve, timer };
+    });
+  }
+  if (mode === "mut_stop") {
+    const st = window.__webrelayMut;
+    if (st) {
+      if (st.observer) st.observer.disconnect();
+      clearTimeout(st.timer);
+      clearTimeout(st.maxTimer);
+      if (st.waiter) {
+        clearTimeout(st.waiter.timer);
+        st.waiter.resolve({ status: "stopped", seq: st.seq });
+      }
+      delete window.__webrelayMut;
+    }
+    return true;
   }
   if (mode === "describe") {
     let el = arg.target;
@@ -357,71 +664,245 @@
   const follow = (from, parts) => {
     let node = from;
     for (const [tag, index] of parts) {
-      const same = Array.from(node.children).filter((c) => c.tagName === tag);
-      node = same[index];
-      if (!node) return null;
+      const children = node.children;
+      let seen = 0;
+      let found = null;
+      for (let i = 0; i < children.length; i++) {
+        if (children[i].tagName === tag) {
+          if (seen === index) { found = children[i]; break; }
+          seen += 1;
+        }
+      }
+      if (!found) return null;
+      node = found;
     }
     return node;
   };
   const bodyRows = (table) => {
-    const head = table.tHead ? Array.from(table.tHead.rows) : [];
-    const foot = table.tFoot ? Array.from(table.tFoot.rows) : [];
-    let rows = Array.from(table.rows).filter((r) => !head.includes(r) && !foot.includes(r));
-    if (!head.length && rows.length && rows[0].querySelector("th")) rows = rows.slice(1);
-    return rows.filter((r) => r.closest("table") === table);
+    const out = [];
+    const bodies = table.tBodies;
+    for (let b = 0; b < bodies.length; b++) {
+      const rows = bodies[b].rows;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.parentElement && r.parentElement.parentElement === table) out.push(r);
+      }
+    }
+    if (!table.tHead && out.length && out[0].querySelector("th")) out.shift();
+    return out;
+  };
+  const cssPathWithContainer = (el, rowNode, containerPrefix, rowPart) => {
+    if (el.id && unique(`#${CSS.escape(el.id)}`)) return `#${CSS.escape(el.id)}`;
+    const tid = el.getAttribute("data-testid");
+    if (tid && unique(`[data-testid="${CSS.escape(tid)}"]`)) return `[data-testid="${CSS.escape(tid)}"]`;
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      if (node !== el && node.id && unique(`#${CSS.escape(node.id)}`)) {
+        parts.unshift(`#${CSS.escape(node.id)}`);
+        return parts.join(" > ");
+      }
+      if (node === rowNode && containerPrefix !== null && rowPart !== null) {
+        parts.unshift(rowPart);
+        return containerPrefix ? `${containerPrefix} > ${parts.join(" > ")}` : parts.join(" > ");
+      }
+      let part = tagOf(node);
+      const parent = node.parentElement;
+      if (parent) {
+        const same = Array.from(parent.children).filter((c) => c.tagName === node.tagName);
+        if (same.length > 1) part += `:nth-of-type(${same.indexOf(node) + 1})`;
+      }
+      parts.unshift(part);
+      node = parent;
+    }
+    return parts.join(" > ");
+  };
+  const containerHidden = (el) => {
+    if (!el) return true;
+    const s = getComputedStyle(el);
+    return s.display === "none" || s.visibility === "hidden";
   };
   const itemText = (el) => trimLabel(ownText(el) || el.value || el.getAttribute("aria-label") || el.title || "");
-  const similarOf = (el) => {
+  const similarOf = (el, m) => {
+    const checkHit = (hit, rowNode, stateObj) => {
+      const offVis = () => {
+        if (hit.checkVisibility) return hit.checkVisibility({ visibilityProperty: true });
+        return typeof hit.offsetWidth === "number" ? (hit.offsetWidth > 0 && hit.offsetHeight > 0) : true;
+      };
+      if (stateObj.pastViewport && (!rowNode || (rowNode.style.position !== "sticky" && rowNode.style.position !== "fixed"))) {
+        if (!offVis()) return null;
+        return { visible: true, rect: null };
+      }
+      const r = hit.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      if (r.top >= m.innerHeight && stateObj.monotonic) {
+        stateObj.pastViewport = true;
+        if (!offVis()) return null;
+        return { visible: true, rect: null };
+      }
+      if (r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight) {
+        if (!isVisible(hit)) return null;
+        return { visible: true, rect: [r.x, r.y, r.width, r.height] };
+      }
+      if (!offVis()) return null;
+      return { visible: true, rect: null };
+    };
+    const isMonotonic = (el) => {
+      const s = getComputedStyle(el);
+      return s.display === "table-row-group" || s.display === "block" || s.display === "list-item";
+    };
+    const contPast = (el, contRect) => {
+      if (!contRect) return true;
+      if (contRect.top >= m.innerHeight && isMonotonic(el)) return true;
+      if (contRect.bottom <= 0) {
+        const s = getComputedStyle(el);
+        return s.overflowY !== "visible" && s.overflow !== "visible";
+      }
+      return false;
+    };
     const cell = el.closest("td, th");
     const table = cell && cell.closest("table");
     if (cell && table && tagOf(cell) === "td") {           // 同一個表格、同一欄
       const row = cell.parentElement;
       const col = Array.from(row.cells).indexOf(cell);
       const path = relPath(cell, el);
+      const rows = bodyRows(table);
       const out = [];
-      for (const r of bodyRows(table)) {
-        const c = r.cells[col];
-        const hit = c && path && follow(c, path);
-        if (hit && isVisible(hit)) out.push({ el: hit, row: Array.from(r.cells).map((x) => trimLabel(x.innerText)) });
+      if (path && !containerHidden(table)) {
+        const parentCache = new Map();
+        for (const r of rows) {
+          const c = r.cells[col];
+          const hit = c && follow(c, path);
+          if (!hit) continue;
+          const tb = r.parentElement;
+          let info = parentCache.get(tb);
+          if (!info) {
+            const hidden = containerHidden(tb);
+            const contRect = hidden ? null : tb.getBoundingClientRect();
+            const monotonic = !hidden && isMonotonic(tb);
+            const past = !contRect || contPast(tb, contRect);
+            info = { hidden, prefix: cssPath(tb), nth: childNthMap(tb), pastViewport: past, monotonic };
+            parentCache.set(tb, info);
+          }
+          if (info.hidden) continue;
+          const vis = checkHit(hit, r, info);
+          if (!vis) continue;
+          out.push({
+            el: hit,
+            rowNode: r,
+            visible: vis.visible,
+            rect: vis.rect,
+            css: cssPathWithContainer(hit, r, info.prefix, info.nth.get(r) || null),
+          });
+        }
       }
-      if (out.length >= 2) return { items: out, columns: (table.tHead && table.tHead.rows.length)
-        ? Array.from(table.tHead.rows[table.tHead.rows.length - 1].cells).map((x) => trimLabel(x.innerText)) : [] };
+      if (out.length >= 2) {
+        const columns = (table.tHead && table.tHead.rows.length)
+          ? Array.from(table.tHead.rows[table.tHead.rows.length - 1].cells).map((x) => trimLabel(fastText(x)))
+          : [];
+        return { items: out, columns, isTable: true };
+      }
     }
     let node = el;                                          // 同一個清單的同層項目
     for (let depth = 0; depth < 6 && node && node.parentElement && node !== document.body; depth++) {
       const parent = node.parentElement;
-      const sibs = Array.from(parent.children).filter((c) => c.tagName === node.tagName && c.className === node.className);
+      const children = parent.children;
+      const sibs = [];
+      for (let i = 0; i < children.length; i++) {
+        const c = children[i];
+        if (c.tagName === node.tagName && c.className === node.className) sibs.push(c);
+      }
       if (sibs.length >= 2) {
         const path = relPath(node, el);
         const out = [];
-        for (const sib of sibs) {
-          const hit = path && follow(sib, path);
-          if (hit && isVisible(hit) && hit.tagName === el.tagName) out.push({ el: hit, row: [] });
+        if (path && !containerHidden(parent)) {
+          const contRect = parent.getBoundingClientRect();
+          const info = { pastViewport: contPast(parent, contRect), monotonic: isMonotonic(parent) };
+          const prefix = cssPath(parent);
+          const nth = childNthMap(parent);
+          for (const sib of sibs) {
+            const hit = follow(sib, path);
+            if (!hit || hit.tagName !== el.tagName) continue;
+            const vis = checkHit(hit, sib, info);
+            if (!vis) continue;
+            out.push({
+              el: hit,
+              rowNode: sib,
+              visible: vis.visible,
+              rect: vis.rect,
+              css: cssPathWithContainer(hit, sib, prefix, nth.get(sib) || null),
+            });
+          }
         }
-        if (out.length >= 2) return { items: out, columns: [] };
+        if (out.length >= 2) return { items: out, columns: [], isTable: false };
       }
       node = parent;
     }
     const pattern = cssPath(el).replace(/:nth-of-type\(\d+\)/g, "");   // 相同的 tag＋路徑樣式
     let hits = [];
     try { hits = Array.from(document.querySelectorAll(pattern)); } catch (e) { hits = []; }
-    hits = hits.filter((h) => isVisible(h) && h.className === el.className);
-    if (!hits.includes(el)) hits = [el];
-    return { items: hits.map((h) => ({ el: h, row: [] })), columns: [] };
+    const out = [];
+    for (const h of hits) {
+      if (h.className !== el.className) continue;
+      const r = h.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom > 0 && r.top < m.innerHeight && r.right > 0 && r.left < m.innerWidth) {
+        if (!isVisible(h)) continue;
+        out.push({ el: h, rowNode: null, visible: true, rect: [r.x, r.y, r.width, r.height], css: undefined });
+      } else {
+        if (h.style.visibility === "hidden") continue;
+        out.push({ el: h, rowNode: null, visible: true, rect: null, css: undefined });
+      }
+    }
+    if (!out.some((x) => x.el === el)) {
+      const r = rectOf(el);
+      out.length = 0;
+      out.push({ el, rowNode: null, visible: isVisible(el), rect: r, css: undefined });
+    }
+    return { items: out, columns: [], isTable: false };
   };
   if (mode === "similar") {
-    const target = arg.element;
+    const target = arg.element || (arg.ref ? document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`) : null);
     if (!target) return null;
     const state = { next: arg.next || 1, seen: new Set() };
-    const found = similarOf(target);
-    const items = found.items.map(({ el, row }) => {
-      const item = describe(el);
-      item.ref = assign(el, state);
-      item.key = itemText(el);
-      item.row = row;
-      return item;
-    });
-    return { items, columns: found.columns, next: state.next, metrics: metrics() };
+    const m = metrics();
+    const forLabels = buildForLabels();
+    const found = similarOf(target, m);
+    const items = [];
+    const keys = [];
+    const keySet = new Set();
+    let hasDupOrEmpty = false;
+    for (const entry of found.items) {
+      const item = describe(entry.el, {
+        forLabels,
+        css: entry.css,
+        visible: entry.visible,
+        rect: entry.rect,
+      });
+      const key = itemText(entry.el);
+      item.key = key;
+      item.row = [];
+      if (!key || keySet.has(key)) hasDupOrEmpty = true;
+      keySet.add(key);
+      keys.push(key);
+      items.push(item);
+    }
+    if (found.isTable && hasDupOrEmpty) {
+      for (let i = 0; i < found.items.length; i++) {
+        const r = found.items[i].rowNode;
+        if (r && r.cells) {
+          const cells = [];
+          for (let c = 0; c < r.cells.length; c++) cells.push(trimLabel(fastText(r.cells[c])));
+          items[i].row = cells;
+        }
+      }
+    }
+    // Batch DOM writes AFTER all reads to avoid layout thrashing
+    for (let i = 0; i < found.items.length; i++) {
+      items[i].ref = assign(found.items[i].el, state);
+    }
+    const out = { items, columns: found.columns, next: state.next, metrics: m };
+    return arg.asJson ? JSON.stringify(out) : out;
   }
   if (mode === "slot") {                     // 表格同一欄第 row 個看得見的列
     const target = arg.element;

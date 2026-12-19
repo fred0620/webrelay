@@ -529,7 +529,9 @@ def _by_ref(elements):
 
 
 def test_driver_satisfies_protocol():
-    assert isinstance(SapDriver(com=App()), Driver)
+    drv = SapDriver(com=App())
+    assert isinstance(drv, Driver)
+    assert drv.close_popup() is False
 
 
 def test_scan_labels_from_left_label(sap):

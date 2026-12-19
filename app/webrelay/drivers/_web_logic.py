@@ -162,15 +162,77 @@ def strip_id(value: str | None) -> str:
     return value.removeprefix("#")
 
 
+def verify_hit(cues: Cues, label: str, text: str) -> bool:
+    """驗證 id 或 css 直接命中的元素是否仍與儲存的 label／text 相符。
+    stored cues 有 label 或 text 時，至少一條正規化相符才算通過；都沒有時直接通過。"""
+    want_label = normalize(cues.label)
+    want_text = normalize(cues.text)
+    if not want_label and not want_text:
+        return True
+    if want_label and normalize(label) == want_label:
+        return True
+    if want_text and normalize(text) == want_text:
+        return True
+    return False
+
+
+_DIGITS = re.compile(r"\d+(?:[.,]\d+)*")
+_ACTION_TAGS = frozenset({"button", "a"})
+_ACTION_ROLES = frozenset({"button", "link", "tab", "menuitem", "menu"})
+_FIELD_TAGS = frozenset({"input", "select", "textarea"})
+_FIELD_ROLES = frozenset({"textbox", "combobox", "checkbox", "radio", "searchbox", "spinbutton", "listbox", "slider"})
+
+
+def _strip_digits(text: str | None) -> str:
+    return normalize(_DIGITS.sub("", text or ""))
+
+
+def _elem_category(tag: str, role: str) -> str:
+    t, r = (tag or "").lower(), (role or "").lower()
+    if r in _ACTION_ROLES or t in _ACTION_TAGS:
+        return "action"
+    if r in _FIELD_ROLES or t in _FIELD_TAGS:
+        return "field"
+    return "other"
+
+
+def fallback_accept(cues: Cues, c: Candidate) -> bool:
+    """核對沒過的 id／css 在最後一層的接受條件：
+    - 純文字／儲存格／表格（非按鈕、連結、輸入欄位）：tag 相同就接受。
+    - 按鈕／連結：tag 與 role 相同，且去掉數字後文字相同才接受。
+    - 輸入欄位：label 不同就不接受。"""
+    if cues.type and cues.type.lower() != c.tag.lower():
+        return False
+    if cues.role and cues.role.lower() != c.role.lower():
+        return False
+    c_cat = _elem_category(c.tag, c.role)
+    cues_cat = _elem_category(cues.type or "", cues.role or "")
+    if cues.type and cues_cat == "other" and c_cat != "other":
+        return False
+    if c_cat == "field" or cues_cat == "field":
+        return bool(cues.label) and normalize(cues.label) == normalize(c.label)
+    if c_cat == "action" or cues_cat == "action":
+        if cues.label:
+            wl = _strip_digits(cues.label)
+            if wl and wl == _strip_digits(c.label):
+                return True
+        if cues.text:
+            wt = _strip_digits(cues.text)
+            if wt and wt == _strip_digits(c.text):
+                return True
+        return False
+    return True
+
+
 def match_cues(cues: Cues, items: list[Candidate],
                anchors: list[Rect] | None = None) -> tuple[str, list[Candidate]] | None:
-    """依 id → label → role/text → css → near 的順序比對。
+    """依 核對通過的 id → label → role/text → 核對通過的 css → near → 核對沒過的 id/css 順序比對。
 
     回傳 (用到的線索, 候選)：候選只有一個代表找到；不只一個代表同分分不出來（呼叫端丟 Ambiguous）。
     全部都對不到回 None。同一層有多個候選時，用其他線索相符的條數打分，取最高分。"""
     want_id = strip_id(cues.id)
     if want_id:
-        hits = [c for c in items if want_id in (c.id, c.testid)]
+        hits = [c for c in items if want_id in (c.id, c.testid) and verify_hit(cues, c.label, c.text)]
         if hits:
             return "id", _best(cues, hits)
     if cues.label:
@@ -179,25 +241,37 @@ def match_cues(cues: Cues, items: list[Candidate],
         if hits:
             return "label", _best(cues, hits)
     if cues.text or cues.role:
-        hits = []
-        for c in items:
-            if cues.text and normalize(c.text) != normalize(cues.text):
-                continue
-            if cues.role and cues.role.lower() != c.role.lower():
-                continue
-            if cues.type and cues.type.lower() != c.tag.lower():
-                continue
-            hits.append(c)
-        if hits:
-            return ("text" if cues.text else "role"), _best(cues, hits)
+        skip_bare_role = not cues.text and bool(cues.label)
+        if not (skip_bare_role and _elem_category(cues.type or "", cues.role or "") in ("field", "action")):
+            hits = []
+            for c in items:
+                if cues.text and normalize(c.text) != normalize(cues.text):
+                    continue
+                if cues.role and cues.role.lower() != c.role.lower():
+                    continue
+                if cues.type and cues.type.lower() != c.tag.lower():
+                    continue
+                if skip_bare_role and _elem_category(c.tag, c.role) in ("field", "action"):
+                    continue
+                hits.append(c)
+            if hits:
+                return ("text" if cues.text else "role"), _best(cues, hits)
     if cues.css:
-        hits = [c for c in items if c.css_hit]
+        hits = [c for c in items if c.css_hit and verify_hit(cues, c.label, c.text)]
         if hits:
             return "css", _best(cues, hits)
     if cues.near and cues.near.label and anchors:
         hits = pick_near(anchors, cues.near.side, items)
         if hits:
             return "near", hits
+    if want_id:
+        hits = [c for c in items if want_id in (c.id, c.testid) and fallback_accept(cues, c)]
+        if hits:
+            return "id", _best(cues, hits)
+    if cues.css:
+        hits = [c for c in items if c.css_hit and fallback_accept(cues, c)]
+        if hits:
+            return "css", _best(cues, hits)
     return None
 
 

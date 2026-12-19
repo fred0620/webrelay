@@ -59,6 +59,7 @@ class FakeDriver:
     fail_on: dict[str, Exception] = field(default_factory=dict)  # 動作名稱或 ref → 要丟的例外
     window: Box = (0, 0, 1200, 900)
     history: list[str] = field(default_factory=list)   # back() 回到的畫面
+    popup_openers: list[str] = field(default_factory=list)  # close_popup() 回到的原分頁畫面
     watching: bool | None = None
     visible_rows: int = 3          # table_slot：可見的列數
     table_offset: int = 0          # scroll_table 捲過的列數
@@ -212,6 +213,13 @@ class FakeDriver:
         self._log("back")
         if self.history:
             self.screen = self.history.pop()
+
+    def close_popup(self) -> bool:
+        self._log("close_popup")
+        if self.popup_openers:
+            self.screen = self.popup_openers.pop()
+            return True
+        return False
 
     def page_signature(self) -> dict:
         return {"url": f"http://127.0.0.1/demo/{self.screen}", "title": self.screen}
