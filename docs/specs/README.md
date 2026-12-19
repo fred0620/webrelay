@@ -22,7 +22,7 @@ Specs for 0.6.0 onward are complete enough to plan against, but Claude revises t
 
 ## 2. The product in one paragraph
 
-People use WebRelay only when there are **many items**. Every flow answers three questions: *which items* (a list on the page, an Excel list, or many pages with the same layout), *what to do with each* (collect or fill), and *what to hand over* (named files, an Excel file, a per-item result). Login and search are preparation, not tasks.
+People use WebRelay only when there are **many items**. Every flow answers three questions: *which items* (a list on the page, an Excel list, or many pages with the same layout), *what to do with each* (collect or fill), and *what to hand over* (named files, an Excel file, a per-item result). Login, menus and search forms are preparation, not tasks, but flows must be able to **replay** them: once before the items, or for every item (0.5.0 §0 and §1.0).
 
 ## 3. Decisions that apply to every version
 
