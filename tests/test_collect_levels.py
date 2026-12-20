@@ -165,7 +165,8 @@ def test_a32_a37(tmp_path):
                for e in events)
 
 
-def test_a35(collector, demo_url, tmp_path):
+@pytest.mark.parametrize("main", [True, False])
+def test_a35(collector, demo_url, tmp_path, main):
     flow = _steps(ROOT.replace("URL", demo_url + "/demo/25-levels.html") + """
   - fill: {css: "#code", value: "{代碼}"}
   - for_each:
@@ -176,14 +177,15 @@ def test_a35(collector, demo_url, tmp_path):
         - read_table: {name: 清單, row: "#files li", fields: {檔名: {css: a}}}
         - read_table: {name: 日期表, row: "#date", fields: {時間欄: {css: ""}}}
 output:
-  table: {file: "公司.xlsx", columns: [代碼]}
+MAIN_TABLE
   tables:
     - {from: 報告, sheet: 報告, columns: [代碼, 報名]}
     - {from: 清單, sheet: 清單, columns: [代碼, 報名, 檔名]}
     - {from: 日期表, sheet: 日期表, columns: [代碼, 報名, 時間欄]}
-""")
+""".replace("MAIN_TABLE", '  table: {file: "公司.xlsx", columns: [代碼]}' if main else ""))
     result = _run_steps(collector, tmp_path, flow, "AB", callbacks=dict(table_writer=write_batch_table))
     book = load_workbook(result.output_files[0])
+    assert book.sheetnames == (["Data"] if main else []) + ["報告", "清單", "日期表"]
     pairs = [(c, f"R{i}") for c in "AB" for i in range(1, 5)]
     assert list(book["報告"].values)[1:] == pairs
     assert list(book["清單"].values)[1:] == [(c, r, f"F{j}.pdf") for c, r in pairs for j in range(1, 4)]
@@ -432,3 +434,96 @@ def test_failures_are_local_to_siblings(tmp_path):
     result = _run_steps(site, tmp_path, _steps(FAKE), "AB", run="three")
     assert result.status == "stopped" and "連續 3 筆失敗" in result.stop_reason
     assert len((tmp_path / "calls").read_text().splitlines()) == 11
+
+
+@pytest.mark.parametrize("mode", ["late", "removed", "absent", "negative"])
+def test_when_waits_for_current_result(collector, query_site, tmp_path, mode):
+    if mode == "removed":
+        body = """<b id=tab>舊合併</b><b id=x>舊一般</b><script>
+          code.oninput = () => {
+            x.textContent = code.value;
+            setTimeout(() => tab.remove(), 1100);
+          };</script>"""
+        start = '  - fill: {css: "#code", value: "{代碼}"}'
+    else:
+        script = "" if mode == "absent" else """<script>
+          setTimeout(() => r.innerHTML = '<b id=tab>合併</b>', 1000)</script>"""
+        query_site.pages["/detail"] = '<meta charset=utf-8><b id=x>一般</b><div id=r></div>' + script
+        body = '<ul><li><a target="_blank" href="/detail">A</a></li><li><a target="_blank" href="/detail">B</a></li></ul>'
+        start = '  - open: {css: a}'
+    items = ("{from: list, source: {kind: paste}, key: [代碼]}" if mode == "removed" else
+             "{from: page, row: li, fields: {代碼: {css: a}}, key: [代碼]}")
+    check = "not_exists" if mode == "negative" else "exists"
+    flow = _custom(query_site, body, start + """
+  - when: {CHECK: "#tab"}
+    steps: [{read: {名: {css: "#tab"}}}]
+    else: [{read: {一般: {css: "#x"}}}]
+""".replace("CHECK", check), items=items)
+    results = _run_steps(collector, tmp_path, flow, "AB").results
+    assert [r.values["代碼"] for r in results] == ["A", "B"]
+    if mode == "late":
+        assert [r.values.get("名") for r in results] == ["合併", "合併"]
+    else:
+        assert [r.values.get("一般") for r in results] == (["A", "B"] if mode == "removed" else ["一般"] * 2)
+        assert all(any("#tab" in n and "另一種" in n for n in r.notes) for r in results)
+
+
+def test_when_same_field(collector, query_site, tmp_path):
+    body = '<b id=x>一般</b><div id=r></div><script>code.oninput=()=>{if(code.value==="A")r.innerHTML="<b id=tab>合併</b>"}</script>'
+    flow = _custom(query_site, body, """
+  - fill: {css: "#code", value: "{代碼}"}
+  - when: {exists: "#tab"}
+    steps: [{read: {名: {css: "#tab"}}}]
+    else: [{read: {名: {css: "#x", type: text}}}]
+""")
+    assert [r.values["名"] for r in _run_steps(collector, tmp_path, flow, "AB").results] == ["合併", "一般"]
+
+
+@pytest.mark.parametrize("other", ["type: text", 'type: date, format: "%d-%m-%Y"'])
+def test_when_mismatched_field(other):
+    body = ROOT.replace("URL", "https://example.org") + """
+  - when: {exists: b}
+    steps: [{read: {名: {css: b, type: date, format: "%Y-%m-%d"}}}]
+    else: [{read: {名: {css: i, OTHER}}}]
+""".replace("OTHER", other)
+    problems = validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\n" + body)
+    assert any("型別" in p.message or "格式" in p.message for p in problems)
+
+
+def test_progress_at_start_of_each_parent(tmp_path, monkeypatch):
+    from webrelay.engine.batch_run import _ProgressThrottler
+    events = []
+    monkeypatch.setattr(_ProgressThrottler, "send", lambda self, data, **kw: events.append(data))
+    class Observed(Site):
+        def collect_detail(self, spec, **kw):
+            if spec.key == ["報名"]:
+                starts.append(events[-1].get("path"))
+            yield from super().collect_detail(spec, **kw)
+    starts = []
+    _run_steps(Observed(tmp_path), tmp_path, _steps(FAKE), "AB")
+    assert starts == [["a"], ["b"]]
+
+
+def test_when_only_selector_is_stale(collector, query_site, tmp_path):
+    flow = _custom(query_site, """<i id=tab>舊</i><b id=x>初始</b><b id=y>初始</b><script>
+        code.oninput = () => {
+          x.textContent = "錯誤" + code.value; y.textContent = "正確" + code.value;
+          setTimeout(() => tab.remove(), 1400);
+        };</script>""", """
+  - fill: {css: "#code", value: "{代碼}"}
+  - when: {exists: "#tab"}
+    steps: [{read: {錯: {css: "#x"}}}]
+    else: [{read: {對: {css: "#y"}}}]
+""")
+    rows = _run_steps(collector, tmp_path, flow, "AB").results
+    assert [r.values.get("對") for r in rows] == ["正確A", "正確B"]
+
+
+def test_when_same_path_rejects_duplicate():
+    body = ROOT.replace("URL", "https://example.org") + """
+  - when: {exists: b}
+    steps: [{read: {名: {css: b}}}]
+    else: [{read: {名: {css: i}}}, {read: {名: {css: span}}}]
+"""
+    problems = validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\n" + body)
+    assert any("else[1]" in p.path and "重複" in p.message for p in problems)
