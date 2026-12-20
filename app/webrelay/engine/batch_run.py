@@ -165,12 +165,19 @@ def _query_targets(step, following):
     frame = step.frame
     for action in following:
         if isinstance(action, When):
+            css = action.condition.get("exists") or action.condition.get("not_exists")
+            if css:
+                guard = targets.setdefault(frame, QueryScope())
+                guard.conditions.append(css)
+                guard.optional_only = False
+                guard.allow_empty = True
             for branch in (action.steps, action.otherwise):
                 for name, scope in (_query_targets(step, branch) or {}).items():
                     dest = targets.setdefault(name, QueryScope())
                     dest.fields.extend(scope.fields)
                     dest.rows.extend(scope.rows)
                     dest.links.extend(scope.links)
+                    dest.conditions.extend(scope.conditions)
                     dest.no_data.extend(scope.no_data)
                     dest.optional_only &= scope.optional_only
                     dest.allow_empty = True
@@ -201,7 +208,7 @@ def _query_targets(step, following):
                 scope.links.append(action.css)
             else:
                 scope.fields.append(FieldSpec(css=action.css, attr="href"))
-    return targets if any(t.fields or t.rows or t.links for t in targets.values()) else None
+    return targets if any(t.fields or t.rows or t.links or t.conditions for t in targets.values()) else None
 
 
 def _identity(item):
@@ -396,7 +403,7 @@ class BatchRunner:
         self._today = today
         self._now = now
 
-    def _emit_progress(self, summary: BatchRunSummary, current: int | None = None, *, force: bool = False) -> None:
+    def _emit_progress(self, summary: BatchRunSummary, current: int | None = None, *, path=None, force: bool = False) -> None:
         done = summary.ok + summary.failed + summary.partial + summary.skipped + summary.undecided
         self._throttler.send({
             "total": summary.total,
@@ -407,7 +414,7 @@ class BatchRunner:
             "skipped": summary.skipped,
             "undecided": summary.undecided,
             "current": current,
-            **({"path": summary.results[-1].path if current is not None and summary.results else [],
+            **({"path": path or [],
                 "total_label": f"至少 {self._discovered + self._journal.discovered} 筆"}
                if self._multi else {}),
         }, force=force)
@@ -684,7 +691,8 @@ class BatchRunner:
     def _matches(self, condition, result, row):
         if "field" not in condition:
             css = condition.get("exists") or condition.get("not_exists")
-            return self.driver.exists(css, item=row) == ("exists" in condition)
+            check = getattr(self.driver, "condition_exists", self.driver.exists)
+            return check(css, item=row) == ("exists" in condition)
         name = condition["field"]
         spec = self._types.get(name, FieldSpec())
         if name not in result.values or name in result.flagged:
@@ -854,7 +862,17 @@ class BatchRunner:
                     return res
                 row = None if on_detail else item
                 if isinstance(action, When):
-                    branch = action.steps if self._matches(action.condition, res, row) else action.otherwise
+                    matched = self._matches(action.condition, res, row)
+                    branch = action.steps if matched else action.otherwise
+                    if not matched and branch:
+                        condition = action.condition
+                        if "exists" in condition:
+                            reason = f"沒有「{condition['exists']}」"
+                        elif "not_exists" in condition:
+                            reason = f"有「{condition['not_exists']}」"
+                        else:
+                            reason = f"「{condition['field']}」不符合條件"
+                        res.notes.append(reason + "，照另一種做")
                     pending.extendleft(reversed(branch))
                     continue
                 if getattr(action, "optional", False) and not isinstance(action, PageStep):
@@ -911,7 +929,9 @@ class BatchRunner:
                         cand = str(cleaned[action.field])
                         if cand.startswith(("http://", "https://")):
                             direct_url = cand
-                    targets = _query_targets(PageStep("click"), pending) if self._multi else None
+                    targets = _query_targets(PageStep("click"), pending)
+                    if not self._multi and targets and not any(t.conditions for t in targets.values()):
+                        targets = None
                     if targets and hasattr(self.driver, "open_query"):
                         opened_mode = self.driver.open_query(item, action, targets, res.notes.append, direct_url)
                     else:
@@ -1207,7 +1227,8 @@ class BatchRunner:
                 r.path = [r.key]
                 _append_jsonl(items_path, r)
 
-        self._emit_progress(summary, force=True)
+        if not self._multi or not selected:
+            self._emit_progress(summary, force=True)
 
         consecutive_failures = 0
         limit_fail = max(1, flow.run.stop_after_failures or 3)
@@ -1261,6 +1282,8 @@ class BatchRunner:
                     summary.stop_reason = "使用者要求停止"
                     break
 
+            if self._multi:
+                self._emit_progress(summary, current=idx, path=[entry.item.key])
             reuse = bool(form and attempted and (flow.run.between_items == "stay" or test_stay))
             try:
                 if form and attempted and not reuse:
@@ -1344,7 +1367,8 @@ class BatchRunner:
             else:
                 summary.skipped += 1
 
-            self._emit_progress(summary, current=idx)
+            if not self._multi:
+                self._emit_progress(summary, current=idx)
 
             if consecutive_failures >= limit_fail:
                 summary.status = "failed"
@@ -1366,7 +1390,7 @@ class BatchRunner:
         flow_dir: Path | None,
         run_now: datetime,
     ) -> BatchRunSummary:
-        if self._table_writer is not None and flow.output is not None and flow.output.table is not None:
+        if self._table_writer is not None and flow.output and (flow.output.table or flow.output.tables):
             extra = {}
             if self._inputs:
                 extra["inputs"] = self._inputs

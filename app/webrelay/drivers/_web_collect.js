@@ -549,7 +549,7 @@
   }
 
   // 只比較後面要讀的欄位、明細列與連結，逐個元素記錄。相同文字的附件也要檢查網址。
-  function querySnapshot({fields, rows, links, noData}, identity) {
+  function querySnapshot({fields, rows, links, noData, conditions = []}, identity) {
     const visible = el => !isRowHidden(el) && el.getClientRects().length &&
       getComputedStyle(el).visibility !== "hidden";
     const empty = noData.some(css => queryAllDeep(css).some(visible));
@@ -575,6 +575,14 @@
       }
       if (entries.length) blocks[name] = entries;
     };
+    // 空白的按鈕也會影響 when。只比較實際可見的條件目標。
+    conditions.forEach((css, i) => {
+      const el = queryAllDeep(css, root).find(visible);
+      if (el) {
+        if (queryBusy(el)) busy = true;
+        blocks["when" + i] = [JSON.stringify([resolveAttr(el), resolveAttr(el, "href")])];
+      }
+    });
     // 欄位和 readFields 讀同一個元素；明細列和 collectBatch 用同樣的條件。
     fields.forEach(([css, attr], i) => add("field" + i,
       [css ? queryAllDeep(css, root)[0] : root === document ? document.body : root], attr));

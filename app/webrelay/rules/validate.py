@@ -54,6 +54,8 @@ class _Validator:
         self.lines = lines
         self.prefix = ""
         self.names = set()
+        self.read_types = {}
+        self.alternatives = set()
         self.tables = {}
         self.problems: list[Problem] = []
 
@@ -511,11 +513,15 @@ class _Validator:
                         self.add(ep, "條件欄位或運算子無效")
                     elif cond["op"] in ("regex", "not_regex") and check_regex(cond["value"]):
                         self.add(ep, "正規表示式無效")
-                    for branch in ("steps", "else"):
-                        if branch == "else" and branch not in entry:
-                            continue
-                        visible = all_fields.copy()
-                        has_work |= self.actions(entry.get(branch), visible, from_kind, ep + "." + branch)
+                    # 兩支都從進入 when 前的欄位開始。只有同層互斥的 read 能共用輸出欄。
+                    before = all_fields.copy()
+                    outer = self.alternatives
+                    has_work |= self.actions(entry.get("steps"), all_fields, from_kind, ep + ".steps")
+                    if "else" in entry:
+                        self.alternatives = outer | ((all_fields - before) & self.read_types.keys())
+                        visible = before.copy()
+                        has_work |= self.actions(entry["else"], visible, from_kind, ep + ".else")
+                        self.alternatives = outer
                         all_fields.update(visible)
                     continue
                 if not isinstance(entry, dict) or len(entry) != 1:
@@ -569,9 +575,14 @@ class _Validator:
                         self.add(f"{ep}.read", "read 至少要定義一個欄位")
                         continue
                     for rname, rspec in spec.items():
-                        self.check_field_spec(rspec, f"{ep}.read.{rname}")
-                        if rname in self.names:
+                        kind_name = self.check_field_spec(rspec, f"{ep}.read.{rname}")
+                        signature = (kind_name, rspec.get("format") if isinstance(rspec, dict) else None)
+                        if rname in self.alternatives and rname not in all_fields:
+                            if self.read_types[rname] != signature:
+                                self.add(f"{ep}.read.{rname}", f"兩個分支的「{rname}」型別與格式必須相同")
+                        elif rname in self.names:
                             self.add(f"{ep}.read.{rname}", f"欄位「{rname}」重複")
+                        self.read_types.setdefault(rname, signature)
                         all_fields.add(str(rname))
                         self.names.add(str(rname))
                 elif kind == "download":
@@ -662,9 +673,9 @@ class _Validator:
             else:
                 self.check_unknown_keys(output, OUTPUT_KEYS, "output")
                 extra = output.get("tables", [])
-                sheets = {"data"}
-                if not isinstance(extra, list) or (extra and not output.get("table")):
-                    self.add("output.tables", "明細工作表需搭配主表")
+                sheets = {"data"} if output.get("table") else set()
+                if not isinstance(extra, list):
+                    self.add("output.tables", "明細工作表必須是清單")
                 else:
                     for i, t in enumerate(extra):
                         path = f"output.tables[{i}]"

@@ -161,12 +161,18 @@ def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: P
                       flow_name: str = "", flow_dir: Path | None = None,
                       inputs=None, details=None, now: datetime | None = None) -> tuple[Path, list[str]]:
     """寫入批次資料表（Level 0 或 Level 1 樣板）。回傳 `(輸出路徑, 提示清單)`。"""
-    if flow.output is None or flow.output.table is None:
+    if flow.output is None or not (flow.output.table or flow.output.tables):
         raise UserError("流程沒有設定輸出表格")
     table_spec = flow.output.table
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     now = now or datetime.now()  # noqa: DTZ005
+    if table_spec is None:
+        target = unique_path(output_dir, "output.xlsx")
+        wb = Workbook(write_only=True)
+        _write_details(wb, flow, details or {})
+        wb.save(target)
+        return target, []
     name = expand_filename(table_spec.file or "output.xlsx", inputs, now=now, flow_name=flow_name, default_ext=".xlsx")
     if not name.lower().endswith(".xlsx"):
         name = clean_filename(name) + ".xlsx"

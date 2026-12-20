@@ -572,7 +572,7 @@ class BatchFlow(Level):
         out["items"] = self.items.to_dict()
         out["pick"] = self.pick.to_dict()
         out["each"] = [a.to_dict() for a in self.each]
-        if self.output is not None and self.output.table is not None:
+        if self.output and (self.output.table or self.output.tables):
             out["output"] = self.output.to_dict()
         out["run"] = self.run.to_dict()
         return out
@@ -763,6 +763,7 @@ class QueryScope:
     no_data: list[str] = field(default_factory=list)
     allow_empty: bool = False
     optional_only: bool = True
+    conditions: list[str] = field(default_factory=list)
 
 
 @runtime_checkable
