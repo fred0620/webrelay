@@ -409,3 +409,105 @@ def test_direct_item_save_is_not_automatically_replayed():
     s.pick_element = lambda *a, **kw: ITEM
     step = s._define(T.CLICK)
     assert step.element == ITEM and step.saves_data
+
+
+@pytest.mark.parametrize("demo,icons", [(1,False),(2,False),(3,True)])
+def test_changed_buttons(web, tmp_path, demo, icons):
+    rows = []
+    for i, buttons in enumerate(["D","VD","DV","V"],1):
+        row = f'<li><a href="#">{i}號</a>'
+        for b in buttons:
+            label = "下載" if b == "D" else "檢視"
+            inside = f'<i class="icon-{b}"></i>' if icons else label
+            row += f"""<button onclick="window.last='{b}{i}';let a=document.createElement('a');a.download='x.pdf';a.href='data:application/pdf,%25PDF-{b}{i}';a.click()">{inside}</button>"""
+        rows.append(row+"</li>")
+    web.page.set_content("<ul>"+"".join(rows)+"</ul>")
+    anchor = web.locate(Cues(css=f"li:nth-child({demo}) a")).element
+    clicked = web.locate(Cues(css=f"li:nth-child({demo}) button:nth-of-type({2 if demo==2 else 1})")).element
+    _, path = web.item_target(anchor.ref, clicked.ref)
+    actual = []
+    for i, item in enumerate(web.similar(anchor.ref),1):
+        if i == 4:
+            with pytest.raises(DriverError):
+                web.resolve_item(item.ref,path)
+            break
+        target = web.resolve_item(item.ref,path)
+        file = web.download(target.ref,tmp_path,str(i),timeout=3)
+        actual.append((web.page.evaluate("last"),file.read_bytes()))
+    assert actual == [(f"D{i}",f"%PDF-D{i}".encode()) for i in range(1,4)]
+
+
+def test_dynamic_detail_links(web,tmp_path):
+    from webrelay.engine import text as T
+    s = Session(SimpleNamespace(),lambda *_:None,"build")
+    s.driver = web
+    s.active_loop = Step(action="loop",loop="elements")
+    s._list_page,s._list_url = web.list_location()
+    s._highlight = s.mark_element = lambda *a,**kw:None
+    s.ask_text = lambda *a,**kw:"報告"
+    for i in [2,1,3,4,5]:
+        s.active_item = s.current_item = SimpleNamespace(label=f"課程{i}")
+        web.page.evaluate(f"history.replaceState(null,'','/detail/{i}')")
+        links = [f"""<section><h3>{title}</h3><a onclick="window.last='{key}{i}'" id="{key}_7100{i}" download="{name}{i}.pdf" href="data:application/pdf,%25PDF-{key}{i}">下載 {name}{i}.pdf</a></section>"""
+                 for title,key,name in [("教材","file","講義"),("說明","other","須知")]]
+        web.page.set_content("".join(links[::1 if i%2 else -1]))
+        if i==2:
+            s.pick_element = lambda *a,**kw:web.locate(Cues(css="#file_71002")).element
+            step = s._define(T.DOWNLOAD)
+            assert all(x not in str(step.to_dict()) for x in ["71002","講義2","/detail/2"])
+        hit = s.find(step,"auto",{}).element
+        file = web.download(hit.ref,tmp_path,str(i),timeout=3)
+        assert (web.page.evaluate("last"),file.read_bytes()) == (f"file{i}",f"%PDF-file{i}".encode())
+
+
+def test_pending_does_not_wait(tmp_path):
+    from webrelay.downloads import Downloads
+    manager = Downloads()
+    calls = []
+    manager.pending.append((SimpleNamespace(failure=lambda: calls.append(True)),tmp_path,SimpleNamespace(done=lambda:False)))
+    manager.flush()
+    assert manager.pending and not calls
+
+
+def test_office_extensions(tmp_path):
+    from webrelay.downloads import DownloadRegistry
+    registry = DownloadRegistry(tmp_path)
+    for ext in "xls doc ppt zip odt ods xml".split():
+        path = tmp_path / ("a."+ext)
+        path.touch()
+        assert registry.register(path)["can_open"]
+
+
+def test_slow_manual_download(web):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import time
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Disposition", "attachment; filename=slow.pdf")
+            self.send_header("Content-Type", "application/pdf")
+            self.end_headers()
+            self.wfile.write(b"%PDF-start")
+            time.sleep(2)
+            self.wfile.write(b"-end")
+
+    server = ThreadingHTTPServer(("127.0.0.1",0), Slow)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    try:
+        notices = []
+        web._host.downloads.progress = notices.append
+        web.page.set_content(f'<a href="http://127.0.0.1:{server.server_port}/">取檔</a>')
+        with web.page.expect_download(timeout=5000) as pending:
+            web.page.locator("a").click()
+        start = time.monotonic()
+        web.watch_user(.1)
+        assert time.monotonic()-start < 1
+        assert "下載中" in notices
+        pending.value.failure()
+        web._host.pump()
+        assert (web._host.downloads.directory/"slow.pdf").read_bytes() == b"%PDF-start-end"
+    finally:
+        server.shutdown()
+        server.server_close()
