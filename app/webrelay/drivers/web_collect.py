@@ -19,6 +19,7 @@ import re
 import time
 import uuid
 from contextlib import contextmanager
+from itertools import count
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -33,7 +34,7 @@ from ..contracts.batch import (
     Item,
     ItemsSpec,
     ListSnapshot,
-    OpenAction,
+    OpenAction, QueryScope,
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
@@ -115,6 +116,7 @@ class WebCollectDriver:
         self._attached_prefer_click = attached_prefer_click
         self._detail_page: Any = None
         self._step_tabs = []
+        self._settled = set()
         self._result_frame = None
         self._item_url = None
         self._return_url = None
@@ -288,6 +290,7 @@ class WebCollectDriver:
 
         self.close_step_tabs()
         self.close_item("tab")
+        self._settled.clear()
         self._item_url = url
         self._result_frame = None
         self._last_row_sel = None
@@ -303,24 +306,90 @@ class WebCollectDriver:
         self._web.open(Start(system="web", url=url), timeout=timeout, navigation_guard=self._navigation)
         self._list_page = self._web.page
 
-    def collect_detail(self, spec, *, item=None, on_timeout=None):
-        """獨立保存內層的換頁與列辨認狀態。"""
-        child = WebCollectDriver(self._web)
+    @contextmanager
+    def enter_scope(self):
+        """內層 enter 可能先換頁再收集。離開該層後，父項目的後續步驟仍在原頁。"""
+        depth = self.tab_depth()
+        page = self._active_page(True)
+        previous = self._detail_page, self._result_frame, self._return_url, self._item_url
+        original_url = page.url
+        moves = []
+        try:
+            yield moves
+        finally:
+            self.close_step_tabs(depth)
+            self._detail_page, self._result_frame, self._return_url, self._item_url = previous
+            self._web._page = page
+            for mode in moves:
+                if mode == "tab":
+                    break
+                if mode == "same":
+                    page.go_back(wait_until="domcontentloaded", timeout=10000)
+            if "same" in moves and page.url != original_url:
+                self._goto(page, original_url, 10)
+
+    @contextmanager
+    def inner_list(self, spec, *, item=None, on_timeout=None):
+        """每層有自己的列索引、分頁與返回位置。父列的標記保留到子項目全部完成。"""
+        child = WebCollectDriver(self._web, attached_prefer_click=self._attached_prefer_click)
         child.set_stop_event(self._stop)
         page = child._list_page = self._active_page(True)
         if not item and not spec.frame and self._result_frame:
             spec = replace(spec, frame=self._result_frame)
         scope = self._target_frame(page, spec.frame or (self._last_frame_sel if item else None))
         token = None
+        previous = self._web.page
         try:
             if item is not None and self._last_row_sel:
                 _, token = self._locate_in_row(scope, "", item)
                 spec = replace(spec, row=f'[data-webrelay-target="{token}"] :is({spec.row})',
                                frame=spec.frame or self._last_frame_sel)
-            child._web._page = page
-            yield from child._collect_batches(spec, on_timeout=on_timeout)
+            self._web._page = page
+            yield child, child.collect(spec, on_timeout=on_timeout)
         finally:
+            child.close_step_tabs()
+            self._web._page = previous
             self._clear_mark(scope, token)
+
+    def collect_detail(self, spec, *, item=None, on_timeout=None):
+        with self.inner_list(spec, item=item, on_timeout=on_timeout) as (_, batches):
+            yield from batches
+
+    def exists(self, css, *, item=None, frame=None, timeout=0):
+        page = self._active_page(True)
+        deadline = time.monotonic() + timeout
+        while True:
+            self._check_stop()
+            scope = self._target_frame(page, frame or (self._last_frame_sel if item else self._result_frame),
+                                       probe=True)
+            token = None
+            if scope:
+                try:
+                    root = scope
+                    if item is not None and self._last_row_sel:
+                        root, token = self._locate_in_row(scope, "", item)
+                    if root.locator(css).first.is_visible():
+                        return True
+                except Exception as exc:
+                    raise DriverError(f"無法判斷「{css}」是否存在") from exc
+                finally:
+                    self._clear_mark(scope, token)
+            if time.monotonic() >= deadline:
+                return False
+            page.wait_for_timeout(60)
+
+    def condition_exists(self, css, *, item=None):
+        page = self._active_page(True)
+        if self.exists(css, item=item):
+            return True
+        if (page, css, id(item)) in self._settled:
+            return False
+        # 未經查詢步驟（例如從起點直接讀取），缺少元素也要先等靜止。
+        frame = self._last_frame_sel if item else self._result_frame
+        identity = self._row_identity(self._target_frame(page, frame), item) if item and self._last_row_sel else None
+        targets = {frame: QueryScope(conditions=[css], optional_only=False, allow_empty=True)}
+        self._observe_query(page, targets, identity, None, lambda: "none", frame=frame)
+        return self.exists(css, item=item)
 
     def _step_target(self, step, page, scope, selector):
         from ..contracts.model import Cues, Context
@@ -348,6 +417,7 @@ class WebCollectDriver:
 
     def page_step(self, step, *, item=None, targets=None, note=None):
         """targets 是後面要讀的區塊。有給就等這次操作的查詢結果出現，再回傳。"""
+        self._settled.clear()
         if not targets:
             return self._page_step(step, item=item)
         page = self._active_page(True)
@@ -358,18 +428,37 @@ class WebCollectDriver:
             identity = self._row_identity(self._target_frame(page, frame), item)
             targets = {name or frame: scope for name, scope in targets.items()}
 
-        def snapshot():
-            return self._query_snapshot(page, targets, identity)
+        return self._observe_query(page, targets, identity, note, lambda: self._page_step(step, item=item),
+                                   frame=step.frame, page_scope=step.then == "same", item=item)
 
-        before = snapshot()
+    def open_query(self, item, action, targets, note, direct_url=None):
+        return self._observe_query(
+            self._active_page(True), targets, None, note,
+            lambda: self.open_item(item, action, direct_url=direct_url), page_scope=True,
+        )
+
+    def _observe_query(self, page, targets, identity, note, trigger, *, frame=None, page_scope=False, item=None):
+        # 同頁切換到明細後，目標已不在原本那一列。換文件則不可沿用舊文件的快照。
+        if page_scope:
+            identity = None
+        before = self._query_snapshot(page, targets, identity)
         page.evaluate("window.__webrelaySameDocument = true")
-        # 只追蹤操作之後才送出的要求；先前就在背景執行的不算。
         requests = {"open": set(), "seen": False, "ended": 0.0}
+        context = page.context
+        existing = set(context.pages) - {page}
 
         def begin(request):
-            if request.resource_type in ("xhr", "fetch", "document"):
-                requests["open"].add(request)
-                requests["seen"] = True
+            if request.resource_type not in ("xhr", "fetch", "document"):
+                return
+            try:
+                if request.frame.page in existing:
+                    return
+            except Exception:
+                # 新分頁的第一個 document 要求送出時還沒有 frame。
+                if request.resource_type != "document":
+                    return
+            requests["open"].add(request)
+            requests["seen"] = True
 
         def end(request):
             if request in requests["open"]:
@@ -378,15 +467,23 @@ class WebCollectDriver:
 
         hooks = (("request", begin), ("requestfinished", end), ("requestfailed", end))
         for name, hook in hooks:
-            page.on(name, hook)
+            context.on(name, hook)
         try:
-            outcome = self._page_step(step, item=item)
+            outcome = trigger()
             if outcome == "tab" or (outcome == "same" and not self._same_document(page)):
-                return outcome
-            if identity is None:
-                self._result_frame = step.frame
-            total = sum(len(t.fields) + len(t.rows) + len(t.links) for t in targets.values())
-            waited = self._wait_for_query(page, snapshot, total, before, requests)
+                page = self._active_page(True)
+                before = ({}, set(), False)
+                identity = None
+            elif identity is None:
+                self._result_frame = frame
+            total = sum(len(t.fields) + len(t.rows) + len(t.links) + len(t.conditions) for t in targets.values())
+            def snapshot():
+                return self._query_snapshot(page, targets, identity)
+            waited = self._wait_for_query(page, snapshot, total, before, requests,
+                                          allow_empty=all(t.allow_empty for t in targets.values()),
+                                          optional_only=all(t.optional_only for t in targets.values()))
+            self._settled = {(page, css, id(item if identity else None))
+                             for scope in targets.values() for css in scope.conditions}
             if waited == "no_data":
                 return waited
             if waited and note:
@@ -394,7 +491,7 @@ class WebCollectDriver:
             return outcome
         finally:
             for name, hook in hooks:
-                page.remove_listener(name, hook)
+                context.remove_listener(name, hook)
 
     @staticmethod
     def _same_document(page):
@@ -439,6 +536,7 @@ class WebCollectDriver:
                     *clues, step.text, step.label, step.title, selector=step.css
                 ):
                     raise DriverError("這個按鈕可能改動資料，尚未確認只是查詢")
+                self._return_item = item
                 previous_url = page.url
                 outcome = self._web.act(
                     ref, expect=step.then if step.then in ("same", "tab") else None,
@@ -547,13 +645,14 @@ class WebCollectDriver:
             return build_key_text([row.get(k, "") for k in spec.key])
         return build_key_text(list(row.values()))
 
-    def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]:
+    def collect(self, spec: ItemsSpec, *, on_timeout=None) -> Iterator[CollectedBatch]:
+        self.lost_position = False
         self._spec = spec
         self._keys = []
         self._locations = {}
         scope = self._target_frame(self.page, spec.frame)
         self._first_url = scope.url
-        for batch in self._collect_batches(spec):
+        for batch in self._collect_batches(spec, on_timeout=on_timeout):
             scroll = None
             if spec.more and spec.more.scroll:
                 scroll = scope.evaluate("sel => window.__webrelayCollect.findScrollContainer(sel).scrollTop", spec.row)
@@ -577,7 +676,7 @@ class WebCollectDriver:
             return
 
         if more.scroll:
-            max_items = int(more.max_items or 5000)
+            max_items = more.max_items or float("inf")
             seen_keys: set[str] = set()
             total_emitted = 0
             stagnant = 0
@@ -661,9 +760,9 @@ class WebCollectDriver:
             return
 
         # more.next 分頁模式
-        max_pages = int(more.max_pages or 50)
+        max_pages = more.max_pages
         seen_pages = set()
-        for page_no in range(1, max_pages + 1):
+        for page_no in count(1):
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
             signature = tuple(tuple(row.items()) for batch in batches for row in batch.rows)
             if signature in seen_pages:
@@ -714,6 +813,7 @@ class WebCollectDriver:
         self._result_frame = None
         list_page = self._list_page or self._web.page
         target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
+        self._return_item = item
         self._return_url = list_page.url
         self._item_url = target_url or None
         if target_url and target_url.startswith(("http://", "https://")):
@@ -788,6 +888,22 @@ class WebCollectDriver:
                 except Exception:  # noqa: BLE001
                     pass
             self._detail_page = None
+            if self._last_row_sel:
+                try:
+                    scope = self._target_frame(self._list_page, self._last_frame_sel, probe=True)
+                    # 靜態外框或預設列也可能符合 row。等網站解除更新標記，按鍵檢查回來的位置。
+                    if scope:
+                        deadline = time.monotonic() + PAGE_TIMEOUT
+                        while scope.locator('[aria-busy="true"]').count() and time.monotonic() < deadline:
+                            self._check_stop()
+                            if not scope.locator(self._last_row_sel).evaluate_all(
+                                    """rows => rows.some(el => el.closest('[aria-busy="true"]'))"""):
+                                break
+                            self._list_page.wait_for_timeout(80)
+                        self._row_identity(scope, self._return_item)
+                    self.lost_position = not scope
+                except Exception:
+                    self.lost_position = True
 
     def _query_snapshot(self, page, targets, identity=None):
         """分開記錄各區塊的內容、查無資料標記與更新狀態。"""
@@ -801,7 +917,7 @@ class WebCollectDriver:
                 self._inject(scope)
                 data = scope.evaluate("args => window.__webrelayCollect.querySnapshot(...args)", [{
                     "fields": [[f.css, f.attr] for f in target.fields], "rows": target.rows,
-                    "links": target.links, "noData": target.no_data,
+                    "links": target.links, "noData": target.no_data, "conditions": target.conditions,
                 }, identity])
             except Exception as exc:
                 if scope.is_detached() or "Execution context was destroyed" in str(exc):
@@ -814,7 +930,7 @@ class WebCollectDriver:
                 blocks[frame, name] = entries
         return blocks, empty, busy
 
-    def _wait_for_query(self, page, snapshot, total, before, requests):
+    def _wait_for_query(self, page, snapshot, total, before, requests, *, allow_empty=False, optional_only=False):
         """等這次查詢的結果，回傳要寫進備註的話、"no_data" 或 None。
 
         無法證明網頁已經查完，所以看三件事：操作後的網路要求都結束、內容不再變、
@@ -842,6 +958,9 @@ class WebCollectDriver:
                 page.wait_for_timeout(80)
                 continue
             if blocks:
+                # 單純等待條件出現時，看到它即可成立。先前已有的目標仍需比對。
+                if idle and not old and all(name.startswith("when") for _, name in blocks) and len(blocks) == total:
+                    return None
                 if unchanged:
                     need = 5
                 elif any(kept) or len(blocks) < total:
@@ -858,6 +977,11 @@ class WebCollectDriver:
                     return "等待逾時，網頁仍在更新" if busy else None
             elif empty and (expired or (idle and quiet >= 5)):
                 return "no_data"
+            # 沒有可讀的選用目標時，讓步驟本身做至多兩秒的可見性檢查。
+            if optional_only and not blocks and not busy and idle:
+                return None
+            if allow_empty and not blocks and not busy and idle and quiet >= (2 if requests["seen"] else 5):
+                return None
             if expired:
                 raise QueryTimeout("等待查詢結果逾時")
             page.wait_for_timeout(80)
