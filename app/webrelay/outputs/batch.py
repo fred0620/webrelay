@@ -10,6 +10,7 @@ from __future__ import annotations
 import shutil
 from copy import copy
 from datetime import date, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from openpyxl.cell import Cell, WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from ..contracts.batch import BatchFlow, ItemResult
+from ..contracts.batch import BatchFlow, ItemResult, Level
 from ..contracts.errors import UserError
 from ..filenames import clean_filename, unique_path
 from ..rules.clean import normalize_text
@@ -136,9 +137,25 @@ def _validate_level1_template(path: Path) -> None:
         wb.close()
 
 
+def _write_details(wb, flow, details):
+    for sheet in flow.output.tables:
+        level = next(a for a in flow.each if isinstance(a, Level) and a.name == sheet.source)
+        types = {**flow.field_types(), **{k: f.type for k, f in level.items.fields.items()}}
+        ws = wb.create_sheet(sheet.sheet)
+        ws.freeze_panes = "A2"
+        header = dict(zip(sheet.columns, sheet.columns))
+        for index, row in enumerate(chain([header], details.get(sheet.source, [])), 1):
+            if wb.write_only:
+                ws.append([_write_typed_cell_ws(ws, row.get(k), field_type=types.get(k, "text"), bold=index == 1)
+                           for k in sheet.columns])
+            else:
+                for column, key in enumerate(sheet.columns, 1):
+                    _set_cell_value(ws.cell(index, column), row.get(key), field_type=types.get(key, "text"))
+
+
 def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: Path, *,
                       flow_name: str = "", flow_dir: Path | None = None,
-                      now: datetime | None = None) -> tuple[Path, list[str]]:
+                      inputs=None, details=None, now: datetime | None = None) -> tuple[Path, list[str]]:
     """寫入批次資料表（Level 0 或 Level 1 樣板）。回傳 `(輸出路徑, 提示清單)`。"""
     if flow.output is None or flow.output.table is None:
         raise UserError("流程沒有設定輸出表格")
@@ -146,7 +163,7 @@ def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: P
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     now = now or datetime.now()  # noqa: DTZ005
-    name = expand_filename(table_spec.file or "output.xlsx", {}, now=now, flow_name=flow_name, default_ext=".xlsx")
+    name = expand_filename(table_spec.file or "output.xlsx", inputs, now=now, flow_name=flow_name, default_ext=".xlsx")
     if not name.lower().endswith(".xlsx"):
         name = clean_filename(name) + ".xlsx"
     target = unique_path(output_dir, name)
@@ -204,6 +221,7 @@ def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: P
                     if c_idx in matched:
                         src_key, f_type = matched[c_idx]
                         _set_cell_value(cell, rec.get(src_key), field_type=f_type)
+            _write_details(wb, flow, details or {})
             wb.save(target)
         finally:
             wb.close()
@@ -220,6 +238,7 @@ def write_batch_table(rows: list[dict[str, Any]], flow: BatchFlow, output_dir: P
             ws.column_dimensions[get_column_letter(c_idx)].width = min(60, max(10, _values.display_width(h) + 4))
     for rec in rows:
         ws.append([_write_typed_cell_ws(ws, rec.get(src), field_type=field_types.get(src, "text")) for src, _dst in col_map])
+    _write_details(wb, flow, details or {})
     wb.save(target)
     return target, warnings
 

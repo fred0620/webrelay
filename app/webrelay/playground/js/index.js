@@ -21,6 +21,10 @@
     { num: "18", title: "登入途中過期", desc: "請求達 ?expire=N 次後出現假登入畫面（A7）。", href: "18-expiring-list.html?expire=3" },
     { num: "19", title: "合併列與合計列", desc: "含 rowspan、小計／合計、隱藏列與巢狀表格。", href: "19-rowspan-totals.html" },
     { num: "20", title: "不換頁 AJAX 搜尋", desc: "點擊搜尋 1.5 秒後取代清單，支援相同結果案例（A16b）。", href: "20-ajax-search.html" },
+    { num: "21", title: "財務報告查詢", desc: "將滑鼠移到報表選單，選擇年度、季別後下載。", href: "21-reports.html" },
+    { num: "22", title: "逐筆查詢公司", desc: "結果另開視窗。輸入 NONE 測試查無資料，lose=1 會在查詢後重設表單。", href: "22-form.html" },
+    { num: "23", title: "月營收與附件", desc: "每家公司有十二個月的營收與六份附件。代碼 MISS 缺少淨值。", href: "23-company.html" },
+    { num: "24", title: "慢速翻頁", desc: "網址先變，資料稍後才更新。delay=7000 可測試等候七秒。", href: "24-slow-pages.html" },
   ];
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -447,6 +447,13 @@ class FakeBatchDriver:
         if self.login_on_call is not None and self._login_calls == self.login_on_call:
             self._need_login = True
 
+    def page_step(self, step, *, item=None, targets=None, note=None):
+        self.calls.append(("page_step", step.kind, step.css, step.value))
+        return step.then or "none"
+
+    def collect_detail(self, spec, *, item=None, on_timeout=None):
+        yield from self.collect(spec)
+
     def collect(self, spec):
         from .batch import CollectedBatch
 
@@ -483,7 +490,7 @@ class FakeBatchDriver:
             return dict(self.detail_values[key])
         return {k: f"val-{key}" for k in fields}
 
-    def download_item(self, action, folder: Path, filename: str, *, on_detail=False, item=None, timeout=120,
+    def download_item(self, action, folder: Path, filename: str, *, on_detail=False, item=None, timeout=120, attachment=None,
                       name_resolver=None) -> Path:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)

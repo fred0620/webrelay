@@ -922,7 +922,7 @@ class WebDriver:
         handle.click(timeout=10000)
 
     @_guarded("無法點擊")
-    def act(self, ref: str, expect=None) -> Outcome:
+    def act(self, ref: str, expect=None, *, timeout=None, check_stop=None) -> Outcome:
         source = self.page
         events = []
 
@@ -944,8 +944,12 @@ class WebDriver:
         self._context.on("page", opened)
         try:
             self.click(ref)
-            deadline = time.monotonic() + (2 if expect else .24)
+            if timeout is None:
+                timeout = 2 if expect else .24
+            deadline = time.monotonic() + timeout
             while True:
+                if check_stop:
+                    check_stop()
                 tabs = [t for t in children if not t.is_closed() and t.url not in ("", "about:blank")]
                 if tabs:
                     same = [t for t in tabs if urlsplit(t.url).hostname == urlsplit(source.url).hostname]

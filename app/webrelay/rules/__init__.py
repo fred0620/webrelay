@@ -17,6 +17,7 @@ from .conditions import (
 )
 from .dates import last_month_range, parse_date, parse_within, subtract_months, this_month_range, within_range
 from .regex_safe import MAX_REGEX_LEN, REGEX_TIMEOUT, RegexTimeoutError, check_regex, safe_search
+from .steps import confirm_click, confirm_hosts, infer_url_template
 from .validate import validate
 from .variables import BUILTIN_VARS, expand_filename, expand_template, expand_url, extract_vars
 from .yaml_loader import dump_yaml, parse_yaml_with_lines
@@ -35,6 +36,9 @@ __all__ = [
     "apply_clean",
     "build_key_text",
     "check_regex",
+    "confirm_click",
+    "confirm_hosts",
+    "infer_url_template",
     "dump_yaml",
     "eval_condition",
     "evaluate_pick",

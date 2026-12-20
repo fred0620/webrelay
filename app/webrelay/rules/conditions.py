@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from ..contracts.batch import BatchFlow, Condition, Item
+from ..contracts.batch import Level, Condition, Item
 from .clean import apply_clean, normalize_text, parse_typed_number
 from .dates import last_month_range, parse_date, parse_within, this_month_range, within_range
 from .regex_safe import safe_search
@@ -191,7 +191,7 @@ def combine_results(results: list[bool | None], match_mode: str = "all") -> bool
     return True
 
 
-def _clean_item_fields(item: Item, flow: BatchFlow) -> tuple[dict[str, Any], dict[str, str]]:
+def _clean_item_fields(item: Item, flow: Level) -> tuple[dict[str, Any], dict[str, str]]:
     cleaned: dict[str, Any] = dict(item.raw)
     flagged: dict[str, str] = {}
     for name, spec in flow.items.fields.items():
@@ -232,7 +232,7 @@ def _sort_items(entries: list[EvaluatedItem], by: str, desc: bool, field_type: s
     return parsed + unparsed
 
 
-def evaluate_item(item: Item, flow: BatchFlow) -> EvaluatedItem:
+def evaluate_item(item: Item, flow: Level) -> EvaluatedItem:
     """只清理欄位與計算辨認欄，不重新套用挑選規則。"""
     key_fields = flow.items.key
     cleaned, flagged = _clean_item_fields(item, flow)
@@ -255,7 +255,7 @@ def evaluate_item(item: Item, flow: BatchFlow) -> EvaluatedItem:
     return EvaluatedItem(item=item_copy, cleaned=cleaned, flagged=flagged)
 
 
-def evaluate_pick(items: list[Item], flow: BatchFlow, *,
+def evaluate_pick(items: list[Item], flow: Level, *,
                   history: dict[str, str] | None = None,
                   today: date | None = None) -> PickResult:
     """依 §1.1 順序評估項目：key 去重 → 條件 → only_new → 排序 → limit。"""
