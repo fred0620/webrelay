@@ -5,6 +5,7 @@
 ## 0.5.0 目前進度（5b 已合併，5c 進行中）
 
 PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`，實作多層收集與 J6、J7 測試場。完成後開 PR 等驗收，介面留給 5d。
+5c 測試先行。tests/test_collect_levels.py 涵蓋 A31–A38，實作前 8 個情境失敗。
 
 ### PR #30 局部更新時讀取舊資料（已合併）
 
