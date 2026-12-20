@@ -122,6 +122,16 @@ class FakeWin:
         self.calls = []
         self.KeyboardHook = FakeHook
         self.visible = {}
+        self.styled = False
+        self.region = None
+
+    def is_clickthrough(self, hwnd):
+        return self.styled
+
+    def set_region(self, hwnd, rects):
+        self.calls.append(("region", hwnd))
+        self.region = rects
+        return True
 
     def set_dpi_awareness(self):
         self.calls.append("dpi")
@@ -135,6 +145,7 @@ class FakeWin:
 
     def make_clickthrough(self, hwnd):
         self.calls.append(("clickthrough", hwnd))
+        self.styled = self.clickthrough
         return self.clickthrough
 
     def set_topmost(self, hwnd):
@@ -190,8 +201,8 @@ def test_start_creates_three_windows_with_expected_options():
     assert (side.kwargs["x"], side.kwargs["y"], side.kwargs["width"], side.kwargs["height"]) == (1520, 0, 400, 1032)
     assert side.kwargs["on_top"] and not side.kwargs["frameless"] and side.kwargs["resizable"]
     assert dialog.kwargs["frameless"] and dialog.kwargs["easy_drag"] and dialog.kwargs["hidden"]
-    assert (dialog.kwargs["width"], dialog.kwargs["height"]) == (520, 220)
-    assert dialog.kwargs["x"] == (1920 - 520) // 2 and dialog.kwargs["y"] == 16
+    assert (dialog.kwargs["width"], dialog.kwargs["height"]) == (420, 220)
+    assert dialog.kwargs["x"] == 1920 - 420 - 16 and dialog.kwargs["y"] == 1032 - 220 - 16
     assert marks.kwargs["transparent"] and marks.kwargs["hidden"] and marks.kwargs["focus"] is False
     assert (marks.kwargs["x"], marks.kwargs["y"], marks.kwargs["width"], marks.kwargs["height"]) == (0, 0, 1920, 1080)
     assert web.started["gui"] == "edgechromium"
@@ -213,12 +224,72 @@ def test_url_with_query_gets_ampersand():
     assert web.windows[1].url == URL + "/?client=a&view=dialog"
 
 
+BOX = {"id": "b", "kind": "box", "box": [400, 300, 200, 40], "text": "登入"}
+
+
+def test_marks_reapply_clickthrough_washed_away_by_winforms():
+    """負責人在 Windows 遇到的問題：先設好的穿透被洗掉，標記層蓋住整個螢幕，什麼都點不到。"""
+    seen = {}
+
+    def during(web):
+        shell.set_view("overlay")
+        win.styled = False                       # WinForms 重算樣式
+        shell.set_marks([BOX])
+        seen.update(styled=win.styled, visible=win.visible.get(3), region=win.region)
+        shell.set_marks([])
+        seen["after"] = win.visible.get(3)
+
+    shell, web, win = windows_shell(during_start=during)
+    shell.start(URL)
+    assert seen["styled"] and seen["visible"] and seen["region"]
+    assert sum(r.w * r.h for r in seen["region"]) < 2400 * 1350 * .02     # 裁到只剩框線
+    assert seen["after"] is False
+
+
+@pytest.mark.parametrize("broken", ["style", "region"])
+def test_marks_stay_hidden_when_they_would_block_the_mouse(broken):
+    seen = {}
+
+    def during(web):
+        if broken == "style":
+            win.styled = win.clickthrough = False
+        else:
+            win.set_region = lambda hwnd, rects: False
+        shell.set_view("overlay")
+        shell.set_marks([BOX])
+        seen["marks"] = win.visible.get(3)
+
+    shell, web, win = windows_shell(during_start=during)
+    shell.start(URL)
+    assert not seen["marks"]
+
+
+def test_dialog_is_a_bar_until_an_answer_is_needed():
+    sizes = []
+
+    def during(web):
+        def last():
+            return [c[2][2:] for c in win.calls if c[0] == "rect" and c[1] == 2][-1]
+        shell.set_view("overlay")
+        sizes.append(last())
+        shell.set_compact(False)
+        sizes.append(last())
+        shell.set_compact(True)
+        sizes.append(last())
+
+    shell, web, win = windows_shell(during_start=during)
+    shell.start(URL)
+    assert sizes == [(425, 55), (525, 275), (425, 55)]     # 340×44 與 420×220，1.25 倍
+
+
 def test_set_view_overlay_and_back():
     states = {}
 
     def during(web):
         shell.set_view("overlay")
         states["overlay"] = {w.title: w.visible for w in web.windows}
+        states["marks_empty"] = win.visible.get(3)
+        shell.set_marks([BOX])
         states["marks_overlay"] = win.visible.get(3)
         shell.set_view("sidebar")
         states["sidebar"] = {w.title: w.visible for w in web.windows}
@@ -227,6 +298,7 @@ def test_set_view_overlay_and_back():
     shell, web, win = windows_shell(during_start=during)
     shell.start(URL)
     assert states["overlay"]["WebRelay"] is False and states["overlay"]["WebRelay 對話"] is True
+    assert not states["marks_empty"]                          # 沒有東西要畫就不顯示，不蓋住螢幕
     assert states["marks_overlay"] is True                     # 標記層用不搶焦點的方式顯示
     assert states["sidebar"]["WebRelay"] is True and states["sidebar"]["WebRelay 對話"] is False
     assert states["marks_sidebar"] is False

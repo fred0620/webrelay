@@ -40,12 +40,36 @@ def test_clamp_sidebar_width_respects_small_work_area():
 
 
 @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
-def test_dialog_centered_at_top_of_work_area(scale):
+def test_dialog_at_bottom_right_of_work_area(scale):
     work = Rect(0, 30, int(2560 * scale), int(1400 * scale))
     dialog = geo.dialog_rect(work, scale)
-    assert dialog.w == round(520 * scale) and dialog.h == round(220 * scale)
-    assert abs((dialog.x - work.x) - (work.right - dialog.right)) <= 1
-    assert dialog.y == work.y + round(16 * scale)
+    assert dialog.w == round(420 * scale) and dialog.h == round(220 * scale)
+    assert work.right - dialog.right == work.bottom - dialog.bottom == round(16 * scale)
+
+
+def test_resize_dialog_keeps_bottom_right_and_stays_on_screen():
+    work = Rect(0, 0, 1920, 1040)
+    assert geo.resize_dialog(Rect(1000, 500, 420, 220), Rect(0, 0, 340, 44), work) == Rect(1080, 676, 340, 44)
+    assert geo.resize_dialog(Rect(0, 0, 340, 44), Rect(0, 0, 420, 220), work) == Rect(0, 0, 420, 220)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+def test_marks_region_never_covers_the_inside_of_a_box(scale):
+    """框的裡面與其他地方都不屬於標記層，滑鼠才點得到。"""
+    screen = Rect(100, 50, 3000, 2000)
+    box = [700, 600, 300, 80]
+    marks = [{"kind": "box", "box": box, "text": "以計中帳號登入"}]
+    region = geo.marks_region(marks, screen, scale)
+
+    def covered(x, y):
+        return any(r.x <= x - screen.x < r.right and r.y <= y - screen.y < r.bottom for r in region)
+
+    assert not covered(702, 602) and not covered(850, 640) and not covered(998, 678)
+    assert covered(698, 640) and covered(850, 598) and covered(1001, 640) and covered(850, 681)   # 四邊的線
+    assert covered(710, 600 - 20 * scale)                                                       # 標籤
+    assert not covered(1500, 1500) and not covered(110, 60)
+    assert geo.marks_region([], screen, scale) == []
+    assert len(geo.marks_region([], screen, scale, toast=True)) == 1
 
 
 def test_dialog_fits_tiny_work_area():
@@ -103,7 +127,7 @@ def test_layout_combines_everything():
     lay = geo.layout(Rect(0, 0, 2880, 1800), Rect(0, 0, 2880, 1728), 1.5)
     assert lay.sidebar == Rect(2280, 0, 600, 1728)
     assert lay.marks == Rect(0, 0, 2880, 1800)
-    assert lay.dialog.y == 24
+    assert lay.dialog.bottom == 1728 - 24
 
 
 def test_layout_falls_back_to_screen_when_work_area_invalid():

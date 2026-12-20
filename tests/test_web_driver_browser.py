@@ -400,6 +400,27 @@ def test_similar_on_list_v1_v2_and_varying_counts(driver, demo_url):
     ]
 
 
+_GROUPS = """<!doctype html><meta charset=utf-8><nav><ul class=menu><li class=item><a href=#>首頁</a></ul></nav>""" + "".join(
+    f"""<div class="module"><h2>第 {w} 週</h2><ul class="items module-{w}00{w}">""" + "".join(
+        f"""<li class="item student-view {kind} Attachment_{w}00{i}"><div class=row><span class=icon>圖</span>
+        <a class=title href="#{w}-{i}">講義 {w}-{i}</a></div></li>"""
+        for i, kind in enumerate(("attachment", "attachment", "quiz"), 1)) + "</ul></div>"
+    for w in (1, 2, 3))
+
+
+def test_similar_ignores_ids_in_class_names_and_finds_other_groups(driver, demo_url):
+    """課程網站常見的寫法：每一列的 class 帶自己的編號，而且每一週是一個清單。"""
+    driver.open(start(demo_url, "/demo/02-list.html"))
+    driver.page.set_content(_GROUPS)
+    ref = driver.locate(Cues(css=".module:nth-of-type(2) li:nth-of-type(2) a")).element.ref
+    assert [e.label for e in driver.similar(ref)] == ["講義 2-1", "講義 2-2", "講義 2-3"]
+    assert [e.label for e in driver.similar_page(ref)] == [f"講義 {w}-{i}" for w in (1, 2, 3) for i in (1, 2, 3)]
+
+    driver.page.set_content("<ul>" + "".join(f"<li class='x{i}00{i}'><a href=#>第 {i} 個</a></li>" for i in (1, 2, 3)) + "</ul>")
+    only = driver.locate(Cues(css="li:nth-of-type(1) a")).element.ref
+    assert len(driver.similar(only)) == 3 and driver.similar_page(only) == []
+
+
 def test_back_and_page_signature(driver, demo_url):
     driver.open(start(demo_url, "/demo/02-list.html?count=3"))
     sig_list = driver.page_signature()

@@ -36,6 +36,7 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+RGN_OR = 2
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 # DPI
@@ -124,6 +125,11 @@ def _load():
         wintypes.BOOL)
     sig(user32.PostThreadMessageW, [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
         wintypes.BOOL)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    sig(gdi32.CreateRectRgn, [ctypes.c_int] * 4, wintypes.HRGN)
+    sig(gdi32.CombineRgn, [wintypes.HRGN, wintypes.HRGN, wintypes.HRGN, ctypes.c_int], ctypes.c_int)
+    sig(gdi32.DeleteObject, [wintypes.HGDIOBJ], wintypes.BOOL)
+    sig(user32.SetWindowRgn, [wintypes.HWND, wintypes.HRGN, wintypes.BOOL], ctypes.c_int)
     sig(kernel32.GetModuleHandleW, [wintypes.LPCWSTR], wintypes.HMODULE)
     sig(kernel32.GetCurrentThreadId, [], wintypes.DWORD)
 
@@ -132,7 +138,7 @@ def _load():
 
     api = Api()
     api.ctypes, api.wintypes = ctypes, wintypes
-    api.user32, api.kernel32 = user32, kernel32
+    api.user32, api.kernel32, api.gdi32 = user32, kernel32, gdi32
     api.get_long, api.set_long = get_long, set_long
     api.MONITORINFO, api.KBDLLHOOKSTRUCT, api.HOOKPROC = MONITORINFO, KBDLLHOOKSTRUCT, HOOKPROC
     _api = api
@@ -285,6 +291,40 @@ def make_clickthrough(hwnd: int | None) -> bool:
         api.user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         return bool(api.get_long(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT)
+    except Exception:
+        return False
+
+
+def is_clickthrough(hwnd: int | None) -> bool:
+    """穿透樣式還在不在。WinForms 改 Opacity 時會重算視窗樣式，先前設好的可能被洗掉。"""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        need = WS_EX_LAYERED | WS_EX_TRANSPARENT
+        return _load().get_long(hwnd, GWL_EXSTYLE) & need == need
+    except Exception:
+        return False
+
+
+def set_region(hwnd: int | None, rects: list[Rect]) -> bool:
+    """把視窗裁成這些矩形（相對於視窗左上角的實體像素）。範圍外不屬於這個視窗，滑鼠直接到下面。"""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        api = _load()
+        region = api.gdi32.CreateRectRgn(0, 0, 0, 0)
+        if not region:
+            return False
+        for r in rects:
+            part = api.gdi32.CreateRectRgn(r.x, r.y, r.right, r.bottom)
+            if not part:
+                continue
+            api.gdi32.CombineRgn(region, region, part, RGN_OR)
+            api.gdi32.DeleteObject(part)
+        if api.user32.SetWindowRgn(hwnd, region, True):
+            return True                       # 成功後 region 歸系統管，不可以刪
+        api.gdi32.DeleteObject(region)
+        return False
     except Exception:
         return False
 

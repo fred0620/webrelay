@@ -1140,10 +1140,20 @@ class WebDriver:
     def similar(self, ref: str) -> list[ScannedElement]:
         """同一個表格同一欄、同一個清單同層、相同路徑樣式的元素（含 ref 自己），依畫面順序。
         label 是辨認用的文字：項目自己的文字；同一排有重複的文字時，改用所在列第一個每列都不同的欄。"""
+        return self._similar(ref)
+
+    def similar_page(self, ref: str) -> list[ScannedElement]:
+        """項目分成好幾組（例如每一週一個清單）時，整頁同一種的項目。沒有別組就回空清單。"""
+        return self._similar(ref, wide=True)
+
+    def _similar(self, ref: str, wide: bool = False) -> list[ScannedElement]:
         frame, _ = self._frame_for_ref(ref)
-        data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "next": self._next_ref, "asJson": True})
+        data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "next": self._next_ref, "asJson": True,
+                                        "wide": wide})
         if isinstance(data, str):
             data = json.loads(data)
+        if data is None and wide:
+            return []
         if data is None:
             raise NotFound("畫面上找不到這個元素，畫面可能已經換了")
         elements = self._items_to_elements(ref, data)

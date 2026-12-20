@@ -632,7 +632,51 @@
     return s.display === "none" || s.visibility === "hidden";
   };
   const itemText = (el) => trimLabel(ownText(el) || el.value || el.getAttribute("aria-label") || el.title || "");
-  const similarOf = (el, m) => {
+  // 同一種項目的 class 常混著每個項目自己的編號（Attachment_10374080）或狀態（active、已讀）。
+  // 去掉含長數字的，剩下的至少一半相同才算同一種。
+  const classCache = new Map();
+  const stableClasses = (el) => {
+    const raw = typeof el.className === "string" ? el.className : (el.getAttribute("class") || "");
+    let out = classCache.get(raw);
+    if (!out) {
+      out = new Set(raw.split(/\s+/).filter((c) => c && !/\d{3,}/.test(c)));
+      classCache.set(raw, out);
+    }
+    return out;
+  };
+  const likeClass = (a, b) => {
+    if (a.className === b.className) return true;
+    const x = stableClasses(a), y = stableClasses(b);
+    let common = 0;
+    for (const c of x) if (y.has(c)) common += 1;
+    return common * 2 >= x.size + y.size - common;
+  };
+  // 項目分成好幾組時（例如每一週一個清單），找出整頁其他組裡同一種的項目。
+  const pageWide = (row, path, el, m, checkHit) => {
+    const mine = stableClasses(row);
+    if (!mine.size) return [];
+    const out = [];
+    const groups = new Map();
+    for (const r of document.querySelectorAll(tagOf(row))) {
+      const box = r.parentElement;
+      if (!box || !likeClass(r, row)) continue;
+      let info = groups.get(box);
+      if (!info) {
+        info = { ok: box.tagName === row.parentElement.tagName && likeClass(box, row.parentElement) && !containerHidden(box),
+          pastViewport: false, monotonic: false, prefix: null, nth: null };
+        groups.set(box, info);
+      }
+      if (!info.ok) continue;
+      const hit = follow(r, path);
+      const vis = hit && hit.tagName === el.tagName && checkHit(hit, r, info);
+      if (!vis) continue;
+      if (info.prefix === null) { info.prefix = cssPath(box); info.nth = childNthMap(box); }
+      out.push({ el: hit, rowNode: r, visible: vis.visible, rect: vis.rect,
+        css: cssPathWithContainer(hit, r, info.prefix, info.nth.get(r) || null) });
+    }
+    return out;
+  };
+  const similarOf = (el, m, wide) => {
     const checkHit = (hit, rowNode, stateObj) => {
       const offVis = () => {
         if (hit.checkVisibility) return hit.checkVisibility({ visibilityProperty: true });
@@ -719,7 +763,7 @@
       const sibs = [];
       for (let i = 0; i < children.length; i++) {
         const c = children[i];
-        if (c.tagName === node.tagName && c.className === node.className) sibs.push(c);
+        if (c.tagName === node.tagName && likeClass(c, node)) sibs.push(c);
       }
       if (sibs.length >= 2) {
         const path = relPath(node, el);
@@ -743,7 +787,11 @@
             });
           }
         }
-        if (out.length >= 2) return { items: out, columns: [], isTable: false };
+        if (out.length >= 2) {
+          if (!wide) return { items: out, columns: [], isTable: false };
+          const all = pageWide(node, path, el, m, checkHit);
+          return { items: all.length > out.length ? all : [], columns: [], isTable: false };
+        }
       }
       node = parent;
     }
@@ -776,7 +824,8 @@
     const state = { next: arg.next || 1, seen: new Set() };
     const m = metrics();
     const forLabels = buildForLabels();
-    const found = similarOf(target, m);
+    const found = similarOf(target, m, !!arg.wide);
+    if (arg.wide && (found.isTable || !found.items.length)) return null;
     const items = [];
     const keys = [];
     const keySet = new Set();

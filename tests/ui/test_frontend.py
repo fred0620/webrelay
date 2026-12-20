@@ -217,20 +217,31 @@ def test_view_toggle_and_wide(open_page, mock, mock_url):
 
 
 def test_dialog_fits_window(open_page, mock, mock_url, screens):
+    """自動執行中是一條（外殼把視窗縮成 340×44）；需要回答時展開（420×220），按鈕都在視窗內。"""
     mock.run_pause = 30
-    page = open_page("/?view=dialog", width=520, height=220)
+    page = open_page("/?view=dialog", width=420, height=220)
     expect(page.locator(".dialog__msg")).to_contain_text("目前沒有進行中的工作")
+    page.set_viewport_size({"width": 340, "height": 44})
     start_run(page, mock_url)
-    expect(page.locator(".dialog__name")).to_have_text("示範：查客戶訂單")
-    expect(page.locator(".dialog__steps")).to_contain_text("第 1／3 列")
-    expect(page.locator(".dialog__msg")).to_contain_text("檢查點：結果表")
-    size = page.evaluate("""() => {
-      const d = document.querySelector('.dialog');
-      return {sw: document.documentElement.scrollWidth, h: d.getBoundingClientRect().height, w: d.scrollWidth};
+    bar = page.locator(".dialog--bar")
+    expect(bar.locator(".dialog__name")).to_have_text("示範：查客戶訂單")
+    expect(bar.locator(".dialog__steps")).to_contain_text("第 1／3 列")
+    size = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+    assert size[0] <= 340 and size[1] <= 44, size
+    stop = page.get_by_role("button", name="停止（連按兩下 Esc 也可以）")
+    expect(stop).to_be_in_viewport(ratio=1)
+    screens(page, "dialog-bar")
+
+    page.set_viewport_size({"width": 420, "height": 220})
+    page.evaluate("""async () => {
+      const {store} = await import('/web/js/store.js');
+      store.apply('message', {id: 'manual', role: 'relay', kind: 'choices', answered: false,
+        text: '請你自己做：輸入帳號密碼。做完按「我做完了」。',
+        options: [{id: 'done', label: '我做完了', tone: 'primary'}, {id: 'stop', label: '停止', tone: 'danger'}]});
     }""")
-    assert size["sw"] <= 520 and size["w"] <= 520, size
-    assert size["h"] <= 220, size
-    expect(page.get_by_role("button", name="停止（連按兩下 Esc 也可以）")).to_be_visible()
+    done = page.get_by_role("button", name="我做完了")
+    expect(done).to_be_in_viewport(ratio=1)
+    assert page.evaluate("() => document.documentElement.scrollWidth") <= 420
     screens(page, "dialog")
     page.get_by_role("button", name="展開成側邊欄").click()
     wait_until(lambda: {"action": "view", "view": "sidebar"} in mock.controls)

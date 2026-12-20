@@ -141,6 +141,15 @@ class Shell(Protocol):
     def set_sidebar_width(self, width: float) -> None:
         """側邊欄「展開／收合」：寬度限制在 400–720 邏輯像素（CSS 像素，外殼依縮放換算），右緣不動。沒有桌面視窗時略過。"""
 
+    def set_marks(self, marks: list[dict]) -> None:
+        """標記層現在要畫的標記（和 marks 事件相同）。外殼依此裁切標記層，沒有標記就收起來。"""
+
+    def show_toast(self) -> None:
+        """標記層要顯示一則 Toast，外殼暫時留出位置。"""
+
+    def set_compact(self, compact: bool) -> None:
+        """浮動對話框：自動執行中縮成一條，等使用者回答時展開。"""
+
     def info(self) -> dict:
         """{"available", "platform", "view", "clickthrough": bool, "scale": float,
             "screen": [x, y, w, h], "work_area": [x, y, w, h], "sidebar": [x, y, w, h]}

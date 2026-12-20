@@ -2,6 +2,15 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.4.1 修正（`fix/overlay-clicks`，等待負責人在 Windows 確認）
+
+負責人在 Windows 執行人工步驟時，網頁和「我做完了」都點不到。錄影顯示標記層蓋住整個螢幕，上一步的框也還在。
+
+- 最可能的原因：`_prepare` 在 `before_show` 設好穿透後，pywebview 才改 `Opacity`，WinForms 重算視窗樣式時洗掉了。這一點沒有在 Windows 上證實。
+- 修法不依賴這個推測：每次顯示前重新確認穿透；用 `SetWindowRgn` 裁到只剩框線；沒有標記就收起來。任一項做不到就不顯示標記層。
+- `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
+- 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
+
 ## 0.5.0 目前進度（5b 待 Claude 驗收）
 
 `feat/collect-steps` 從 `main` 的 `ff456de` 開出。#24–#27、#29 已合併。#28 外觀通過，仍用假資料，留給 5d 與 PR 6。**先等 Claude 驗收 5b，不合併、不開 5c。**
