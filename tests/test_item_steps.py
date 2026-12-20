@@ -398,3 +398,14 @@ def test_outside_button_asks_then_uses_current_item(web):
     assert len(questions) == 1 and "甲" not in str(step.to_dict())
     s.current_item = web.locate(Cues(css="li:last-child a")).element
     assert s.find(step, "auto", {}).element.cues.text == "下載乙"
+
+
+def test_direct_item_save_is_not_automatically_replayed():
+    from webrelay.contracts.driver import ScannedElement
+    from webrelay.engine import text as T
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.active_loop = Step(action="loop", loop="elements")
+    s.active_item = ScannedElement("w1", "button", Cues(text="儲存"), label="儲存")
+    s.pick_element = lambda *a, **kw: ITEM
+    step = s._define(T.CLICK)
+    assert step.element == ITEM and step.saves_data

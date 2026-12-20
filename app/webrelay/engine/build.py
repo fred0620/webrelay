@@ -257,8 +257,6 @@ class BuildMixin:
         step = self._define_step(action)
         if step and step.element == ITEM:
             step.args.update(self._item_args)
-            if step.action == "click":
-                step.saves_data |= self._picked_save
         return step
 
     def _define_step(self, action: str) -> Step | None:
@@ -287,8 +285,8 @@ class BuildMixin:
         display = "目前這一個項目" if name == ITEM else name
         if action in (T.CLICK, T.SAVES):
             element = None if name == ITEM else self.engine.store.dictionary().get(name)
-            saves = action == T.SAVES or (element is not None and looks_like_save(element.cues.label,
-                                                                                   element.cues.text, name))
+            saves = action == T.SAVES or self._picked_save or (
+                element is not None and looks_like_save(element.cues.label, element.cues.text, name))
             if saves and action != T.SAVES:
                 self.say(T.SAVES_DETECTED)
             return Step(title=f"按「{display}」", action="click", element=name, saves_data=saves)
@@ -322,8 +320,11 @@ class BuildMixin:
             self.set_marks([])
             return None
         if el == ITEM:
+            item = self.active_item
+            self._picked_save = bool(item and looks_like_save(item.label, item.cues.label, item.cues.text))
             self.set_marks([])
             return ITEM
+        self._picked_save = looks_like_save(el.label, el.cues.label, el.cues.text)
         name = self._element_name(el)
         self.set_marks([])
         return name
@@ -356,7 +357,6 @@ class BuildMixin:
             self.active_item = self.current_item = item
             if path:
                 self._item_args["item_path"] = path
-            self._picked_save = looks_like_save(el.label, el.cues.text)
             return ITEM
         text = el.cues.text or el.label or ""
         for key in (cur.label, cur.cues.text):
