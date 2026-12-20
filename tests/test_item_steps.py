@@ -188,6 +188,28 @@ def test_prove_demo_then_two_more(web, query_site, tmp_path, duplicate):
         assert loop.args["trial_notes"][0] == questions[0][0]
     else:
         assert not questions
+    # 經過序列化後，用執行器跑完整清單，驗證下載通知和完成卡對應同一批檔案。
+    from webrelay.engine import Engine
+    out = tmp_path / "run"
+    dictionary["入口"] = web.list_anchor(web.locate(Cues(css="li:nth-of-type(2) a")).element)
+    engine.store.save_run = lambda record: None
+    host = web._host
+    runner = Engine(engine.store, None, None, tmp_path / "runs", out, host=host)
+    loop.pick = "all"
+    run_flow = Flow.from_dict(s.flow.to_dict())
+    events = []
+    run = runner._session = Session(runner, lambda *a: events.append(a), "run", flow=run_flow)
+    run.driver = web
+    run._ask_repair_question = lambda _, exc, *rest: pytest.fail(str(exc))
+    run.choose = lambda *a, **kw: T.NO
+    run.main_run(run_flow, [{}], "auto")
+    card = next(data["payload"] for kind, data in events if kind == "message" and data["kind"] == "done")
+    assert card["files"] == [data for kind, data in events if kind == "download"]
+    assert len(card["files"]) == 5 and all(not f["manual"] for f in card["files"])
+    for i, file in enumerate(card["files"], 1):
+        expected = out / ("報告.pdf" if i == 1 else f"報告 ({i}).pdf")
+        assert runner.files.files[file["id"]] == expected
+        assert expected.read_bytes() == f"%PDF-{0 if duplicate else i}".encode()
 
 
 def test_table_field_changes_per_item(web):
@@ -330,3 +352,49 @@ def test_repeat_url_can_redo():
     assert not session._check_trial_pair(loop, 2, ["https://example.org/a"], [])
     assert prompts == ["第 2 筆和第 1 筆打開了同一個內容（第 1 步）"]
     assert "trial_notes" not in loop.args
+
+
+def test_open_endpoint_accepts_only_registered_files(tmp_path, monkeypatch):
+    from webrelay import server
+    from webrelay.downloads import DownloadRegistry
+    root = tmp_path / "saved"
+    root.mkdir()
+    registry = DownloadRegistry(root)
+    monkeypatch.setattr(server.services, "engine", SimpleNamespace(files=registry))
+    calls = []
+    monkeypatch.setattr(registry, "_launch", lambda *a: calls.append(a))
+    doc = root / "one.pdf"
+    doc.write_bytes(b"test")
+    file_id = registry.register(doc)["id"]
+    client = server.app.test_client()
+    url = "/api/download/open"
+    for payload in ({"path": str(doc)}, {"id": str(doc), "folder": True},
+                    {"id": file_id, "folder": "false"}, {"id": file_id, "folder": True, "path": str(doc)}):
+        assert client.post(url, json=payload).status_code == 400
+    assert calls == []
+    assert client.post(url, json={"id": file_id, "folder": False}).status_code == 200
+    assert calls == [(doc, False)]
+    doc.unlink()
+    assert client.post(url, json={"id": file_id, "folder": True}).status_code == 400
+    assert calls == [(doc, False)]
+
+
+def test_outside_button_asks_then_uses_current_item(web):
+    from webrelay.engine import text as T
+    web.page.set_content('<ul><li><a href="/1">甲</a></li><li><a href="/2">乙</a></li></ul>'
+                         '<button id="a">下載甲</button><button id="b">下載乙</button>')
+    first = web.locate(Cues(css="li:first-child a")).element
+    outside = web.locate(Cues(css="#a")).element
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.active_loop = Step(action="loop", loop="elements")
+    s.active_item = s.current_item = first
+    s._list_page, s._list_url = web.list_location()
+    s.driver = web
+    s.pick_element = lambda *a, **kw: outside
+    questions = []
+    s.choose = lambda question, options: questions.append(question) or T.YES
+    s._highlight = s.mark_element = lambda *a, **kw: None
+    step = s._define(T.CLICK)
+    assert len(questions) == 1 and "甲" not in str(step.to_dict())
+    s.current_item = web.locate(Cues(css="li:last-child a")).element
+    assert s.find(step, "auto", {}).element.cues.text == "下載乙"
