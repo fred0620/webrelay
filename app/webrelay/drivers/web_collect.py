@@ -45,7 +45,6 @@ from ..rules.steps import needs_query_confirmation
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
 PAGE_TIMEOUT = 30.0
-NO_DATA = object()   # _query_snapshot 中「查無資料」標記的代號，不會和框架名稱相同
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
 _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
 
@@ -255,14 +254,27 @@ class WebCollectDriver:
     def _target_frame(self, page: Any, frame_sel: str | None, *, probe=False) -> Any:
         if not frame_sel:
             return page.main_frame
-        try:
-            # 點選前或等待更新中，結果 iframe 可能尚未建立，不阻塞停止與輪詢。
-            handle = page.query_selector(frame_sel) if probe else page.locator(frame_sel).first.element_handle(timeout=5000)
-            frame = handle.content_frame() if handle is not None else None
-            if frame is not None:
-                return frame
-        except Exception:  # noqa: BLE001
-            pass
+
+        def find(frame):
+            try:
+                handle = frame.query_selector(frame_sel)
+                return handle.content_frame() if handle is not None else None
+            except Exception:  # noqa: BLE001 框架正在載入，或選擇器其實是框架名稱
+                return None
+
+        # iframe 可能在另一個 iframe 裡。先不等待地找一遍，點選前或更新中可能還沒建立。
+        for f in page.frames:
+            inner = find(f)
+            if inner is not None:
+                return inner
+        if not probe:
+            try:
+                page.locator(frame_sel).first.wait_for(state="attached", timeout=5000)
+                inner = find(page.main_frame)
+                if inner is not None:
+                    return inner
+            except Exception:  # noqa: BLE001
+                pass
         # 退回以 URL 或 name 比對（支援跨網域 iframe）
         for f in page.frames:
             if f != page.main_frame and (frame_sel in (f.name or "") or frame_sel in (f.url or "")):
@@ -334,12 +346,22 @@ class WebCollectDriver:
             raise DriverError(f"「{name}」的選擇器與文字不符")
         return loc, ref
 
-    def page_step(self, step, *, item=None, targets=None):
+    def page_step(self, step, *, item=None, targets=None, note=None):
         """targets 是後面要讀的區塊。有給就等這次操作的查詢結果出現，再回傳。"""
         if not targets:
             return self._page_step(step, item=item)
         page = self._active_page(True)
-        before = self._query_snapshot(page, targets)
+        identity = None
+        if item is not None and self._last_row_sel:
+            # 在清單的一列裡操作：只看同一筆，別列的變化不算。
+            frame = step.frame or self._last_frame_sel
+            identity = self._row_identity(self._target_frame(page, frame), item)
+            targets = {name or frame: scope for name, scope in targets.items()}
+
+        def snapshot():
+            return self._query_snapshot(page, targets, identity)
+
+        before = snapshot()
         page.evaluate("window.__webrelaySameDocument = true")
         # 只追蹤操作之後才送出的要求；先前就在背景執行的不算。
         requests = {"open": set(), "seen": False, "ended": 0.0}
@@ -361,9 +383,15 @@ class WebCollectDriver:
             outcome = self._page_step(step, item=item)
             if outcome == "tab" or (outcome == "same" and not self._same_document(page)):
                 return outcome
-            self._result_frame = step.frame
-            waited = self._wait_for_query(page, targets, before, requests)
-            return outcome if waited == "none" else waited
+            if identity is None:
+                self._result_frame = step.frame
+            total = sum(len(t.fields) + len(t.rows) + len(t.links) for t in targets.values())
+            waited = self._wait_for_query(page, snapshot, total, before, requests)
+            if waited == "no_data":
+                return waited
+            if waited and note:
+                note(waited)
+            return outcome
         finally:
             for name, hook in hooks:
                 page.remove_listener(name, hook)
@@ -761,9 +789,9 @@ class WebCollectDriver:
                     pass
             self._detail_page = None
 
-    def _query_snapshot(self, page, targets):
-        """{區塊: 內容}；區塊以（框架, 欄位序）區分，查無資料標記自成一塊。"""
-        values = {}
+    def _query_snapshot(self, page, targets, identity=None):
+        """{(框架, 區塊): 每個元素的內容}，加上目前看得到的查無資料標記。"""
+        blocks, empty = {}, set()
         for frame, target in targets.items():
             self._check_stop()
             scope = self._target_frame(page, frame, probe=True)
@@ -771,48 +799,55 @@ class WebCollectDriver:
                 continue
             try:
                 self._inject(scope)
-                data = scope.evaluate("args => window.__webrelayCollect.querySnapshot(args)", {
-                    "fields": [[f.css, f.attr] for f in target.fields], "noData": target.no_data,
-                })
+                data = scope.evaluate("args => window.__webrelayCollect.querySnapshot(...args)", [{
+                    "fields": [[f.css, f.attr] for f in target.fields], "rows": target.rows,
+                    "links": target.links, "noData": target.no_data,
+                }, identity])
             except Exception as exc:
                 if scope.is_detached() or "Execution context was destroyed" in str(exc):
                     continue
                 raise
-            if data.get("empty"):
-                values[NO_DATA, frame] = True
-            for index, *row in data["values"]:
-                values.setdefault((frame, index), []).append(row)
-        return values
+            if data["empty"]:
+                empty.add(frame)
+            for name, entries in data["blocks"].items():
+                blocks[frame, name] = entries
+        return blocks, empty
 
-    def _wait_for_query(self, page, targets, before, requests):
-        """等這次查詢的結果。內容可能分批出現，也可能剛好和原本一樣。"""
-        total = sum(len(t.fields) for t in targets.values())
-        started = since = time.monotonic()
+    def _wait_for_query(self, page, snapshot, total, before, requests):
+        """等這次查詢的結果，回傳要寫進備註的話、"no_data" 或 None。
+
+        無法證明網頁已經查完，所以看三件事：操作後的網路要求都結束、內容不再變、
+        沒有留著查詢前的元素。還留著時多等一下；等完仍在就照讀，但一定寫備註。
+        """
+        old, old_empty = before
+        started = changed_at = time.monotonic()
         previous = None
         while True:
-            current = self._query_snapshot(page, targets)
+            current = snapshot()
             now = time.monotonic()
             if current != previous:
-                previous, since = current, now
-            blocks = {k: v for k, v in current.items() if k[0] != NO_DATA}
-            changed = [k for k, v in blocks.items() if v != before.get(k)]
-            empty = len(blocks) < len(current)
+                previous, changed_at = current, now
+            blocks, empty = current
             expired = now - started >= PAGE_TIMEOUT
-            stable = now - since >= .3
-            idle = not requests["open"] and now - requests["ended"] >= .3
-            if stable and not expired and len(changed) == total:
-                return "none"
-            # 背景一直連線的網站不會閒置，到上限時用當時的內容，不算失敗。
-            if expired or (stable and idle):
-                if empty and any(k[0] == NO_DATA and k not in before for k in current):
-                    return "no_data"
-                waited = expired or now - started >= 5
-                if changed and (requests["seen"] or waited):
-                    return "none"
-                if waited and empty:
-                    return "no_data"
-                if waited and blocks:
-                    return "unchanged"
+            idle = not requests["open"]
+            quiet = now - max(started, changed_at, requests["ended"])
+            kept = [entry in old.get(name, ()) for name, entries in blocks.items() for entry in entries]
+            unchanged = bool(kept) and all(kept)
+            if empty - old_empty and (expired or (idle and quiet >= .5)):
+                return "no_data"
+            if blocks:
+                if unchanged:
+                    need = 5
+                elif any(kept) or len(blocks) < total:
+                    need = 2 if requests["seen"] else 5
+                else:
+                    need = 1 if old else .5
+                    # 背景一直連線的網站不會閒置。全部換新又很久沒再變，就不等了。
+                    idle = idle or quiet >= 10
+                if expired or (idle and quiet >= need):
+                    return "內容沒有變" if unchanged else "有些內容和查詢前一樣" if any(kept) else None
+            elif empty and (expired or (idle and quiet >= 5)):
+                return "no_data"
             if expired:
                 raise QueryTimeout("等待查詢結果逾時")
             page.wait_for_timeout(80)

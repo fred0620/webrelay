@@ -540,24 +540,33 @@
     return (h >>> 0).toString(16);
   }
 
-  // 只比較指定欄位、明細列與連結。相同文字的附件也要檢查網址。
-  function querySnapshot({fields, noData}) {
+  // 只比較後面要讀的欄位、明細列與連結，逐個元素記錄。相同文字的附件也要檢查網址。
+  function querySnapshot({fields, rows, links, noData}, identity) {
     const visible = el => !isRowHidden(el) && el.getClientRects().length &&
       getComputedStyle(el).visibility !== "hidden";
     const empty = noData.some(css => queryAllDeep(css).some(visible));
-    const values = [];
-    fields.forEach(([css, attr], index) => {
-      for (const el of css ? queryAllDeep(css) : [document.body]) {
-        if (!el || el.type === "password" || !visible(el)) continue;
+    const blocks = {};
+    const root = identity ? findRow(identity) : document;
+    if (!root) return {blocks, empty};
+    const add = (name, elements, attr) => {
+      const entries = [];
+      for (const el of elements) {
+        if (!el || el.type === "password") continue;
         const text = resolveAttr(el);
         if (el.closest('[aria-busy="true"]') || /^(載入中|查詢中|loading)[.…。]*$/i.test(text)) continue;
         const data = [text, resolveAttr(el, "href")];
         if (attr && attr !== "href") data.push(resolveAttr(el, attr));
         for (const link of el.querySelectorAll("a[href]")) data.push(resolveAttr(link, "href"));
-        if (data.some(Boolean)) values.push([index, ...data]);
+        if (data.some(Boolean)) entries.push(JSON.stringify(data));
       }
-    });
-    return {values, empty};
+      if (entries.length) blocks[name] = entries;
+    };
+    // 欄位和 readFields 讀同一個元素；明細列和 collectBatch 用同樣的條件。
+    fields.forEach(([css, attr], i) => add("field" + i,
+      [css ? queryAllDeep(css, root)[0] : root === document ? document.body : root], attr));
+    rows.forEach((css, i) => add("row" + i, queryAllDeep(css, root).filter(el => isDataRow(el) && visible(el))));
+    links.forEach((css, i) => add("link" + i, queryAllDeep(css, root).filter(visible)));
+    return {blocks, empty};
   }
 
   function listFingerprint(rowSelector, keySpec) {

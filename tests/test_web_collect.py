@@ -1068,6 +1068,15 @@ each:
         assert (tmp_path / f"{code}_1.pdf").read_bytes() == code.encode()
 
 
+class QuerySite(str):
+    """預設頁的網址；pages 可以換成別的網頁內容。"""
+
+    def __new__(cls, url, pages):
+        site = super().__new__(cls, url)
+        site.pages = pages
+        return site
+
+
 @pytest.fixture
 def query_site():
     """真的用 fetch 查詢的網頁。一打開就有預設內容，用來抓「讀到舊資料卻標成功」。"""
@@ -1104,6 +1113,8 @@ def query_site():
       pick.onchange = () => query(pick.value);
       </script>"""
 
+    pages = {"/page": html}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -1112,7 +1123,7 @@ def query_site():
             url = urlsplit(self.path)
             if url.path == "/wait":
                 time.sleep(float(parse_qs(url.query)["s"][0]))
-            body = html.encode() if url.path == "/page" else b"ok"
+            body = (pages.get(url.path) or "ok").encode()
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1126,7 +1137,7 @@ def query_site():
     server.daemon_threads = True
     server.block_on_close = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}/page"
+    yield QuerySite(f"http://127.0.0.1:{server.server_port}/page", pages)
     server.shutdown()
     server.server_close()
 
@@ -1220,3 +1231,105 @@ def test_query_learns_no_data_in_trial(collector, query_site, tmp_path, monkeypa
     assert asked == ["NONE"] and result.ok == 2, result
     assert [a.no_data for a in flow.each if getattr(a, "kind", "") == "wait"] == ["#empty"]
     assert result.results[0].notes == ["查無資料"] and result.results[1].values["公司"] == "公司A"
+
+
+def _custom(site, body, steps, *, enter="", items="{from: list, source: {kind: paste}, key: [代碼]}"):
+    site.pages["/page"] = ("<!doctype html><meta charset=utf-8><input id=code>" + body).replace(
+        "<script>", "<script>const wait = s => fetch('/wait?s=' + s).then(r => r.text());"
+        "const pause = ms => new Promise(r => setTimeout(r, ms));")
+    return _steps(f"""
+start: {{url: "{site}"}}
+{enter}
+items: {items}
+each:
+{steps}
+""")
+
+
+_BATCHES = """<div id=host></div><script>
+  const root = SHADOW ? host.attachShadow({mode: "open"}) : host;
+  root.innerHTML = [1,2,3].map(i => `<table><tr><td>OLD${i}</td></tr></table>
+    <a class=pdf download=doc.pdf href="data:application/pdf,OLD${i}">doc</a>`).join("");
+  code.oninput = async () => {
+    const c = code.value;
+    for (let i = 0; i < 3; i++) {
+      GAP
+      root.querySelectorAll("td")[i].textContent = c + (i + 1);
+      root.querySelectorAll("a")[i].href = "data:application/pdf," + c + (i + 1);
+    }
+  };</script>"""
+
+
+@pytest.mark.parametrize("shadow", ["false", "true"])
+@pytest.mark.parametrize("gap", ["await wait(1);", "await pause(800);", "await wait(.1); await pause(800);"],
+                         ids=["fetch", "timer", "fetch-then-timer"])
+def test_query_rows_and_files_in_three_batches(collector, query_site, tmp_path, gap, shadow):
+    flow = _custom(query_site, _BATCHES.replace("SHADOW", shadow).replace("GAP", gap), _FILL + _FILES + """
+  - read_table: {name: 明細, row: tr, fields: {值: {css: td}}}""")
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert [rows for _, rows in _seen(result)] == [["A1", "A2", "A3"], ["B1", "B2", "B3"]], result
+    assert {p.name: p.read_bytes().decode() for p in tmp_path.glob("*.pdf")} == {
+        f"{c}_{i}.pdf": f"{c}{i}" for c in "AB" for i in (1, 2, 3)}
+    assert not any(r.notes for r in result.results)
+
+
+@pytest.mark.parametrize("script", [
+    # 先驗證代碼，再延遲查公司
+    "wait(.1).then(() => x.textContent = c); setTimeout(async () => { await wait(.5); n.textContent = c; }, 800);",
+    # 輸入後延遲才查詢
+    "setTimeout(async () => { await wait(.5); x.textContent = n.textContent = c; }, 800);",
+], ids=["validate-first", "debounce"])
+def test_query_sent_later(collector, query_site, tmp_path, script):
+    flow = _custom(query_site, "<b id=x>OLD</b><b id=n>OLD</b><script>code.oninput = () => { const c = code.value;"
+                   + script + "}</script>", _FILL + '  - read: {甲: {css: "#x"}, 乙: {css: "#n"}}')
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert [(r.values["甲"], r.values["乙"]) for r in result.results] == [("A", "A"), ("B", "B")], result
+
+
+def test_query_old_content_is_always_noted(collector, query_site, tmp_path):
+    """等完仍留著查詢前的內容時照讀，但不可以無聲無息地成功。"""
+    flow = _custom(query_site, "<b id=x>OLD</b><b id=n>OLD</b><script>code.oninput = async () => {"
+                   "await wait(.1); x.textContent = code.value; await pause(9000); n.textContent = code.value; }</script>",
+                   _FILL + '  - read: {甲: {css: "#x"}, 乙: {css: "#n"}}')
+    result = _run_steps(collector, tmp_path, flow, "A")
+    assert result.results[0].values["乙"] == "OLD"
+    assert result.results[0].notes == ["有些內容和查詢前一樣"]
+
+
+def test_query_inside_list_row(collector, query_site, tmp_path):
+    """別列先變不算；同一筆的內容才算。"""
+    row = "".join(f"<div class=row><b>{c}</b><button onclick=go(this)>Go</button><i>OLD</i></div>" for c in "AB")
+    flow = _custom(query_site, row + """<script>async function go(button) {
+        const mine = button.parentNode;
+        for (const other of document.querySelectorAll(".row"))
+          if (other !== mine) other.querySelector("i").textContent = "other" + Math.random();
+        await wait(1);
+        mine.querySelector("i").textContent = "值" + mine.querySelector("b").textContent;
+      }</script>""", """
+  - click: {css: button, then: none}
+  - read: {名: {css: i}}""", items="{from: page, row: .row, fields: {id: {css: b}}, key: [id]}")
+    result = _run_steps(collector, tmp_path, flow)
+    assert [r.values["名"] for r in result.results] == ["值A", "值B"], result
+    assert not any(r.notes for r in result.results)
+
+
+def test_query_enter_no_data_ignores_old_list(collector, query_site, tmp_path):
+    flow = _custom(query_site, """<ul><li><b>OLD</b></li></ul><script>code.oninput = () => setTimeout(() =>
+        document.body.insertAdjacentHTML("beforeend", "<p id=empty>NONE</p>"), 600);</script>""",
+                   "  - read: {名: {css: b}}", enter="""enter:
+  - fill: {css: "#code", value: A}
+  - wait: {css: ul, no_data: "#empty"}""", items="{from: page, row: li, fields: {id: {css: b}}, key: [id]}")
+    result = _run_steps(collector, tmp_path, flow)
+    assert not result.results and result.status == "done" and "查無資料" in result.warnings, result
+
+
+def test_query_nested_iframe(collector, query_site, tmp_path):
+    query_site.pages["/outer"] = """<iframe id=leaf src=/inside></iframe><script>
+        onmessage = e => document.querySelector("#leaf").contentWindow.postMessage(e.data, "*")</script>"""
+    query_site.pages["/inside"] = """<table><tr><td>OLD</td></tr></table><script>onmessage = async e => {
+        await fetch("/wait?s=.7"); document.querySelector("td").textContent = e.data; }</script>"""
+    flow = _custom(query_site, """<iframe id=outer src=/outer></iframe><script>code.oninput = () =>
+        document.querySelector("#outer").contentWindow.postMessage(code.value, "*")</script>""",
+                   _FILL + '  - read_table: {frame: "#leaf", name: 明細, row: tr, fields: {值: {css: td}}}')
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert [rows for _, rows in _seen(result)] == [["A"], ["B"]], result

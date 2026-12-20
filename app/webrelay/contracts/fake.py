@@ -447,7 +447,7 @@ class FakeBatchDriver:
         if self.login_on_call is not None and self._login_calls == self.login_on_call:
             self._need_login = True
 
-    def page_step(self, step, *, item=None, targets=None):
+    def page_step(self, step, *, item=None, targets=None, note=None):
         self.calls.append(("page_step", step.kind, step.css, step.value))
         return step.then or "none"
 

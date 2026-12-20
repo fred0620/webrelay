@@ -169,10 +169,14 @@ def _query_targets(step, following):
             targets.setdefault(frame, QueryScope()).fields.extend(action.fields.values())
         elif isinstance(action, Level):
             scope = targets.setdefault(action.items.frame or frame, QueryScope())
-            scope.fields.append(FieldSpec(css=action.items.row))
+            scope.rows.append(action.items.row)
         elif isinstance(action, DownloadAction) and action.css:
-            targets.setdefault(frame, QueryScope()).fields.append(FieldSpec(css=action.css, attr="href"))
-    return targets if any(t.fields for t in targets.values()) else None
+            scope = targets.setdefault(frame, QueryScope())
+            if action.all:
+                scope.links.append(action.css)
+            else:
+                scope.fields.append(FieldSpec(css=action.css, attr="href"))
+    return targets if any(t.fields or t.rows or t.links for t in targets.values()) else None
 
 
 def _identity(item):
@@ -418,7 +422,7 @@ class BatchRunner:
             values[name] = str(answer)
         return values
 
-    def _step(self, step, values, item, *, row=None, seq=None, targets=None):
+    def _step(self, step, values, item, *, row=None, seq=None, targets=None, note=None):
         def expand(text):
             return expand_template(text, values, seq=seq, now=self._started, flow_name=self._flow_name)
 
@@ -428,7 +432,7 @@ class BatchRunner:
             return "none"
         if step.value is not None:
             step = replace(step, value=expand(step.value))
-        options = {"targets": targets} if targets else {}
+        options = {"targets": targets, "note": note} if targets else {}
         try:
             return self.driver.page_step(step, item=row, **options)
         except DriverError:
@@ -454,8 +458,9 @@ class BatchRunner:
         return True
 
     def _prepare(self, flow):
+        """回傳 True 表示前置操作查出來是查無資料。頁面可能還留著舊清單，不可以收集。"""
         if not flow.start:
-            return
+            return False
         self.driver.open_url(expand_url(flow.start.url, self._inputs, now=self._started, flow_name=self._flow_name))
         start = Item(index=-1)
         self._login(start)
@@ -467,8 +472,9 @@ class BatchRunner:
                 try:
                     # 清單由前置操作查出來時，也要等到這次的清單才開始收集。
                     following = [*flow.enter[index + 1:], *listed]
-                    if self._step(step, self._inputs, start, targets=_query_targets(step, following)) == "unchanged":
-                        self._warnings.append("前置操作後清單內容沒有變")
+                    if self._step(step, self._inputs, start, targets=_query_targets(step, following),
+                                  note=lambda text: self._warnings.append(f"前置操作後，清單{text}")) == "no_data":
+                        return True
                     break
                 except QueryTimeout:
                     break   # 清單是空的：交給收集步驟回報找到 0 筆
@@ -486,6 +492,7 @@ class BatchRunner:
                                 self._on_flow_updated(flow)
                             continue
                     raise _Paused(reason) from exc
+        return False
 
     def _children(self, level, parent, row, prior, *, seq, output_dir, flow_name, run_now, files=False):
         """明細表與整批附件共用同一層的收集、清理、遞迴執行及結果樹。"""
@@ -539,7 +546,7 @@ class BatchRunner:
         return len(results)
 
     def _collect_items(self, flow: BatchFlow, input_rows: list[dict[str, str]] | None) -> tuple[list[Item], BatchFlow]:
-        self._prepare(flow)
+        no_data = self._prepare(flow)
         if flow.items.from_kind == "list":
             rows = input_rows or []
             items: list[Item] = []
@@ -551,6 +558,9 @@ class BatchRunner:
 
         while True:
             if self.stop_event.is_set():
+                return [], flow
+            if no_data:
+                self._warnings.append("查無資料")
                 return [], flow
             self._login(Item(index=-1))
             items = []
@@ -566,7 +576,7 @@ class BatchRunner:
             except PageLoadError as exc:
                 choice = self._on_page_timeout(str(exc), len(items)) if self._on_page_timeout else None
                 if choice == "retry":
-                    self._prepare(flow)
+                    no_data = self._prepare(flow)
                     continue
                 if choice != "partial":
                     raise
@@ -639,9 +649,10 @@ class BatchRunner:
                     return res
                 row = None if on_detail else item
                 if isinstance(action, PageStep):
-                    targets = _query_targets(action, flow.each[step_number:]) if on_detail else None
+                    targets = _query_targets(action, flow.each[step_number:])
                     try:
-                        outcome = self._step(action, res.values, item, row=row, seq=seq, targets=targets)
+                        outcome = self._step(action, res.values, item, row=row, seq=seq, targets=targets,
+                                             note=res.notes.append)
                     except DriverError as exc:
                         # 觸發查詢的那一步逾時，要學的標記在它後面的 wait。
                         after = isinstance(exc, QueryTimeout)
@@ -649,8 +660,6 @@ class BatchRunner:
                                 flow, item, row, step_number if after else step_number - 1):
                             raise
                         outcome = "no_data"
-                    if outcome == "unchanged":
-                        res.notes.append("內容沒有變")
                     if outcome == "no_data":
                         res.notes.append("查無資料")
                         res.status = "ok"

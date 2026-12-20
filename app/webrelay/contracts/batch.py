@@ -685,8 +685,10 @@ class ListSnapshot:
 
 @dataclass
 class QueryScope:
-    """同一框架內，點選後要觀察的資料與查無資料標記。"""
+    """同一框架內，操作後要觀察的資料與查無資料標記。fields 只看第一個，rows 與 links 看全部。"""
     fields: list[FieldSpec] = field(default_factory=list)
+    rows: list[str] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
     no_data: list[str] = field(default_factory=list)
 
 
@@ -697,7 +699,10 @@ class BatchDriver(Protocol):
     def open_url(self, url: str, timeout: float = 30) -> None: ...
 
     def page_step(self, step: PageStep, *, item: Item | None = None,
-                  targets: dict[str | None, QueryScope] | None = None) -> str: ...
+                  targets: dict[str | None, QueryScope] | None = None,
+                  note: Callable[[str], None] | None = None) -> str:
+        """targets 是後面要讀的區塊，等查詢結果出現才回傳。讀到的內容和查詢前一樣時，用 note 說明。"""
+        ...
 
     def collect_detail(self, spec: ItemsSpec, *, item: Item | None = None,
                        on_timeout: Callable[[str], str] | None = None) -> Iterator[CollectedBatch]: ...
