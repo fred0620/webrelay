@@ -1333,3 +1333,62 @@ def test_query_nested_iframe(collector, query_site, tmp_path):
                    _FILL + '  - read_table: {frame: "#leaf", name: 明細, row: tr, fields: {值: {css: td}}}')
     result = _run_steps(collector, tmp_path, flow, "AB")
     assert [rows for _, rows in _seen(result)] == [["A"], ["B"]], result
+
+
+@pytest.mark.parametrize("action", [_FILES, _DETAIL_ROWS], ids=["files", "rows"])
+def test_query_busy_second_result(collector, query_site, tmp_path, action):
+    """第二個結果仍在更新，不能因第一個已換新就讀取舊列或下載舊檔。"""
+    flow = _custom(query_site, """
+      <table><tr><td>OLD1</td></tr><tr><td>OLD2</td></tr></table>
+      <a class=pdf download=doc.pdf href="data:application/pdf,OLD1">doc</a>
+      <a class=pdf download=doc.pdf href="data:application/pdf,OLD2">doc</a>
+      <script>
+      const rows = document.querySelectorAll("tr"), links = document.querySelectorAll("a");
+      code.oninput = async () => {
+        const c = code.value;
+        rows[0].cells[0].textContent = c + "1";
+        links[0].href = "data:application/pdf," + c + "1";
+        for (const el of [rows[1], links[1]]) el.setAttribute("aria-busy", "true");
+        await pause(2000);
+        rows[1].cells[0].textContent = c + "2";
+        links[1].href = "data:application/pdf," + c + "2";
+        for (const el of [rows[1], links[1]]) el.removeAttribute("aria-busy");
+      };</script>""", _FILL + action)
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert result.ok == 2, result
+    if action == _FILES:
+        assert {p.name: p.read_bytes() for p in tmp_path.glob("*.pdf")} == {
+            f"{c}_{i}.pdf": f"{c}{i}".encode() for c in "AB" for i in (1, 2)}
+    else:
+        assert [rows for _, rows in _seen(result)] == [["A1", "A2"], ["B1", "B2"]]
+    assert not any(r.notes for r in result.results)
+
+
+def test_query_busy_parent_after_validation(collector, query_site, tmp_path):
+    flow = _custom(query_site, """
+      <b id=x>OLD</b><section id=panel><b id=n>OLD</b></section>
+      <script>code.oninput = async () => {
+        panel.setAttribute("aria-busy", "true");
+        await wait(.1);
+        x.textContent = code.value;
+        await pause(3300);
+        n.textContent = code.value;
+        panel.removeAttribute("aria-busy");
+      };</script>""", _FILL + '  - read: {代號: {css: "#x"}, 公司: {css: "#n"}}')
+    result = _run_steps(collector, tmp_path, flow, "AB")
+    assert [(r.values["代號"], r.values["公司"]) for r in result.results] == [("A", "A"), ("B", "B")]
+    assert result.ok == 2 and not any(r.notes for r in result.results)
+
+
+@pytest.mark.parametrize("change,note", [(True, "有些內容和查詢前一樣"), (False, "內容沒有變")])
+def test_query_busy_at_deadline(collector, query_site, tmp_path, monkeypatch, change, note):
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", 1.5)
+    body = """<b id=x>OLD</b><b id=n>OLD</b>
+      <script>code.oninput = () => {
+        n.setAttribute("aria-busy", "true");
+        CHANGE
+      };</script>""".replace("CHANGE", "x.textContent = code.value;" if change else "")
+    flow = _custom(query_site, body, _FILL + '  - read: {代號: {css: "#x"}, 公司: {css: "#n"}}')
+    result = _run_steps(collector, tmp_path, flow, "A")
+    assert result.ok == 1 and result.results[0].values["公司"] == "OLD"
+    assert note in result.results[0].notes
