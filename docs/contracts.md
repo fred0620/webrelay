@@ -155,6 +155,14 @@
 - 驗證與結果：`Problem(path, line, message, suggestion)`、`ItemStatus`（`pending`｜`running`｜`ok`｜`failed`｜`skipped`｜`undecided`）、`Item`、`ItemResult`。
 - 驅動合約：`BatchDriver` Protocol（`open_url`、`collect`、`infer_row`、`open_item`、`close_item`、`read_fields`、`download_item`、`fetch_url`、`list_snapshot`、`wait_list_change`、`login_needed`、`wait_for_login`、`close`）與輔助資料 `InferredList`、`CollectedBatch`、`FetchResult`、`ListSnapshot`。
 
+#### 5c 多層收集
+
+- `for_each` 是有 `each` 的 `Level`，與 `BatchFlow` 共用 `items`、`pick`、`enter`、`each`。無操作的明細表仍用 `Level`。`When` 依條件選擇 `steps` 或 `otherwise`。網頁步驟、明細表與下載接受 `optional`，下載可指定 `folder`。
+- `BatchDriver.inner_list` 以 context manager 保存父層位置，回傳該層驅動與批次迭代器。`exists` 在目前頁面或指定列檢查可見的目標，無法判斷時拋出驅動錯誤。
+- `ItemResult.path` 依次存正規化的辨認鍵，`levels` 存每個內層清單名稱。同一父層的不同清單可有相同的鍵。內層計畫逐列附加，以含筆數及起始位移的結尾紀錄提交。結果每筆獨立寫入，父項目有未完成的子項目時為 `partial`（部分完成），另計筆數。進度含目前路徑、層名、該層筆數與已發現的總數下限。
+- `trial_inner` 預設 2，`confirm_above` 預設 500。超出時 `on_confirm_count` 收到已發現的筆數，可回覆「繼續到 2000 筆」、「全部做完」或「停止」。未回覆時暫停，設定保存在本次計畫。
+- `output.tables` 可取用各層清單或明細表，以及該層可見的上層欄位。
+
 ### 2. HTTP API（`docs/specs/0.5.0.md` §6）
 
 | 方法 | 路徑 | 請求 | 回應 |
