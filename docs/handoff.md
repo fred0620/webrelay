@@ -4,6 +4,8 @@
 
 ## 0.4.2 逐筆示範與下載（[PR #36](https://github.com/fred0620/webrelay/pull/36)，待驗收）
 
+本輪驗收修正 d50c517，327704a 帶入 main。列內和明細頁先比對用途、格式及結構，明細試做可再指一次。慢速下載等待可停止，補齊常見文件開啟權限。Linux Chrome 分組 912 通過、1 項 Windows 換版略過，bench 12 項全過。帶入 main 前 Linux Edge 逐筆測試 31 項全過。本輪未驗證 Windows 桌面、實站及超大檔案落盤。升級 Playwright 時需複驗非同步下載等待。
+
 從 #34、#35 合併後的 main（2088fcb）開出 `fix/item-steps-and-downloads`。實作 §3.3 第 2、3、5 點及 §5.4。操作前記下相對列位置，正式執行重新取每一筆。示範後再試兩筆，比較網址及檔案內容。儲存及人工步驟不自動重播。
 
 - [Windows 下載實驗](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884250348) 在實作前完成。原生清單無法兼顧步驟檔名、動態資料夾及 (2) 編號，專用視窗採用工具自己的開啟按鈕，瀏覽器歷史可能指向暫存檔。[附加個人視窗的副本](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884465871) 待確認，避免改動其他分頁下載位置。
