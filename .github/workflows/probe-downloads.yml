@@ -1,0 +1,19 @@
+name: Download path probe
+on:
+  push:
+    branches: [fix/item-steps-and-downloads]
+    paths: [scripts/probe_downloads.py, .github/workflows/probe-downloads.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install playwright==1.66.0
+      - run: python scripts/probe_downloads.py
+        env:
+          PYTHONUTF8: "1"
