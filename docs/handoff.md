@@ -2,11 +2,11 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 0.5.0 目前進度（5b 待 Claude 驗收）
+## 0.5.0 目前進度（5b 已合併，5c 進行中）
 
-`feat/collect-steps` 從 `main` 的 `ff456de` 開出。#24–#27、#29 已合併。#28 外觀通過，仍用假資料，留給 5d 與 PR 6。**先等 Claude 驗收 5b，不合併、不開 5c。**
+PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`，實作多層收集與 J6、J7 測試場。完成後開 PR 等驗收，介面留給 5d。
 
-### PR #30 局部更新時讀取舊資料（待 Claude 驗收）
+### PR #30 局部更新時讀取舊資料（已合併）
 
 [複驗 847ee21](https://github.com/fred0620/webrelay/pull/30#issuecomment-7881885907) 發現快照會漏掉 `aria-busy` 區域內仍會被收集的結果。`d9bd373` 先重現（4 失敗、1 通過），`aa0665a` 修正並補測開放式 Shadow DOM，新增 6 例均通過。
 
