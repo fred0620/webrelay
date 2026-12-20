@@ -34,7 +34,7 @@ from ..contracts.batch import (
     ReadAction,
 )
 from ..contracts.errors import UserError
-from ..contracts.driver import DriverError, PageLoadError
+from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..logs import log
 from ..rules.clean import apply_clean
@@ -148,12 +148,18 @@ def _interruptible_sleep(seconds: float, stop_event: threading.Event | None,
     return bool(stop_event and stop_event.is_set())
 
 
-def _query_targets(click, following):
-    """只觀察下一次點選或開頁前會用到的結果，不拿整頁變化當作查詢完成。"""
+# 可能讓網頁送出查詢的操作。Enter、改選單或填欄位也會觸發，不是只有點按鈕。
+TRIGGERS = ("click", "key", "select", "fill")
+
+
+def _query_targets(step, following):
+    """只觀察下一次操作前會讀的區塊，不拿整頁變化當作查詢完成。"""
+    if step.kind not in TRIGGERS or step.then == "tab":
+        return None
     targets = {}
-    frame = click.frame
+    frame = step.frame
     for action in following:
-        if isinstance(action, OpenAction) or (isinstance(action, PageStep) and action.kind == "click"):
+        if isinstance(action, OpenAction) or (isinstance(action, PageStep) and action.kind in (*TRIGGERS, "pause")):
             break
         if isinstance(action, PageStep) and action.kind == "wait":
             frame = action.frame or frame
@@ -453,13 +459,19 @@ class BatchRunner:
         self.driver.open_url(expand_url(flow.start.url, self._inputs, now=self._started, flow_name=self._flow_name))
         start = Item(index=-1)
         self._login(start)
+        listed = [Level(name="清單", items=flow.items)] if flow.items.from_kind == "page" and flow.items.row else []
         for index, step in enumerate(flow.enter):
             while True:
                 if self.stop_event.is_set():
                     raise _Paused("已停止")
                 try:
-                    self._step(step, self._inputs, start)
+                    # 清單由前置操作查出來時，也要等到這次的清單才開始收集。
+                    following = [*flow.enter[index + 1:], *listed]
+                    if self._step(step, self._inputs, start, targets=_query_targets(step, following)) == "unchanged":
+                        self._warnings.append("前置操作後清單內容沒有變")
                     break
+                except QueryTimeout:
+                    break   # 清單是空的：交給收集步驟回報找到 0 筆
                 except DriverError as exc:
                     reason = f"前置操作第 {index + 1} 步：{exc}"
                     if not self._on_enter_error:
@@ -627,13 +639,14 @@ class BatchRunner:
                     return res
                 row = None if on_detail else item
                 if isinstance(action, PageStep):
-                    targets = None
-                    if on_detail and action.kind == "click" and action.then in (None, "none"):
-                        targets = _query_targets(action, flow.each[step_number:])
+                    targets = _query_targets(action, flow.each[step_number:]) if on_detail else None
                     try:
                         outcome = self._step(action, res.values, item, row=row, seq=seq, targets=targets)
-                    except DriverError:
-                        if action.kind != "wait" or not self._learn_no_data(flow, item, row, step_number - 1):
+                    except DriverError as exc:
+                        # 觸發查詢的那一步逾時，要學的標記在它後面的 wait。
+                        after = isinstance(exc, QueryTimeout)
+                        if not (after or action.kind == "wait") or not self._learn_no_data(
+                                flow, item, row, step_number if after else step_number - 1):
                             raise
                         outcome = "no_data"
                     if outcome == "unchanged":

@@ -6,7 +6,18 @@
 
 `feat/collect-steps` 從 `main` 的 `ff456de` 開出。#24–#27、#29 已合併。#28 外觀通過，仍用假資料，留給 5d 與 PR 6。**先等 Claude 驗收 5b，不合併、不開 5c。**
 
-### PR #30 第二次驗收修正（等待 Claude 複驗）
+### PR #30 第三次驗收與修正（Claude 開發，等待 Antigravity 複驗）
+
+第二次的修正只涵蓋「點按鈕、網址不變」。頁面有預設內容時，下列情況仍會讀到預設資料並標成 `ok`：用 Enter 或選單查詢、`pushState`、結果分兩批出現、查詢超過 5 秒、頁面原本就寫「查無資料」、清單由 `enter` 查出。規格 §5 規則 11 改寫為通用規則，新增驗收項目 A39。
+
+- `WebCollectDriver.page_step(targets=…)`：所有可能觸發查詢的操作共用。比較後面要讀的區塊，並追蹤操作之後送出的 xhr、fetch、document 要求。用 `_same_document` 分辨真的換頁與只改網址。
+- `_query_targets`：遇到下一個操作、`open` 或 `pause` 就停止收集。`_prepare` 對 `enter` 使用同一條規則。
+- 一直沒有內容時丟 `QueryTimeout`，試跑會接到 `on_no_data`，包含沒有寫 `wait` 的流程。`enter` 逾時則交給收集步驟回報 0 筆。
+- 已知代價：查到的內容剛好和預設相同時，每筆多等 5 秒；背景一直連線的網站，這種情況會等到 30 秒。
+
+測試：`tests/test_web_collect.py` 的 `query_site` 與 `test_query_*`。驗證數字見 PR #30 留言。
+
+### PR #30 第二次驗收修正（已通過，見上一節）
 
 依 [第二次驗收留言](https://github.com/fred0620/webrelay/pull/30#issuecomment-7873453328)，先合入含 #31 的 `main`（`117c9e7`，合併提交 `e025ef7`），再提交重現測試 `743c6f0`，最後修正於 `d75de13`。修正前 11 項新增查詢測試中 9 項失敗，Chrome 讀到「公司DEFAULT」、`A_1.pdf` 內含 `DEFAULT-1`，沒有預設資料時明細表四筆全空。
 

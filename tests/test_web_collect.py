@@ -1066,3 +1066,157 @@ each:
     for code, row in zip("AB", result.results):
         assert row.children["明細"][0].values["值"] == "row-" + code
         assert (tmp_path / f"{code}_1.pdf").read_bytes() == code.encode()
+
+
+@pytest.fixture
+def query_site():
+    """真的用 fetch 查詢的網頁。一打開就有預設內容，用來抓「讀到舊資料卻標成功」。"""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    html = """<!doctype html><meta charset=utf-8>
+      <form id=f onsubmit="return MODE === 'submit'" action=/page><input id=code name=c>
+      <input type=hidden name=mode value=submit></form>
+      <select id=pick><option value="">請選</option><option>A</option><option>B</option></select>
+      <button id=go>查詢</button>
+      <div id=res></div><ul id=list><li><b>113甲</b><li><b>113乙</b></ul>
+      <script>
+      const q = new URLSearchParams(location.search), MODE = q.get("mode");
+      const name = c => `<b id=name>公司${c}</b>`, rows = c => `<table><tr><td>明細${c}</td></tr></table>`;
+      const start = q.get("c") || "預設";
+      res.innerHTML = MODE === "blank" ? "" : MODE === "empty" ? "<i id=empty>查無資料</i>" :
+        `<div id=top>${name(start)}</div><div id=bottom>${rows(start)}</div>`;
+      if (MODE === "poll") (async () => { for (;;) await fetch("/wait?s=60"); })();
+      async function query(c) {
+        if (MODE === "push") history.pushState({}, "", "/page?mode=push&x=" + c);
+        if (MODE === "poll") fetch("/wait?s=60");
+        await fetch("/wait?s=" + (MODE === "slow" ? 6.5 : .6));
+        if (c === "NONE") { res.innerHTML = "<i id=empty>查無資料</i>"; return; }
+        if (MODE === "parts") {
+          document.querySelector("#top").innerHTML = name(c);
+          await fetch("/wait?s=1.2");
+          document.querySelector("#bottom").innerHTML = rows(c);
+        } else res.innerHTML = name(c) + rows(c);
+        list.innerHTML = `<li><b>${c}甲</b><li><b>${c}乙</b>`;
+      }
+      go.onclick = () => query(code.value);
+      code.onkeydown = e => { if (e.key === "Enter" && MODE !== "submit") query(code.value); };
+      pick.onchange = () => query(pick.value);
+      </script>"""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            if url.path == "/wait":
+                time.sleep(float(parse_qs(url.query)["s"][0]))
+            body = html.encode() if url.path == "/page" else b"ok"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass   # 網頁已經離開
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server.block_on_close = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/page"
+    server.shutdown()
+    server.server_close()
+
+
+_FILL = '  - fill: {css: "#code", value: "{代碼}"}\n'
+_GO = '  - click: {css: "#go", then: none}\n'
+_ROWS = '  - read_table: {name: 明細, row: "#res tr", fields: {值: {css: td}}}'
+
+
+def _query_flow(url, mode, steps):
+    return _steps(f"""
+start: {{url: "{url}?mode={mode}"}}
+items: {{from: list, source: {{kind: paste}}, key: [代碼]}}
+each:
+{steps}{_READ_NAME}
+{_ROWS}
+""")
+
+
+def _seen(result):
+    return [(r.values.get("公司"), [c.values["值"] for c in r.children.get("明細", [])]) for r in result.results]
+
+
+@pytest.mark.parametrize("mode,steps", [
+    ("plain", _FILL + _GO),
+    ("plain", _FILL + '  - key: {css: "#code", value: Enter}\n'),
+    ("plain", '  - select: {css: "#pick", value: "{代碼}"}\n'),
+    ("push", _FILL + _GO),
+    ("push", _FILL + _GO.replace("none", "same")),
+    ("submit", _FILL + '  - key: {css: "#code", value: Enter}\n'),
+    ("parts", _FILL + _GO),
+    ("slow", _FILL + _GO),
+    ("poll", _FILL + _GO),
+    ("empty", _FILL + _GO + _WAIT_RESULT.replace("#result", "#name") + "\n"),
+], ids=["click", "enter", "select", "push-none", "push-same", "submit", "parts", "slow", "poll", "default-empty"])
+def test_query_never_reads_default_content(collector, query_site, tmp_path, mode, steps):
+    result = _run_steps(collector, tmp_path, _query_flow(query_site, mode, steps), "AB")
+    assert _seen(result) == [("公司A", ["明細A"]), ("公司B", ["明細B"])], result
+    assert result.ok == 2 and not any(r.notes for r in result.results)
+
+
+def test_query_list_made_by_enter(collector, query_site, tmp_path):
+    flow = _steps(f"""
+start: {{url: "{query_site}?mode=plain"}}
+enter:
+  - fill: {{css: "#code", value: "114"}}
+  - click: {{css: "#go", then: none}}
+items: {{from: page, row: "#list li", fields: {{名稱: {{css: b}}}}, key: [名稱]}}
+each:
+  - read: {{公司: {{css: b}}}}
+""")
+    result = _run_steps(collector, tmp_path, flow)
+    assert [r.values["名稱"] for r in result.results] == ["114甲", "114乙"], result
+
+
+def test_query_background_connection_keeps_unchanged_result(collector, query_site, tmp_path, monkeypatch):
+    """背景一直連線時等到上限，用當時的內容並註記，不算失敗。"""
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", 3)
+    result = _run_steps(collector, tmp_path, _query_flow(query_site, "poll", _FILL + _GO), ["預設"])
+    assert result.ok == 1 and result.results[0].notes == ["內容沒有變"], result
+
+
+def test_query_pause_before_result(collector, query_site, tmp_path):
+    """查詢後要先由人處理（例如驗證碼），不可以先等結果而逾時。"""
+    asked = []
+
+    def pause(message, item):
+        asked.append(message)
+        collector.page.wait_for_selector("#name")
+        return True
+
+    started = time.monotonic()
+    flow = _query_flow(query_site, "blank", _FILL + _GO + "  - pause: {message: 請輸入驗證碼}\n")
+    result = _run_steps(collector, tmp_path, flow, "A", callbacks={"on_pause": pause})
+    assert _seen(result) == [("公司A", ["明細A"])] and asked == ["請輸入驗證碼"], result
+    assert time.monotonic() - started < 8
+
+
+@pytest.mark.parametrize("wait", ["", '  - wait: {css: "#name"}\n'])
+def test_query_learns_no_data_in_trial(collector, query_site, tmp_path, monkeypatch, wait):
+    from webrelay.contracts.batch import PageStep
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", 3)
+    asked = []
+
+    def point(item):
+        asked.append(item.raw["代碼"])
+        return PageStep("wait", css="#name", no_data="#empty")
+
+    flow = _query_flow(query_site, "blank", _FILL + _GO + wait)
+    result = _run_steps(collector, tmp_path, flow, ["NONE", "A"], trial=True, callbacks={"on_no_data": point})
+    assert asked == ["NONE"] and result.ok == 2, result
+    assert [a.no_data for a in flow.each if getattr(a, "kind", "") == "wait"] == ["#empty"]
+    assert result.results[0].notes == ["查無資料"] and result.results[1].values["公司"] == "公司A"

@@ -544,7 +544,7 @@
   function querySnapshot({fields, noData}) {
     const visible = el => !isRowHidden(el) && el.getClientRects().length &&
       getComputedStyle(el).visibility !== "hidden";
-    if (noData.some(css => queryAllDeep(css).some(visible))) return {empty: true};
+    const empty = noData.some(css => queryAllDeep(css).some(visible));
     const values = [];
     fields.forEach(([css, attr], index) => {
       for (const el of css ? queryAllDeep(css) : [document.body]) {
@@ -557,7 +557,7 @@
         if (data.some(Boolean)) values.push([index, ...data]);
       }
     });
-    return {values};
+    return {values, empty};
   }
 
   function listFingerprint(rowSelector, keySpec) {

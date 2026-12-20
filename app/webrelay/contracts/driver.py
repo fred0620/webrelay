@@ -19,6 +19,10 @@ class DriverError(Exception):
     """驅動出錯。訊息給人看，不含資料內容。"""
 
 
+class QueryTimeout(DriverError):
+    """查詢之後一直沒有出現要讀的內容，可能是查無資料。"""
+
+
 class PageLoadError(DriverError):
     """下一頁未穩定，可重試或只使用已收集的資料。"""
 

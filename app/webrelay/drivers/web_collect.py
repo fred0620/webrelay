@@ -35,7 +35,7 @@ from ..contracts.batch import (
     ListSnapshot,
     OpenAction,
 )
-from ..contracts.driver import DriverError, PageLoadError
+from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..rules.clean import parse_typed_number
 from ..rules.conditions import build_key_text
@@ -45,6 +45,7 @@ from ..rules.steps import needs_query_confirmation
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
 PAGE_TIMEOUT = 30.0
+NO_DATA = object()   # _query_snapshot 中「查無資料」標記的代號，不會和框架名稱相同
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
 _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
 
@@ -334,6 +335,48 @@ class WebCollectDriver:
         return loc, ref
 
     def page_step(self, step, *, item=None, targets=None):
+        """targets 是後面要讀的區塊。有給就等這次操作的查詢結果出現，再回傳。"""
+        if not targets:
+            return self._page_step(step, item=item)
+        page = self._active_page(True)
+        before = self._query_snapshot(page, targets)
+        page.evaluate("window.__webrelaySameDocument = true")
+        # 只追蹤操作之後才送出的要求；先前就在背景執行的不算。
+        requests = {"open": set(), "seen": False, "ended": 0.0}
+
+        def begin(request):
+            if request.resource_type in ("xhr", "fetch", "document"):
+                requests["open"].add(request)
+                requests["seen"] = True
+
+        def end(request):
+            if request in requests["open"]:
+                requests["open"].discard(request)
+                requests["ended"] = time.monotonic()
+
+        hooks = (("request", begin), ("requestfinished", end), ("requestfailed", end))
+        for name, hook in hooks:
+            page.on(name, hook)
+        try:
+            outcome = self._page_step(step, item=item)
+            if outcome == "tab" or (outcome == "same" and not self._same_document(page)):
+                return outcome
+            self._result_frame = step.frame
+            waited = self._wait_for_query(page, targets, before, requests)
+            return outcome if waited == "none" else waited
+        finally:
+            for name, hook in hooks:
+                page.remove_listener(name, hook)
+
+    @staticmethod
+    def _same_document(page):
+        """網址改變不代表換頁；只用 pushState 的網站仍留著舊內容。"""
+        try:
+            return page.evaluate("window.__webrelaySameDocument === true")
+        except Exception:  # noqa: BLE001 正在換頁
+            return False
+
+    def _page_step(self, step, *, item=None):
         page = self._active_page(True)
         if step.kind == "wait" and not item and not step.frame and self._result_frame:
             step = replace(step, frame=self._result_frame)
@@ -369,15 +412,11 @@ class WebCollectDriver:
                 ):
                     raise DriverError("這個按鈕可能改動資料，尚未確認只是查詢")
                 previous_url = page.url
-                before = self._query_snapshot(page, targets) if targets else None
                 outcome = self._web.act(
                     ref, expect=step.then if step.then in ("same", "tab") else None,
                     timeout=30 if step.then == "tab" else None, check_stop=self._check_stop,
                 )
                 self._result_frame = None
-                if outcome.kind == "none" and targets:
-                    self._result_frame = step.frame
-                    return self._wait_for_query(page, targets, before)
                 if outcome.kind == "tab":
                     child = self._web.page
                     self._step_tabs.append((page, child))
@@ -723,6 +762,7 @@ class WebCollectDriver:
             self._detail_page = None
 
     def _query_snapshot(self, page, targets):
+        """{區塊: 內容}；區塊以（框架, 欄位序）區分，查無資料標記自成一塊。"""
         values = {}
         for frame, target in targets.items():
             self._check_stop()
@@ -739,31 +779,43 @@ class WebCollectDriver:
                     continue
                 raise
             if data.get("empty"):
-                return None
-            if data["values"]:
-                values[frame] = data["values"]
+                values[NO_DATA, frame] = True
+            for index, *row in data["values"]:
+                values.setdefault((frame, index), []).append(row)
         return values
 
-    def _wait_for_query(self, page, targets, before):
-        """空白與載入中的過渡畫面不能提前結束等待。"""
-        started = time.monotonic()
+    def _wait_for_query(self, page, targets, before, requests):
+        """等這次查詢的結果。內容可能分批出現，也可能剛好和原本一樣。"""
+        total = sum(len(t.fields) for t in targets.values())
+        started = since = time.monotonic()
         previous = None
-        since = started
-        while time.monotonic() - started < PAGE_TIMEOUT:
+        while True:
             current = self._query_snapshot(page, targets)
             now = time.monotonic()
-            if current is None:
-                return "no_data"
-            if not current or current == before:
-                previous = None
-                if current and now - started >= 5:
-                    return "unchanged"
-            elif current != previous:
+            if current != previous:
                 previous, since = current, now
-            elif now - since >= .3:
+            blocks = {k: v for k, v in current.items() if k[0] != NO_DATA}
+            changed = [k for k, v in blocks.items() if v != before.get(k)]
+            empty = len(blocks) < len(current)
+            expired = now - started >= PAGE_TIMEOUT
+            stable = now - since >= .3
+            idle = not requests["open"] and now - requests["ended"] >= .3
+            if stable and not expired and len(changed) == total:
                 return "none"
+            # 背景一直連線的網站不會閒置，到上限時用當時的內容，不算失敗。
+            if expired or (stable and idle):
+                if empty and any(k[0] == NO_DATA and k not in before for k in current):
+                    return "no_data"
+                waited = expired or now - started >= 5
+                if changed and (requests["seen"] or waited):
+                    return "none"
+                if waited and empty:
+                    return "no_data"
+                if waited and blocks:
+                    return "unchanged"
+            if expired:
+                raise QueryTimeout("等待查詢結果逾時")
             page.wait_for_timeout(80)
-        raise DriverError("等待查詢結果逾時")
 
     def read_fields(self, fields: dict[str, FieldSpec], *, on_detail: bool = False,
                     item: Item | None = None, timeout: float = 10) -> dict[str, str]:
