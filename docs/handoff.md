@@ -2,6 +2,10 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.4.2 逐筆示範與下載（進行中）
+
+從 main 的 `2088fcb` 開出 `fix/item-steps-and-downloads`。先驗證 Chrome、Edge 下載檔名、目錄與關閉後的保留情況，再決定下載做法。
+
 ## 0.4.1 修正（`fix/overlay-clicks`，等待負責人在 Windows 確認）
 
 負責人在 Windows 執行人工步驟時，網頁和「我做完了」都點不到。錄影顯示標記層蓋住整個螢幕，上一步的框也還在。
