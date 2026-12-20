@@ -2,14 +2,17 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 0.5.0 目前進度（5b 已合併，5c 進行中）
+## 0.5.0 目前進度（5b 已合併，5c 待 Claude 驗收）
 
-PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`，實作多層收集與 J6、J7 測試場。完成後開 PR 等驗收，介面留給 5d。
-5c 測試先行。tests/test_collect_levels.py 涵蓋 A31–A38，實作前 8 個情境失敗。
+PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`。[PR #33](https://github.com/fred0620/webrelay/pull/33) 回 main，先不合併，不開始 5d。
 
-### PR #33 多層收集（5c 開發中）
+### PR #33 多層收集
 
-`for_each`、`when`、選用步驟與各層進度沿用 5b 的 Level 和等待邏輯。內層計畫分批附加，結果逐筆同步，按清單名稱及完整辨認鍵路徑續跑。J6、J7 在測試場 25、26。新增驗收見 tests/test_collect_levels.py。第三層強制終止、單檔重跑、只抓新報告與分頁延遲更新已分別驗證，內層 enter 開分頁或同頁換頁後，已核對後續步驟讀回父頁。全套與 bench 待記錄。
+- `6fe4bb9` 先寫 A31–A38 測試，實作前 8 個情境失敗。`5c00e01` 遞迴處理清單、條件、選用步驟、數量確認及工作表。`a831e7f` 修正內層 enter 離開後的父頁位置。測試場 25（J6）、26（J7）。
+- 內層清單保留獨立列索引，查詢沿用規則 11 的等待判斷。位置遺失時從起點重建。計畫與結果按清單名稱及完整鍵路徑寫入，已完成的子項目可由磁碟還原。見 `engine/level_log.py`、`docs/contracts.md` 與 `tests/test_collect_levels.py`。
+- Chrome 核對新分頁、同頁、遺失位置各 36 份檔案及回到父頁。替身驅動驗證第三層強制終止後續跑、只重跑一份失敗附件、第二次只抓 B 新增的報告。四層 5,041 個葉節點獨立量測 RSS 增加約 10 MiB。
+- Linux、Google Chrome 159.0.8154.112 全套 859 通過、1 略過（Windows 換版）、0 失敗，941.51 秒。bench 12 項全過。一般與背景頁 5 份下載為 3.9、4.0 秒，2,000 列收集 91 ms，記憶體 59 MB。未驗證 Windows、Edge、封閉式 Shadow DOM 或實站。
+- [待確認設定](https://github.com/fred0620/webrelay/pull/33#issuecomment-7882800387) 包含固定清單、儲存全部做完、是否檢查已完成父項目及 A35 主表與三張來源表。5d 介面留待驗收後。
 
 ### PR #30 局部更新時讀取舊資料（已合併）
 
