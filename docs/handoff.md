@@ -2,9 +2,14 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 0.4.2 逐筆示範與下載（進行中）
+## 0.4.2 逐筆示範與下載（[PR #36](https://github.com/fred0620/webrelay/pull/36)，待驗收）
 
-從 main 的 `2088fcb` 開出 `fix/item-steps-and-downloads`。已在 PR #36 記錄 Windows Chrome、Edge 實驗。已實作逐筆相對定位、三筆試做、下載保存與開啟按鈕，正在驗證。
+從 #34、#35 合併後的 main（2088fcb）開出 `fix/item-steps-and-downloads`。實作 §3.3 第 2、3、5 點及 §5.4。操作前記下相對列位置，正式執行重新取每一筆。示範後再試兩筆，比較網址及檔案內容。儲存及人工步驟不自動重播。
+
+- [Windows 下載實驗](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884250348) 在實作前完成。原生清單無法兼顧步驟檔名、動態資料夾及 (2) 編號，專用視窗採用工具自己的開啟按鈕，瀏覽器歷史可能指向暫存檔。[附加個人視窗的副本](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884465871) 待確認，避免改動其他分頁下載位置。
+- f0e29ff 在 Linux Chrome 分組跑完全部 861 項，860 通過，Windows 換版測試略過。早一輪 2,000 列找不到元素的掃描次數 4 超過 3，分組及單獨重跑 3 次通過，未改門檻。bench 12 項全過，五份文件一般頁 4.5 秒、背景更新頁 4.1 秒、新分頁 4.4 秒。Linux Edge 相關測試 21 項全過。
+- [Windows Chrome、Edge 各 18 項通過](https://github.com/fred0620/webrelay/actions/runs/50609577271)（c16eb16，headless）。後加的正式執行比對、開啟 API、清單外按鈕和儲存攔截只在 Linux 驗證。實際桌面、檔案總管選取、公司政策、實站及 SAP 未測，見 [Windows 手測清單](windows-test-checklist.md)。截圖在 tests/ui/screens/downloads-*.png。
+- 5c 驗收修正已推回 [#33](https://github.com/fred0620/webrelay/pull/33#issuecomment-7884202584)，待合併後再從最新 main 開 feat/item-sets。尚未開始 5c2。
 
 ## 0.4.1 修正（`fix/overlay-clicks`，等待負責人在 Windows 確認）
 
