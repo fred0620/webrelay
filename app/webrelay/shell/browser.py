@@ -47,6 +47,15 @@ class BrowserShell:
     def set_sidebar_width(self, width: float) -> None:
         """瀏覽器模式沒有側邊欄視窗，頁面自己變寬，這裡不用做事。"""
 
+    def set_marks(self, marks: list[dict]) -> None:
+        """瀏覽器模式沒有標記層。"""
+
+    def show_toast(self) -> None:
+        """瀏覽器模式的 Toast 畫在頁面裡。"""
+
+    def set_compact(self, compact: bool) -> None:
+        """瀏覽器模式的浮動卡片在頁面裡，不用調整視窗。"""
+
     def info(self) -> dict:
         return {
             "available": False,

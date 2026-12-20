@@ -225,6 +225,32 @@ def test_loop_rows_build_at_start_and_end_loop(h):
     assert [(s.name, s.kind) for s in flow.sources] == [("客戶清單", "paste")]
 
 
+def test_loop_elements_can_take_the_whole_page(h):
+    h.driver.screens["query"].extend([
+        fake._el(f"pdf-{i}", "link", f"訂單{i}.pdf", (50, 300 + 40 * i, 120, 24), role="link", text=f"訂單{i}.pdf")
+        for i in (1, 2)])
+    h.driver.similar_page = lambda ref: [object()] * 60
+    start_web(h)
+    h.reply("下一步", option="loop_elements")
+    msg = h.wait("請在畫面上點其中一個項目")
+    h.driver.push_user("pdf-1")
+    found = h.wait("找得對嗎", changed_from=msg.id)
+    assert ("page", "整頁共 60 個都要") in [(o.id, o.label) for o in found.options]
+    h.session.answer(Answer(message=found.id, option="page"))
+    h.reply("取個名字", text="講義")
+    h.reply("執行時要怎麼選", option="ask")
+    h.reply("下一步", option="auto")
+    h.reply("要我做什麼", option="click")
+    h.reply("請在畫面上點", option="use_item")
+    h.reply("看起來對嗎", option="yes")
+    h.reply("下一步", option="end_loop")
+    h.reply("下一步", option="finish")
+    h.reply("流程建好了", option="save")
+    assert h.end() == "done"
+    flow = next(f for f in h.store.flows.values() if f.id != "demo-orders")
+    assert flow.steps[1].args["scope"] == "page"
+
+
 def test_loop_elements_build_and_no_nesting(h):
     h.driver.screens["query"].extend([
         fake._el("pdf-1", "link", "訂單甲.pdf", (50, 300, 120, 24), role="link", text="訂單甲.pdf"),

@@ -334,6 +334,7 @@ html[data-view="dialog"], html[data-view="dialog"] body { height: 100%; overflow
 html[data-view="dialog"] body { background: var(--ss-surface); }
 .dialog-page { height: 100vh; overflow-y: auto; }
 .dialog { display: grid; gap: 10px; padding: 12px 14px 14px; background: var(--ss-surface); }
+.dialog--bar { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 14px; }
 .dialog__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dialog__name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dialog__tools { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }

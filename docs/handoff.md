@@ -2,9 +2,18 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 0.5.0 目前進度（5b 已合併，5c 待 Claude 驗收）
+## 0.4.1 修正（`fix/overlay-clicks`，已合併，負責人在 Windows 試過基本上修好）
 
-PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`。[PR #33](https://github.com/fred0620/webrelay/pull/33) 回 main，先不合併，不開始 5d。
+負責人在 Windows 執行人工步驟時，網頁和「我做完了」都點不到。錄影顯示標記層蓋住整個螢幕，上一步的框也還在。
+
+- 最可能的原因：`_prepare` 在 `before_show` 設好穿透後，pywebview 才改 `Opacity`，WinForms 重算視窗樣式時洗掉了。原因本身沒有另外證實。
+- 修法不依賴這個推測：每次顯示前重新確認穿透；用 `SetWindowRgn` 裁到只剩框線；沒有標記就收起來。任一項做不到就不顯示標記層。
+- `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
+- 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
+
+## 0.5.0 目前進度（5b、5c 已合併，下一步 5c2）
+
+PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`。[PR #33](https://github.com/fred0620/webrelay/pull/33) 已通過驗收並合併。0.4.2 在 PR #36，修正中；下一步是 5c2（`feat/item-sets`），之後才是 5d。
 
 ### PR #33 多層收集
 ### 5c 驗收修正，請再複驗

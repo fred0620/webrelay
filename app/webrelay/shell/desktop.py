@@ -2,9 +2,10 @@
 
 - sidebar：側邊欄（`url`），有標題列（Windows 上可以直接拉左緣拖寬、按 X 關閉），置頂，
   寬 400、高＝工作區高、貼工作區右緣；拖寬上限 720。使用者關掉它＝結束整個工具。
-- dialog：覆蓋模式的浮動對話框（`url?view=dialog`），無邊框、置頂、可拖曳、520×220、工作區上方置中、一開始隱藏。
+- dialog：覆蓋模式的浮動對話框（`url?view=dialog`），無邊框、置頂、可拖曳、工作區右下角、一開始隱藏；
+  自動執行中縮成 340×44 一條，需要使用者回答時展開成 420×220。
 - marks：覆蓋模式的標記層（`url?view=marks`），無邊框、透明、置頂、蓋滿主螢幕、一開始隱藏、不取得焦點；
-  Windows 上另外設成點擊穿透。其他平台沒有穿透，覆蓋模式只顯示浮動對話框（spec 3.2）。
+  有東西要畫才顯示。Windows 上設成點擊穿透，再把視窗裁到只剩框線（兩道保險，見 _refresh_marks）。其他平台沒有穿透，覆蓋模式只顯示浮動對話框（spec 3.2）。
 
 外殼不知道流程與對話，只管視窗。pywebview 的 show／hide／move／resize／destroy 會自己排到 GUI 執行緒
 （winforms 用 Form.Invoke、cocoa 用 AppHelper.callAfter、GTK 用 glib.idle_add；已對照 pywebview 6.2.1 原始碼），
@@ -25,6 +26,7 @@ from ..contracts.errors import UserError
 View = Literal["sidebar", "overlay"]
 VIEWS = ("sidebar", "overlay")
 
+TOAST_SECONDS = 3.2           # marks.js 顯示 2.6 秒，加上淡出
 TITLE_SIDEBAR = "WebRelay"
 TITLE_DIALOG = "WebRelay 對話"
 TITLE_MARKS = "WebRelay 標記"
@@ -59,6 +61,10 @@ class DesktopShell:
         self._hwnd: dict[str, int | None] = {}
         self._layout: Layout = geo.layout(FALLBACK_SCREEN, None, 1.0)
         self._clickthrough = False
+        self._marks: list[dict] = []
+        self._marks_shown = False
+        self._toast_timer: threading.Timer | None = None
+        self._compact = True
         self._escape_callback: Callable[[], None] | None = None
         self._escape_detector = geo.EscDetector()
         self._hook = None
@@ -125,7 +131,7 @@ class DesktopShell:
                     on_top=True, frameless=False, background_color="#FFFFFF"),
                 "dialog": webview.create_window(
                     TITLE_DIALOG, _with_view(url, "dialog"), x=dialog.x, y=dialog.y,
-                    width=dialog.w, height=dialog.h, min_size=(320, 120), resizable=False,
+                    width=dialog.w, height=dialog.h, min_size=(300, 40), resizable=False,
                     frameless=True, easy_drag=True, on_top=True, hidden=True),
                 "marks": webview.create_window(
                     TITLE_MARKS, _with_view(url, "marks"), x=marks.x, y=marks.y,
@@ -199,13 +205,86 @@ class DesktopShell:
             if self._is_windows:
                 hwnd = self._handle("marks")
                 self._win.set_rect(hwnd, self._layout.marks)
-                if not self._clickthrough:
-                    self._clickthrough = bool(self._win.make_clickthrough(hwnd))
-            if not (self._view == "overlay" and self._marks_enabled()):
-                self._hide("marks")
+            self._marks_shown = True          # 不確定目前的狀態，強制重新套用
+            self._refresh_marks()
 
-    def _marks_enabled(self) -> bool:
+    def _ensure_clickthrough(self) -> bool:
+        """pywebview 先發 before_show 才改 Opacity，WinForms 會重算樣式，所以每次要顯示都重新確認。"""
+        if not self._is_windows:
+            return False
+        hwnd = self._handle("marks")
+        if not self._win.is_clickthrough(hwnd):
+            self._win.make_clickthrough(hwnd)
+        self._clickthrough = bool(self._win.is_clickthrough(hwnd))
+        if not self._clickthrough:
+            log.warning("外殼：標記層無法設成穿透 code=clickthrough_failed")
         return self._clickthrough
+
+    def _refresh_marks(self) -> None:
+        """有東西要畫才顯示標記層，而且裁到只剩框線。裁不成或設不成穿透就不顯示：寧可沒有框，也不能擋住滑鼠。"""
+        toast = self._toast_timer is not None
+        rects = geo.marks_region(self._marks, self._layout.marks, self._layout.scale, toast=toast)
+        show = bool(rects) and self._view == "overlay" and not self._quitting
+        if show and self._ensure_clickthrough() and self._win.set_region(self._handle("marks"), rects):
+            if not self._marks_shown:
+                self._show("marks")
+                self._win.set_topmost(self._handle("dialog"))      # 對話框永遠在標記層上面
+            self._marks_shown = True
+        elif self._marks_shown:
+            self._hide("marks")
+            self._marks_shown = False
+
+    def set_marks(self, marks: list[dict]) -> None:
+        with self._lock:
+            self._marks = list(marks or [])
+            if self._windows:
+                self._refresh_marks()
+
+    def show_toast(self) -> None:
+        """標記層要顯示一則 Toast：暫時多留一塊位置，時間到就收回。"""
+        with self._lock:
+            if not self._windows or self._view != "overlay":
+                return
+            if self._toast_timer is not None:
+                self._toast_timer.cancel()
+            timer = threading.Timer(TOAST_SECONDS, lambda: self._toast_done(timer))
+            timer.daemon = True
+            self._toast_timer = timer
+            timer.start()
+            self._refresh_marks()
+
+    def _toast_done(self, timer: threading.Timer) -> None:
+        with self._lock:
+            if self._toast_timer is timer:
+                self._toast_timer = None
+                if self._windows:
+                    self._refresh_marks()
+
+    def set_compact(self, compact: bool) -> None:
+        """浮動對話框縮成一條（自動執行中）或展開（等使用者回答）。右下角不動。"""
+        with self._lock:
+            if compact == self._compact:
+                return
+            self._compact = compact
+            if self._windows and self._view == "overlay":
+                self._fit_dialog()
+
+    def _fit_dialog(self) -> None:
+        layout = self._layout
+        width, height = geo.DIALOG_COMPACT if self._compact else (geo.DIALOG_WIDTH, geo.DIALOG_HEIGHT)
+        size = Rect(0, 0, geo.px(width, layout.scale), geo.px(height, layout.scale))
+        window = self._windows.get("dialog")
+        current = self._win.window_rect(self._handle("dialog"), visible=False) if self._is_windows else None
+        target = geo.resize_dialog(current or layout.dialog, size, layout.work_area)
+        self._layout = layout._replace(dialog=target)
+        if self._is_windows and self._win.set_rect(self._handle("dialog"), target):
+            return
+        logical = geo.to_logical(target, layout.scale)
+        try:
+            window.resize(logical.w, logical.h)
+            window.move(logical.x, logical.y)
+        except Exception:
+            log.warning("外殼：無法調整對話框大小 code=resize_failed")
 
     # ---------- 事件 ----------
 
@@ -271,14 +350,15 @@ class DesktopShell:
                 return
             try:
                 if view == "overlay":
-                    if self._marks_enabled():
-                        self._show("marks")
+                    self._fit_dialog()
                     self._show("dialog")
                     self._hide("sidebar")
+                    self._refresh_marks()
                 else:
                     self._show("sidebar")
                     self._hide("dialog")
-                    self._hide("marks")
+                    self._marks_shown = True   # 一定要收掉，不管記錄的狀態
+                    self._refresh_marks()
             except Exception:
                 log.warning("外殼：切換外觀失敗 code=set_view_failed view=%s", view)
 
@@ -372,6 +452,9 @@ class DesktopShell:
     def _close_all(self, skip: str | None = None) -> None:
         with self._lock:
             self._quitting = True
+            if self._toast_timer is not None:
+                self._toast_timer.cancel()
+                self._toast_timer = None
             windows = [(name, w) for name, w in self._windows.items() if name != skip]
         self._stop_hook()
         for name, window in windows:
