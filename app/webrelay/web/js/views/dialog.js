@@ -1,4 +1,4 @@
-// 覆蓋模式的浮動對話框（?view=dialog，視窗 520×220）：流程名、進度（第 n／N 步、第 r／R 列、Meter）、
+// 覆蓋模式的浮動對話框（?view=dialog，視窗 420×220，自動執行中縮成 340×44 一條）：流程名、進度（第 n／N 步、第 r／R 列、Meter）、
 // 最後一則訊息與回答區、停止、「展開成側邊欄」。沒有外殼的瀏覽器裡，側邊欄用同一個 DialogPanel 當浮動卡片。
 
 import { h, S } from "../h.js";
@@ -11,11 +11,22 @@ import { AnswerArea } from "../components/answer.js";
 
 export function DialogView() {
   const s = useStore();
-  return h("main", { className: "dialog-page" }, h(DialogPanel, { s, live: true }));
+  return h("main", { className: "dialog-page" }, h(DialogPanel, { s, live: true, bar: true }));
 }
 
-/** live：是否負責 aria-live（同一頁只放一個）。 */
-export function DialogPanel({ s, live, note }) {
+/** 自動執行中只留一條，不擋畫面；需要使用者回答時外殼把視窗放大，換成完整的 DialogPanel。 */
+function DialogBar({ st, p }) {
+  const where = [p.step && p.total ? `第 ${p.step}／${p.total} 步` : "", p.rows ? `第 ${p.row || 1}／${p.rows} 列` : ""].filter(Boolean).join(" · ");
+  return h("div", { className: "dialog dialog--bar", "data-status": st.status },
+    h("span", { className: "dialog__name", title: st.flow_name || "" }, st.flow_name || "流程"),
+    h("span", { className: "dialog__steps", role: "status" }, where || "準備中…"),
+    h("div", { className: "dialog__tools" },
+      h(ExpandButton),
+      h(Btn, { size: "small", icon: "stop", onClick: () => sessionApi.stop().catch(() => {}), "aria-label": "停止（連按兩下 Esc 也可以）" }, "停止")));
+}
+
+/** live：是否負責 aria-live（同一頁只放一個）。bar：自動執行中縮成一條（只有浮動視窗用）。 */
+export function DialogPanel({ s, live, note, bar }) {
   const st = s.session;
   if (!st) {
     return h("div", { className: "dialog" },
@@ -28,6 +39,7 @@ export function DialogPanel({ s, live, note }) {
   const pending = pendingMessage(s);
   const last = pending || lastRelayMessage(s);
   const p = progress(s);
+  if (bar && !pending && !s.ended) return h(DialogBar, { st, p });
   const parts = [];
   if (p.step && p.total) parts.push(`第 ${p.step}／${p.total} 步`);
   if (p.rows) parts.push(`第 ${p.row || 1}／${p.rows} 列`);

@@ -20,9 +20,12 @@ from typing import Callable, NamedTuple
 SIDEBAR_WIDTH = 400          # 邏輯像素
 SIDEBAR_MAX_WIDTH = 720
 SIDEBAR_MIN_HEIGHT = 300
-DIALOG_WIDTH = 520
+DIALOG_WIDTH = 420           # 需要使用者回答時
 DIALOG_HEIGHT = 220
-DIALOG_MARGIN = 16           # 浮動對話框離工作區上緣
+DIALOG_COMPACT = (340, 44)   # 自動執行中：一條，只有進度與停止
+DIALOG_MARGIN = 16           # 浮動對話框離工作區右下角
+TOAST_SIZE = (560, 60)       # 標記層的 Toast（螢幕下方置中，離下緣 48）
+TOAST_BOTTOM = 48
 ESC_WINDOW_MS = 600
 
 
@@ -101,16 +104,62 @@ def sidebar_rect(work_area: Rect, scale: float, width: float = SIDEBAR_WIDTH) ->
 
 def dialog_rect(work_area: Rect, scale: float, width: float = DIALOG_WIDTH,
                 height: float = DIALOG_HEIGHT, margin: float = DIALOG_MARGIN) -> Rect:
-    """浮動對話框：工作區上方置中。回傳實體像素。"""
+    """浮動對話框：工作區右下角，不擋網頁上方。回傳實體像素。"""
     w = min(px(width, scale), work_area.w)
     h = min(px(height, scale), work_area.h)
-    x = work_area.x + (work_area.w - w) // 2
-    y = work_area.y + min(px(margin, scale), max(0, work_area.h - h))
-    return Rect(x, y, w, h)
+    gap = px(margin, scale)
+    return Rect(max(work_area.x, work_area.right - w - gap), max(work_area.y, work_area.bottom - h - gap), w, h)
+
+
+def resize_dialog(current: Rect, size: Rect, work_area: Rect) -> Rect:
+    """展開或縮小時右下角不動（使用者可能拖過），並留在工作區內。size 只看寬高。"""
+    x = min(max(work_area.x, current.right - size.w), work_area.right - size.w)
+    y = min(max(work_area.y, current.bottom - size.h), work_area.bottom - size.h)
+    return Rect(x, y, size.w, size.h)
+
+
+def marks_region(marks: list[dict], screen: Rect, scale: float, toast: bool = False) -> list[Rect]:
+    """標記層真正要畫的地方（相對於標記層左上角的實體像素）。
+
+    標記層蓋滿螢幕，外殼把視窗裁成這些矩形，其他地方（包含框的裡面）就不屬於它，
+    滑鼠一定點得到下面。尺寸對應 app.css 的 .mark-box、.mark-box__label、.mark-cursor。"""
+    s = valid_scale(scale)
+    out: list[Rect] = []
+
+    def add(x, y, w, h):
+        if w > 0 and h > 0:
+            out.append(Rect(int(round(x)), int(round(y)), int(round(w)), int(round(h))))
+
+    def label(text, x, y):
+        wide = sum(12.5 if ord(c) > 0x2E7F else 7.5 for c in str(text)) + 20
+        add(x, y, wide * s, 23 * s)
+
+    for mark in marks:
+        box = mark.get("box")
+        if not box or len(box) < 2:
+            continue
+        x, y = box[0] - screen.x, box[1] - screen.y
+        w, h = (box[2], box[3]) if len(box) >= 4 else (0, 0)
+        if mark.get("kind") == "cursor":
+            add(x - 4 * s, y - 4 * s, 32 * s, 32 * s)
+        elif mark.get("kind") == "label":
+            label(mark.get("text") or "", x, y)
+        else:
+            edge = 6 * s                      # 外框 2＋柔光 3，多留 1
+            add(x - edge, y - edge, w + 2 * edge, edge)
+            add(x - edge, y + h, w + 2 * edge, edge)
+            add(x - edge, y, edge, h)
+            add(x + w, y, edge, h)
+            if mark.get("text"):
+                label(mark["text"], x - 3 * s, y - 32 * s)
+    if toast:
+        w, h = TOAST_SIZE[0] * s, TOAST_SIZE[1] * s
+        add((screen.w - w) / 2, screen.h - TOAST_BOTTOM * s - h, w, h)
+    return out
 
 
 def marks_rect(screen: Rect) -> Rect:
-    """標記層：蓋滿整個主螢幕（含工作列；穿透，所以不擋操作）。"""
+    """標記層：蓋滿整個主螢幕（含工作列）。實際畫得到的範圍由 marks_region 裁掉，不擋操作。"""
     return Rect(screen.x, screen.y, screen.w, screen.h)
 
 

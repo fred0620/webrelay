@@ -14,6 +14,7 @@ from typing import Any
 from .logs import log
 from .contracts.errors import UserError
 
+NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}   # 和引擎、前端相同
 IDLE_STATE = {"status": "idle", "view": "sidebar"}
 QUEUE_LIMIT = 1000
 
@@ -37,9 +38,31 @@ class Hub:
         elif name == "state" and isinstance(data, dict) and data.get("view"):
             self._view = data["view"]
         self._broadcast(name, data)
+        self._tell_shell(name, data)
         if name == "end":
             # session 結束後把視窗切回側邊欄，讓使用者看到結果；不發事件，頁面保留最後的對話直到使用者回首頁
             self._apply_view("sidebar")
+
+    def _tell_shell(self, name: str, data: Any) -> None:
+        """外殼要知道畫什麼（才能裁掉其他地方）與是不是在等使用者（才決定對話框大小）。"""
+        if self.shell is None:
+            return
+        try:
+            if name in ("marks", "end"):
+                self._call_shell("set_marks", data if name == "marks" and isinstance(data, list) else [])
+                if name == "end":
+                    self._call_shell("set_compact", True)      # 下一次執行從一條開始
+            elif name == "toast":
+                self._call_shell("show_toast")
+            elif name == "message" and isinstance(data, dict) and data.get("kind") in NEEDS_ANSWER:
+                self._call_shell("set_compact", bool(data.get("answered")))
+        except Exception:  # noqa: BLE001 外觀失敗不影響流程
+            log.exception("更新外殼失敗")
+
+    def _call_shell(self, name: str, *args) -> None:
+        method = getattr(self.shell, name, None)
+        if callable(method):
+            method(*args)
 
     def _broadcast(self, name: str, data: Any) -> None:
         with self._lock:

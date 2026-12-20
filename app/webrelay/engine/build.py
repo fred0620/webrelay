@@ -625,6 +625,15 @@ class BuildMixin:
         self.emit_steps()
         self.say(T.LOOP_ROWS_STARTED.format(source=name), step=loop.id)
 
+    def _similar_page(self, el) -> list:
+        finder = getattr(self.driver, "similar_page", None)
+        if not el.ref or not callable(finder):
+            return []
+        try:
+            return finder(el.ref)
+        except DriverError:
+            return []
+
     def _start_elements_loop(self) -> None:
         el = None
         items = []
@@ -649,6 +658,7 @@ class BuildMixin:
                 items = [el]
             if not items:
                 items = [el]
+            wider = self._similar_page(el)
             marks = [Mark(id=f"i{idx}", kind="box", box=tuple(item.box), text=str(idx), tone="accent")
                      for idx, item in enumerate(items, start=1) if item.box]
             self.set_marks(marks)
@@ -656,9 +666,13 @@ class BuildMixin:
                                 for idx, it in enumerate(items[:20], start=1))
             if len(items) > 20:
                 preview += f"\n…共 {len(items)} 個"
-            reply = self.choose(T.SIMILAR_FOUND.format(n=len(items), items=preview), T.SIMILAR_OPTIONS)
+            options = list(T.SIMILAR_OPTIONS)
+            if wider:
+                options.insert(1, T.opt(T.PAGE, T.SIMILAR_PAGE.format(n=len(wider))))
+            reply = self.choose(T.SIMILAR_FOUND.format(n=len(items), items=preview), options)
             self.set_marks([])
-            if reply == T.YES:
+            if reply in (T.YES, T.PAGE):
+                whole_page = reply == T.PAGE
                 break
             if reply == T.LIST:
                 el = self.choose_from_scan()
@@ -668,6 +682,8 @@ class BuildMixin:
         pick = self.choose(T.ASK_PICK_MODE, T.PICK_OPTIONS)
         loop = Step(title=f"對「{item_name}」同一排重複", action="loop", loop="elements", item=item_name,
                     pick=pick, back="auto", anchor=self._current_anchor(marker=item_name))
+        if whole_page:
+            loop.args = {**(loop.args or {}), "scope": "page"}
         self._add(loop)
         self.active_loop = loop
         self.active_item = el

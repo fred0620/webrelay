@@ -13,7 +13,7 @@ from typing import Any
 CATEGORY = {
     "open": "open", "reset": "open", "close": "open",
     "wait_ready": "wait",
-    "locate": "locate", "scan": "locate", "similar": "locate", "table_slot": "locate",
+    "locate": "locate", "scan": "locate", "similar": "locate", "similar_page": "locate", "table_slot": "locate",
     "act": "act", "input": "act", "click": "act", "key": "act", "back": "act", "close_popup": "act", "scroll_table": "act",
     "special": "act",
     "download": "download",

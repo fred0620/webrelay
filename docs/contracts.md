@@ -19,7 +19,7 @@
 ## 1.1 v0.3 新增（ADR-0002）
 
 - `model.py`：`Step.loop`（rows／elements）、`item`、`pick`、`key`、`back`、`anchor`（`Anchor`）、`table`（`TableFill`）；`ITEM = "@item"`；`Value.kind="item"`；`Step.args` 的進階設定鍵。
-- `driver.py`：`start_watch(intercept)`、`stop_watch()`、`similar(ref)`、`back()`、`page_signature()`、`table_slot(cues, row)`、`scroll_table(cues, rows)`；`UserAction.intercepted`、`UserAction.before`。
+- `driver.py`：`start_watch(intercept)`、`stop_watch()`、`similar(ref)`、`similar_page(ref)`（0.4.1，選用：項目分成好幾組時，整頁同一種的項目，沒有就回空清單）、`back()`、`page_signature()`、`table_slot(cues, row)`、`scroll_table(cues, rows)`；`UserAction.intercepted`、`UserAction.before`。
 - 執行中選項目：multi 訊息，`payload.items: [{id, label}]`、`payload.defaults`。
 - SAP 點擊確認：choices 訊息，`payload.screenshot`（點之前的截圖網址）＋`payload.box`（截圖上的 `[x, y, w, h]`，以截圖像素為單位）。
 

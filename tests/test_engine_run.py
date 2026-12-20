@@ -451,3 +451,17 @@ def test_shutdown_during_build_saves_draft_without_asking(tmp_path):
     assert harness.session.ended
     names = [f.name for f in harness.store.list_flows()]
     assert "半成品（草稿）" in names
+
+
+def test_manual_step_clears_the_previous_box(tmp_path):
+    """上一步的框不可以留到人工步驟：使用者要在畫面上操作，而且網頁可能已經換頁。"""
+    h = Harness(tmp_path, flows=[fake.demo_flow()], driver=BoxDriver())
+    steps = steps_of(fake.demo_flow())
+    steps.insert(2, {"id": "me", "title": "人工：輸入帳號密碼", "action": "manual", "mode": "manual", "text": "輸入帳號密碼"})
+    with_steps(h, steps)
+    h.run()
+    h.wait("輸入帳號密碼")
+    assert any(h.emit.of("marks")) and h.emit.of("marks")[-1] == []
+    h.reply("輸入帳號密碼", option="done")
+    assert h.end() == "done"
+    h.close()

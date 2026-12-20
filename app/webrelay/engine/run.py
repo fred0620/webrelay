@@ -153,12 +153,20 @@ class RunMixin:
             self._progress.text, self._progress.step, self._progress.payload = text, step.id, payload
             self.update(self._progress)
 
+    def ask_self(self, step: Step) -> None:
+        """請使用者自己做這一步。先收掉畫面上的框，不留過時的標記。"""
+        self.set_marks([])
+        self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+
     def _run_step_once(self, step: Step, values: dict, mode: str, row_pos: tuple[int, int] | None,
                        *, is_item: bool = False) -> str:
         self.set_state(current=step.id)
         self.set_status(step.id, "running")
         self._show_progress(step, row_pos, is_item=is_item)
-        if step.action == "manual" or step.mode == "manual":
+        # 上一步的框已經過時（可能換頁了）。游標留著，下一個元素才有移動的起點。
+        manual = step.action == "manual" or step.mode == "manual"
+        self.set_marks([] if manual else [m for m in self.marks if m.kind == "cursor"])
+        if manual:
             self.set_status(step.id, "waiting")
             reply = self.choose(T.ASK_MANUAL_STEP.format(text=step.text or step.title),
                                 [T.opt(T.DONE, "我做完了", "primary"), T.opt(T.STOP, "停止", "danger")], step=step.id)
@@ -190,7 +198,7 @@ class RunMixin:
                 self.set_status(step.id, "skipped")
                 return "skipped"
             if reply == T.SELF:
-                self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+                self.ask_self(step)
                 self.set_status(step.id, "done")
                 return "done"
             self.set_status(step.id, "running")
@@ -340,7 +348,7 @@ class RunMixin:
                 self._resume(self.mode)
                 return j + 1, None
             if ans.option == T.SELF:
-                self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+                self.ask_self(step)
                 self.set_status(step.id, "done")
                 self._resume("step")
                 return j + 1, None
@@ -384,7 +392,10 @@ class RunMixin:
     def _scan_loop_items(self, loop: Step) -> list[tuple[str, str, object]]:
         timeout = float((loop.args or {}).get("timeout", 10))
         anchor_el = self.locate_item_anchor(loop.item, timeout=timeout)
-        items = self.driver.similar(anchor_el.ref)
+        items = []
+        if (loop.args or {}).get("scope") == "page" and hasattr(self.driver, "similar_page"):
+            items = self.driver.similar_page(anchor_el.ref)
+        items = items or self.driver.similar(anchor_el.ref)
         counts: dict[str, int] = {}
         out = []
         for idx, el in enumerate(items, start=1):
@@ -417,7 +428,7 @@ class RunMixin:
                     self._resume(self.mode)
                     return None
                 if ans.option == T.SELF:
-                    self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+                    self.ask_self(step)
                     self._resume("step")
                     return 0
                 self._resume("step" if ans.option in (T.RERUN, T.RERUN_TO, T.POINT) else self.mode)
@@ -541,7 +552,7 @@ class RunMixin:
                 self._resume(self.mode)
                 return ("advance", top_i + 1)
             if ans.option == T.SELF:
-                self.choose(T.ASK_SELF.format(title=step.title), T.MANUAL_OPTIONS, step=step.id)
+                self.ask_self(step)
                 self.set_status(step.id, "done")
                 self._resume("step")
                 return ("advance", top_i + 1)
@@ -612,7 +623,7 @@ class RunMixin:
                             outcome = "_next"
                             break
                         if ans.option == T.SELF:
-                            self.choose(T.ASK_SELF.format(title=child.title), T.MANUAL_OPTIONS, step=child.id)
+                            self.ask_self(child)
                             self.set_status(child.id, "done")
                             self._resume("step")
                             outcome = "_next"
@@ -719,7 +730,7 @@ class RunMixin:
                     self._resume(self.mode)
                     return None
                 if ans.option == T.SELF:
-                    self.choose(T.ASK_SELF.format(title=loop.title), T.MANUAL_OPTIONS, step=loop.id)
+                    self.ask_self(loop)
                     self.set_status(loop.id, "done")
                     self._resume("step")
                     return None
@@ -811,7 +822,7 @@ class RunMixin:
                             skip_this_item = True
                             break
                         if ans.option == T.SELF:
-                            self.choose(T.ASK_SELF.format(title=loop.title), T.MANUAL_OPTIONS, step=loop.id)
+                            self.ask_self(loop)
                             done_items.add(target_key)
                             self.set_status(loop.id, "running")
                             self._resume("step")
@@ -914,7 +925,7 @@ class RunMixin:
                             outcome = "_next"
                             break
                         if ans.option == T.SELF:
-                            self.choose(T.ASK_SELF.format(title=child.title), T.MANUAL_OPTIONS, step=child.id)
+                            self.ask_self(child)
                             self.set_status(child.id, "done")
                             self._resume("step")
                             outcome = "_next"
