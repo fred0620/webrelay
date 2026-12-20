@@ -13,6 +13,7 @@ Each version is a usable release. Do not start a version before the previous one
 |---|---|---|---|
 | 0.3.1 | [0.3.1.md](0.3.1.md) | Existing flows stop hanging | none |
 | 0.4.0 | [0.4.0.md](0.4.0.md) | Dedicated browser window that remembers logins; pick an open tab | Owner reports `RemoteDebuggingAllowed` on the company PC |
+| 0.4.2 | [0.5.0.md](0.5.0.md) §3.3, §5.4 | Repeating over items really follows each item; downloads open normally | 0.4.1 merged |
 | 0.5.0 | [0.5.0.md](0.5.0.md) | Collect data from websites in batches | 0.4.0 works on the company PC |
 | 0.6.0 | [0.6.0.md](0.6.0.md) | Fill web forms from Excel, including one document with many lines | Owner approves the 0.5.0 UI |
 | 0.7.0 | [0.7.0.md](0.7.0.md) | The same two jobs in SAP GUI | Owner completes the SAP probe (0.7.0 §2) |
