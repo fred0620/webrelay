@@ -1,4 +1,5 @@
 """比較兩款瀏覽器的磁碟路徑及下載清單。僅使用暫存設定檔與本機假資料。"""
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -14,29 +15,33 @@ def probe(browser, exe, native):
         out = root / "out"
         out.mkdir()
         profile = root / "browser"
+        (profile / "Default").mkdir(parents=True)
+        (profile / "Default/Preferences").write_text(json.dumps({
+            "download": {"default_directory": str(out), "prompt_for_download": False}}))
         context = browser.launch_persistent_context(profile, executable_path=str(exe), headless=True,
                                                     accept_downloads=True, downloads_path=out)
         page = context.pages[0]
         print(exe.name, page.evaluate("navigator.userAgent"), "native", native, flush=True)
-        if native:
+        if native != "playwright":
             session = context.new_cdp_session(page)
-            session.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(out),
+            session.send("Browser.setDownloadBehavior", {"behavior": native, "downloadPath": str(out),
                                                          "eventsEnabled": True})
-        for tab in [page, context.new_page()]:
-            tab.set_content('<a download="報告.pdf" href="data:application/pdf,%25PDF-1.4">save</a>')
+        for i, tab in enumerate([page, context.new_page()]):
+            tab.set_content(f'<a download="報告.pdf" href="data:application/pdf,%25PDF-1.4-{i}">save</a>')
             with tab.expect_download(timeout=10000) as event:
                 tab.locator("a").click()
             print("suggested", event.value.suggested_filename, "failure", event.value.failure())
             tab.wait_for_timeout(500)
         def files():
-            return sorted((p.name, p.read_bytes() == b"%PDF-1.4") for p in out.iterdir() if p.is_file())
-        print("before", files())
+            return sorted((p.name, p.read_bytes().decode()[-1]) for p in out.iterdir() if p.is_file())
+        before = files()
         context.close()
         time.sleep(1)
         print("after", files())
         with sqlite3.connect(profile / "Default" / "History") as db:
-            print("history", [(Path(path).name, Path(path).exists(), state)
-                              for path, state in db.execute("select target_path,state from downloads")])
+            history = [(Path(path).name, Path(path).exists(), state)
+                              for path, state in db.execute("select target_path,state from downloads")]
+            print(f"::notice::{exe.name} {native} before={before} after={files()} history={history}", flush=True)
 
 
 if __name__ == "__main__":
@@ -46,5 +51,5 @@ if __name__ == "__main__":
             path = os.environ.get(key) or next(str(Path(os.environ[x]) / rel)
                                                 for x in ("ProgramFiles", "ProgramFiles(x86)")
                                                 if (Path(os.environ[x]) / rel).exists())
-            for use_native in (False, True):
+            for use_native in ("playwright", "allow", "default"):
                 probe(pw.chromium, Path(path), use_native)
