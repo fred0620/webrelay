@@ -68,6 +68,8 @@ class Site:
     def collect_detail(self, spec, **kw):
         name, = spec.key
         count = self.reports if name == "報名" else self.files
+        if not isinstance(count, int):
+            count = next(count)
         yield CollectedBatch([{name: f"{name}{i}"} for i in range(1, count + 1)])
 
     def open_item(self, item, action, **kw):
@@ -136,11 +138,11 @@ def test_a38(tmp_path):
     from webrelay.contracts.batch import OnlyNewSpec
     flow.pick.only_new = OnlyNewSpec()
     _run_steps(Site(tmp_path), tmp_path, flow, "AB", callbacks=callbacks)
-    site = Site(tmp_path, reports=3)
+    site = Site(tmp_path, reports=iter([2, 3]))
     result = _run_steps(site, tmp_path, flow, "AB", callbacks=callbacks, run="two")
-    assert site.visits == ["報名3", "報名3"], result
+    assert site.visits == ["報名3"], result
     assert (tmp_path / "calls").read_text().splitlines()[12:] == [
-        f"{c}_報名3_1_{j}_x.pdf" for c in "AB" for j in range(1, 4)]
+        f"B_報名3_1_{j}_x.pdf" for j in range(1, 4)]
 
 
 def test_a32_a37(tmp_path):
@@ -380,3 +382,53 @@ def test_folder_validation_with_valid_flow():
         body = FAKE.replace('"{代碼}/{報名}"', "'" + bad + "'")
         problems = validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\n" + body)
         assert any("資料夾" in p.message for p in problems)
+
+
+@pytest.mark.parametrize("mode", ["tab", "same"])
+def test_nested_enter_tab_returns_to_parent(collector, query_site, tmp_path, mode):
+    query_site.pages["/inner"] = "<h2>CHILD</h2><p><b>R</b></p>"
+    target = "_blank" if mode == "tab" else "_self"
+    flow = _custom(query_site, f'<h2>PARENT</h2><a target="{target}" href="/inner">明細</a>', """
+  - for_each:
+      name: 清單
+      enter:
+        - click: {css: a, then: tab}
+      items: {from: page, row: p, fields: {項目: {css: b}}, key: [項目]}
+      each:
+        - read: {結果: {css: b}}
+  - read: {來源: {css: h2}}
+""".replace("then: tab", "then: " + mode))
+    result = _run_steps(collector, tmp_path, flow, "A")
+    parent = result.results[0]
+    assert parent.children["清單"][0].values["結果"] == "R"
+    assert parent.values["來源"] == "PARENT"
+    assert len(collector.page.context.pages) == 1
+
+
+def test_sibling_plans_distinct_when_keys_equal(tmp_path):
+    body = ROOT.replace("URL", "https://example.org")
+    for name in ("甲", "乙"):
+        body += """
+  - for_each:
+      name: 名稱
+      items: {from: list, values: [{欄位: X}], key: [欄位]}
+      each:
+        - read: {值: {css: b}}
+""".replace("名稱", name).replace("欄位", name + "欄").replace("值", name + "值")
+    flow = _steps(body)
+    _run_steps(Site(tmp_path), tmp_path, flow, "A")
+    res = _run_steps(Site(tmp_path), tmp_path, flow, resume=True)
+    for name in ("甲", "乙"):
+        child, = res.results[0].children[name]
+        assert child.values[name + "值"] == "X" and child.levels == [name]
+
+
+def test_failures_are_local_to_siblings(tmp_path):
+    site = Site(tmp_path, files=2, fail="pdf")
+    result = _run_steps(site, tmp_path, _steps(FAKE), "AB")
+    assert result.status == "done" and result.partial == 2
+    assert len((tmp_path / "calls").read_text().splitlines()) == 8
+    site = Site(tmp_path, files=5, fail="pdf")
+    result = _run_steps(site, tmp_path, _steps(FAKE), "AB", run="three")
+    assert result.status == "stopped" and "連續 3 筆失敗" in result.stop_reason
+    assert len((tmp_path / "calls").read_text().splitlines()) == 11

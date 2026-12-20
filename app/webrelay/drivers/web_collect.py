@@ -305,6 +305,28 @@ class WebCollectDriver:
         self._list_page = self._web.page
 
     @contextmanager
+    def enter_scope(self):
+        """內層 enter 可能先換頁再收集。離開該層後，父項目的後續步驟仍在原頁。"""
+        depth = self.tab_depth()
+        page = self._active_page(True)
+        previous = self._detail_page, self._result_frame, self._return_url, self._item_url
+        original_url = page.url
+        moves = []
+        try:
+            yield moves
+        finally:
+            self.close_step_tabs(depth)
+            self._detail_page, self._result_frame, self._return_url, self._item_url = previous
+            self._web._page = page
+            for mode in moves:
+                if mode == "tab":
+                    break
+                if mode == "same":
+                    page.go_back(wait_until="domcontentloaded", timeout=10000)
+            if "same" in moves and page.url != original_url:
+                self._goto(page, original_url, 10)
+
+    @contextmanager
     def inner_list(self, spec, *, item=None, on_timeout=None):
         """每層有自己的列索引、分頁與返回位置。父列的標記保留到子項目全部完成。"""
         child = WebCollectDriver(self._web, attached_prefer_click=self._attached_prefer_click)

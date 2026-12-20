@@ -11,6 +11,7 @@ import os
 import shutil
 import threading
 import time
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -334,9 +335,9 @@ def commit_trial_history(flow_id: str, summary: BatchRunSummary,
                          history_record: Callable[[str, str, str], None]) -> int:
     """使用者在試做後選擇「存起來」時，才把試做完成的 ok／failed 寫進本機歷史（§5.2）。"""
     count = 0
-    pending = list(summary.results)
+    pending = deque(summary.results)
     while pending:
-        item_res = pending.pop(0)
+        item_res = pending.popleft()
         for children in item_res.children.values():
             pending.extend(child for child in children if child.levels)
         if item_res.key and item_res.status in ("ok", "failed"):
@@ -573,6 +574,11 @@ class BatchRunner:
         return evaluate_pick(items, selected, history=history, today=self._today)
 
     def _inner(self, level, parent, row, seq, output_dir):
+        scope = self.driver.enter_scope() if level.enter and hasattr(self.driver, "enter_scope") else nullcontext([])
+        with scope as moves:
+            self._collect_inner(level, parent, row, seq, output_dir, moves)
+
+    def _collect_inner(self, level, parent, row, seq, output_dir, moves):
         levels = [*parent.levels, level.name]
         plan = self._journal.restore(levels, parent.path, level)
         self._only[tuple(levels)] = level.pick.only_new or self._only.get(tuple(parent.levels))
@@ -585,6 +591,7 @@ class BatchRunner:
                 empty = True
                 break
             if outcome in ("same", "tab"):
+                moves.append(outcome)
                 row = None
         if empty:
             context = nullcontext((self.driver, []))
@@ -635,6 +642,7 @@ class BatchRunner:
             item = entry.item
             path = [*parent.path, item.key]
             old = self._journal.load(levels, path)
+            executed = False
             values = {**parent.values, **entry.cleaned, level.name + ".序號": pos}
             if entry.status != "selected":
                 result = ItemResult(index=item.index, key=item.key, key_values=item.key_values, values=values,
@@ -649,7 +657,7 @@ class BatchRunner:
                 if attempted and self._flow.run.delay_ms:
                     if _interruptible_sleep(self._flow.run.delay_ms / 1000, self.stop_event, self._sleep):
                         raise _Paused("已停止")
-                attempted = True
+                attempted = executed = True
                 self._throttler.send({"path": path, "level": level.name, "current": pos, "total": total,
                                       "done": pos - 1, "total_label": f"至少 {self._discovered + self._journal.discovered} 筆"})
                 result = self._run_one_item(level, item, values, entry.flagged, seq=pos,
@@ -662,7 +670,7 @@ class BatchRunner:
                     self._history_record(self._flow.id, history_key(levels, path), result.status)
             results.append(result)
             parent.files.extend(result.files)
-            failures = failures + 1 if result.status == "failed" and old is None else 0
+            failures = failures + 1 if executed and result.status == "failed" else 0
             if failures >= self._flow.run.stop_after_failures:
                 raise _Paused(f"{level.name} 連續 {failures} 筆失敗，已停止")
             if getattr(self.driver, "lost_position", False):
@@ -836,9 +844,9 @@ class BatchRunner:
                 on_detail = True
                 self._login(item)
 
-            pending = list(flow.each)
+            pending = deque(flow.each)
             while pending:
-                action = pending.pop(0)
+                action = pending.popleft()
                 step_number += 1
                 if self.stop_event.is_set():
                     res.status = "skipped"
@@ -846,7 +854,8 @@ class BatchRunner:
                     return res
                 row = None if on_detail else item
                 if isinstance(action, When):
-                    pending[:0] = action.steps if self._matches(action.condition, res, row) else action.otherwise
+                    branch = action.steps if self._matches(action.condition, res, row) else action.otherwise
+                    pending.extendleft(reversed(branch))
                     continue
                 if getattr(action, "optional", False) and not isinstance(action, PageStep):
                     css = action.items.row if isinstance(action, Level) else action.css
@@ -1301,7 +1310,10 @@ class BatchRunner:
                 # 並按附件網址與出現次序沿用已下載的子項目。
                 if item_res.files:
                     item_res.status = "running"
-                    _append_jsonl(items_path, item_res)
+                    if self._multi:
+                        self._journal.save(item_res)
+                    else:
+                        _append_jsonl(items_path, item_res)
                 summary.status = "stopped"
                 summary.stop_reason = "已停止"
                 break
