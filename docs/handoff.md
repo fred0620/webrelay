@@ -6,7 +6,16 @@
 
 `feat/collect-steps` 從 `main` 的 `ff456de` 開出。#24–#27、#29 已合併。#28 外觀通過，仍用假資料，留給 5d 與 PR 6。**先等 Claude 驗收 5b，不合併、不開 5c。**
 
-### PR #30 複驗後的修正（Claude 開發，等待 Antigravity 再次複驗）
+### PR #30 局部更新時讀取舊資料（待 Claude 驗收）
+
+[複驗 847ee21](https://github.com/fred0620/webrelay/pull/30#issuecomment-7881885907) 發現快照會漏掉 `aria-busy` 區域內仍會被收集的結果。`d9bd373` 先重現（4 失敗、1 通過），`aa0665a` 修正並補測開放式 Shadow DOM，新增 6 例均通過。
+
+- 快照保留欄位、列、附件的原值與網址，另檢查元素與祖先的忙碌狀態。解除後重算靜止時間。等到 30 秒仍忙碌且有值時，舊值照規格標記全部或部分相同，全換新則註記「等待逾時，網頁仍在更新」。
+- Chrome 重跑 7 組本機重現頁。A、B 的明細和四份附件內容逐一符合 A1、A2、B1、B2，雙欄分別為 (A,A)、(B,B)。刻意保留 OLD 的對照組兩筆均有備註，enter 查無資料時為空清單。
+- Linux、Google Chrome 159.0.8154.112 全套 828 通過、1 略過（Windows）、1 失敗。與修正前相同，`test_locate_missing_element_2000_rows_scan_cap_and_low_cpu` 掃描 4 次超出上限 3 次，單獨重跑 3 次均通過。未改定位器或門檻。bench 12 項門檻全過（一般頁 5 份文件 4.2 秒，背景更新頁 3.9 秒，2,000 列收集 92 ms）。
+- 未驗證 Windows、Edge、封閉式 Shadow DOM 或實站。無忙碌標記的延遲查詢與暫存結果仍受 §5 規則 11 限制。
+
+### PR #30 複驗後的修正（Claude，847ee21）
 
 [Antigravity 複驗 54bf3dd](https://github.com/fred0620/webrelay/pull/30#issuecomment-7880419688) 找到 4 點，都已重現並修正，重現案例收進 `tests/test_web_collect.py`。
 
