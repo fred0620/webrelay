@@ -33,12 +33,12 @@ SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
 PICK_KEYS = frozenset({"mode", "match", "where", "order", "limit", "only_new"})
 COND_KEYS = frozenset({"field", "op", "value"})
 ORDER_KEYS = frozenset({"by", "desc"})
-ONLY_NEW_KEYS = frozenset({"retry_failed"})
+ONLY_NEW_KEYS = frozenset({"retry_failed", "check_children"})
 OPEN_KEYS = frozenset({"field", "css", "then"})
-DOWNLOAD_KEYS = frozenset({"css", "field", "filename", "then", "all", "empty"})
+DOWNLOAD_KEYS = frozenset({"css", "field", "filename", "then", "all", "empty", "folder", "optional"})
 OUTPUT_KEYS = frozenset({"table", "tables"})
 TABLE_OUT_KEYS = frozenset({"file", "columns", "template"})
-RUN_KEYS = frozenset({"trial", "stop_after_failures", "delay_ms", "between_items"})
+RUN_KEYS = frozenset({"trial", "trial_inner", "confirm_above", "stop_after_failures", "delay_ms", "between_items"})
 
 
 TARGET = {"css", "frame", "text", "label"}
@@ -52,6 +52,11 @@ STEP_KEYS = {
 class _Validator:
     def __init__(self, lines: dict[str, int]):
         self.lines = lines
+        self.prefix = ""
+        self.names = set()
+        self.read_types = {}
+        self.alternatives = set()
+        self.tables = {}
         self.problems: list[Problem] = []
 
     def line(self, path: str, fallback: int | None = 1) -> int | None:
@@ -71,6 +76,7 @@ class _Validator:
         return fallback
 
     def add(self, path: str, message: str, suggestion: str | None = None, *, line: int | None = None) -> None:
+        path = self.prefix + path
         self.problems.append(Problem(
             path=path,
             line=self.line(path) if line is None else line,
@@ -210,13 +216,15 @@ class _Validator:
         if kind not in STEP_KEYS or not isinstance(spec, dict):
             self.add(path, "請指定一個網頁操作步驟")
             return
-        self.check_unknown_keys(spec, frozenset(STEP_KEYS[kind]), path)
+        self.check_unknown_keys(spec, frozenset(STEP_KEYS[kind] | {"optional"}), path)
         required = {"message"} if kind == "pause" else {"css"}
         if kind in ("fill", "select", "key"):
             required.add("value")
-        for k in (set(spec) | required) - {"query"}:
+        for k in (set(spec) | required) - {"query", "optional"}:
             if not isinstance(spec.get(k), str) or not spec[k].strip():
                 self.add(f"{path}.{k}", "請填入非空白文字")
+        if type(spec.get("optional", False)) is not bool:
+            self.add(path, "optional 必須是布林值")
         if "query" in spec and type(spec["query"]) is not bool:
             self.add(path, "query 必須是 true 或 false")
         if kind == "click":
@@ -238,11 +246,12 @@ class _Validator:
         if not isinstance(spec, dict):
             self.add(path, "read_table 需要表格設定")
             return
-        self.check_unknown_keys(spec, frozenset({"name", "row", "frame", "fields", "more"}), path)
+        self.check_unknown_keys(spec, frozenset({"name", "row", "frame", "fields", "more", "optional"}), path)
         name = spec.get("name")
-        if not isinstance(name, str) or not name.strip() or name in tables:
+        if not isinstance(name, str) or not name.strip() or name in self.names:
             self.add(path, "明細表名稱不能空白或重複")
             return
+        self.names.add(name)
         fields = spec.get("fields")
         if not isinstance(fields, dict) or not fields:
             self.add(path, "明細表需要欄位")
@@ -252,49 +261,15 @@ class _Validator:
         if "frame" in spec and not isinstance(spec["frame"], str):
             self.add(path, "frame 必須是文字")
         for key, field in fields.items():
-            if key in all_fields:
+            if key in self.names:
                 self.add(path, f"欄位「{key}」重複")
             self.check_field_spec(field, f"{path}.fields.{key}")
-        tables[name] = set(fields)
+        self.names.update(fields)
+        tables[name] = all_fields | set(fields)
         if "more" in spec:
             self.check_more(spec["more"], path + ".more")
 
-    def validate_dict(self, data: Any) -> BatchFlow | None:
-        if not isinstance(data, dict):
-            self.add("", "流程檔最外層必須是鍵值物件", line=1)
-            return None
-
-        self.check_unknown_keys(data, TOP_KEYS, "")
-
-        # webrelay
-        if type(data.get("webrelay")) is not int or data.get("webrelay") != 1:
-            self.add("webrelay", "webrelay 版本必須是 1", "請加上 webrelay: 1")
-
-        # id
-        fid = data.get("id")
-        if not isinstance(fid, str) or not FLOW_ID_RE.match(fid):
-            self.add("id", "id 必須是 12 碼小寫英數字", "例如：k3v9q2m7x4pd（存檔時也可由工具自動產生）")
-
-        # description
-        if "description" in data and data["description"] is not None and not isinstance(data["description"], str):
-            self.add("description", "description 必須是文字")
-
-        # system
-        if data.get("system") != "web":
-            self.add("system", "0.5.0 的 system 必須是 web", "請寫 system: web")
-
-        inputs = data.get("inputs", {})
-        if not isinstance(inputs, dict):
-            self.add("inputs", "inputs 必須是物件")
-            inputs = {}
-        for name, question in inputs.items():
-            if not isinstance(name, str) or not isinstance(question, dict):
-                self.add("inputs", "每個問題需要名稱和設定")
-                continue
-            self.check_unknown_keys(question, frozenset({"label", "default"}), f"inputs.{name}")
-            if not isinstance(question.get("label"), str) or not isinstance(question.get("default", ""), str):
-                self.add(f"inputs.{name}", "問題及預設值必須是文字")
-        variables = set(map(str, inputs))
+    def level(self, data, variables, level_name=""):
         enter = data.get("enter", [])
         if not isinstance(enter, list):
             self.add("enter", "前置步驟必須是清單")
@@ -316,7 +291,7 @@ class _Validator:
         if not isinstance(items, dict):
             self.add("items", "缺少 items 區塊（說明要處理哪幾筆）")
         else:
-            self.check_unknown_keys(items, ITEMS_KEYS, "items")
+            self.check_unknown_keys(items, ITEMS_KEYS | ({"values"} if level_name else set()), "items")
             from_kind = items.get("from")
             if not isinstance(from_kind, str) or from_kind not in ("page", "list"):
                 self.add("items.from", "items.from 只能是 page 或 list")
@@ -337,7 +312,15 @@ class _Validator:
                 self.check_more(items.get("more"), "items.more")
             elif from_kind == "list":
                 source = items.get("source")
-                if not isinstance(source, dict):
+                if level_name:
+                    rows = items.get("values")
+                    if not isinstance(rows, list) or not all(isinstance(r, dict) and
+                            all(isinstance(k, str) for k in r) for r in rows) or source is not None:
+                        self.add("items.values", "內層清單需要固定的欄位與值")
+                    else:
+                        for row in rows:
+                            item_fields.update(row)
+                elif not isinstance(source, dict):
                     self.add("items.source", "from: list 需要設定 source")
                 else:
                     self.check_unknown_keys(source, SOURCE_KEYS, "items.source")
@@ -354,7 +337,7 @@ class _Validator:
                             self.add("items.hosts", "整欄網址需要先確認所有網站主機")
                     else:
                         self.check_url(items.get("url"), "items.url", allow_vars=True)
-                elif not data.get("start"):
+                elif not level_name and not data.get("start"):
                     self.add("items.url", "from: list 需要設定 url 樣板或起點網頁")
                 fields_raw = items.get("fields")
                 if isinstance(fields_raw, dict):
@@ -392,7 +375,7 @@ class _Validator:
                 self.check_url(start.get("url"), "start.url", allow_vars=True)
                 if isinstance(start.get("url"), str):
                     self.check_template_vars(start["url"], "start.url", variables)
-        elif from_kind == "page" or enter:
+        elif not level_name and (from_kind == "page" or enter):
             self.add("start", "from: page 需要設定 start.url")
 
         # pick
@@ -489,26 +472,82 @@ class _Validator:
                         self.add("pick.only_new", "only_new 必須是物件（例如 {retry_failed: true}）")
                     else:
                         self.check_unknown_keys(only_new, ONLY_NEW_KEYS, "pick.only_new")
+                        if type(only_new.get("check_children", True)) is not bool:
+                            self.add("pick.only_new.check_children", "請填入布林值")
                         if "retry_failed" in only_new and not isinstance(only_new["retry_failed"], bool):
                             self.add("pick.only_new.retry_failed", "retry_failed 必須是 true 或 false")
 
         # each
         each = data.get("each")
-        if variables & item_fields:
+        if self.names & item_fields:
             self.add("inputs", "問題名稱不能與清單欄位重複")
         all_fields = item_fields | variables
-        tables = {}
+        if level_name:
+            all_fields.add(level_name + ".序號")
+        self.names.update(item_fields)
+        if not self.actions(each, all_fields, from_kind, "each"):
+            self.add("each", "each 至少要包含一個 read、read_table 或 download 動作")
+        return all_fields, from_kind
+
+
+    def actions(self, each, all_fields, from_kind, path):
+        tables = self.tables
         has_work = False
         if not isinstance(each, list) or not each:
-            self.add("each", "each 至少要包含一個 read、read_table 或 download 動作")
+            self.add(path, "步驟需要非空白清單")
         else:
             for idx, entry in enumerate(each):
-                ep = f"each[{idx}]"
+                ep = f"{path}[{idx}]"
+                if isinstance(entry, dict) and "when" in entry:
+                    self.check_unknown_keys(entry, {"when", "steps", "else"}, ep)
+                    cond = entry["when"]
+                    if not isinstance(cond, dict):
+                        self.add(ep, "when 需要條件")
+                    elif set(cond) in ({"exists"}, {"not_exists"}):
+                        css = next(iter(cond.values()))
+                        if not isinstance(css, str) or not css.strip():
+                            self.add(ep, "條件需要選擇器")
+                    elif (set(cond) != COND_KEYS or not isinstance(cond["field"], str)
+                          or cond["field"] not in all_fields or not isinstance(cond["op"], str)
+                          or cond["op"] not in ALL_OPS):
+                        self.add(ep, "條件欄位或運算子無效")
+                    elif cond["op"] in ("regex", "not_regex") and check_regex(cond["value"]):
+                        self.add(ep, "正規表示式無效")
+                    # 兩支都從進入 when 前的欄位開始。只有同層互斥的 read 能共用輸出欄。
+                    before = all_fields.copy()
+                    outer = self.alternatives
+                    has_work |= self.actions(entry.get("steps"), all_fields, from_kind, ep + ".steps")
+                    if "else" in entry:
+                        self.alternatives = outer | ((all_fields - before) & self.read_types.keys())
+                        visible = before.copy()
+                        has_work |= self.actions(entry["else"], visible, from_kind, ep + ".else")
+                        self.alternatives = outer
+                        all_fields.update(visible)
+                    continue
                 if not isinstance(entry, dict) or len(entry) != 1:
                     self.add(ep, "each 的每一項只能設定一個動作")
                     continue
                 kind, spec = next(iter(entry.items()))
-                if kind in STEP_KEYS:
+                if isinstance(spec, dict) and kind in ("download", "read_table") and type(spec.get("optional", False)) is not bool:
+                    self.add(ep, "optional 必須是布林值")
+                if kind == "for_each":
+                    has_work = True
+                    if not isinstance(spec, dict):
+                        self.add(ep, "for_each 需要設定")
+                        continue
+                    self.check_unknown_keys(spec, {"name", "items", "pick", "each", "enter", "empty"}, ep)
+                    name = spec.get("name")
+                    if not isinstance(name, str) or not name.strip() or name in self.names:
+                        self.add(ep, "清單名稱不能空白或重複")
+                        continue
+                    if spec.get("empty", "ok") not in ("ok", "fail"):
+                        self.add(ep, "empty 只能是 ok 或 fail")
+                    self.names.add(name)
+                    prefix = self.prefix
+                    self.prefix += ep + ".for_each."
+                    tables[name], _ = self.level(spec, all_fields, name)
+                    self.prefix = prefix
+                elif kind in STEP_KEYS:
                     self.check_step(kind, spec, f"{ep}.{kind}", all_fields)
                 elif kind == "read_table":
                     has_work = True
@@ -536,10 +575,16 @@ class _Validator:
                         self.add(f"{ep}.read", "read 至少要定義一個欄位")
                         continue
                     for rname, rspec in spec.items():
-                        self.check_field_spec(rspec, f"{ep}.read.{rname}")
-                        if rname in all_fields:
+                        kind_name = self.check_field_spec(rspec, f"{ep}.read.{rname}")
+                        signature = (kind_name, rspec.get("format") if isinstance(rspec, dict) else None)
+                        if rname in self.alternatives and rname not in all_fields:
+                            if self.read_types[rname] != signature:
+                                self.add(f"{ep}.read.{rname}", f"兩個分支的「{rname}」型別與格式必須相同")
+                        elif rname in self.names:
                             self.add(f"{ep}.read.{rname}", f"欄位「{rname}」重複")
+                        self.read_types.setdefault(rname, signature)
                         all_fields.add(str(rname))
+                        self.names.add(str(rname))
                 elif kind == "download":
                     has_work = True
                     if not isinstance(spec, dict):
@@ -560,6 +605,13 @@ class _Validator:
                         self.add(f"{ep}.download.field", "download.field 必須是文字")
                     elif has_field and from_kind == "page" and spec["field"] not in all_fields:
                         self.add(f"{ep}.download.field", f"欄位「{spec['field']}」不存在")
+                    if "folder" in spec:
+                        folder = spec["folder"]
+                        if (not isinstance(folder, str) or DRIVE_RE.match(folder) or "\\" in folder
+                                or any(part.strip() in ("", ".", "..") for part in folder.split("/"))):
+                            self.add(ep, "資料夾需為相對路徑，不能包含 ..")
+                        else:
+                            self.check_template_vars(folder, ep + ".folder", all_fields)
                     if "filename" in spec and spec["filename"] is not None:
                         if not isinstance(spec["filename"], str):
                             self.add(f"{ep}.download.filename", "filename 必須是文字")
@@ -571,8 +623,47 @@ class _Validator:
                     hint = difflib.get_close_matches(str(kind), ["open", "read", "download"], n=1, cutoff=0.5)
                     sug = f"你是不是想寫「{hint[0]}」？" if hint else "可用動作：open、read、download"
                     self.add(f"{ep}.{kind}", f"不認得的動作「{kind}」", sug)
-            if not has_work:
-                self.add("each", "each 至少要包含一個 read、read_table 或 download 動作")
+        return has_work
+
+    def validate_dict(self, data: Any) -> BatchFlow | None:
+        if not isinstance(data, dict):
+            self.add("", "流程檔最外層必須是鍵值物件", line=1)
+            return None
+
+        self.check_unknown_keys(data, TOP_KEYS, "")
+
+        # webrelay
+        if type(data.get("webrelay")) is not int or data.get("webrelay") != 1:
+            self.add("webrelay", "webrelay 版本必須是 1", "請加上 webrelay: 1")
+
+        # id
+        fid = data.get("id")
+        if not isinstance(fid, str) or not FLOW_ID_RE.match(fid):
+            self.add("id", "id 必須是 12 碼小寫英數字", "例如：k3v9q2m7x4pd（存檔時也可由工具自動產生）")
+
+        # description
+        if "description" in data and data["description"] is not None and not isinstance(data["description"], str):
+            self.add("description", "description 必須是文字")
+
+        # system
+        if data.get("system") != "web":
+            self.add("system", "0.5.0 的 system 必須是 web", "請寫 system: web")
+
+        inputs = data.get("inputs", {})
+        if not isinstance(inputs, dict):
+            self.add("inputs", "inputs 必須是物件")
+            inputs = {}
+        for name, question in inputs.items():
+            if not isinstance(name, str) or not isinstance(question, dict):
+                self.add("inputs", "每個問題需要名稱和設定")
+                continue
+            self.check_unknown_keys(question, frozenset({"label", "default"}), f"inputs.{name}")
+            if not isinstance(question.get("label"), str) or not isinstance(question.get("default", ""), str):
+                self.add(f"inputs.{name}", "問題及預設值必須是文字")
+        variables = set(map(str, inputs))
+        self.names.update(variables)
+        all_fields, from_kind = self.level(data, variables)
+        tables = self.tables
 
         # output
         output = data.get("output")
@@ -582,9 +673,9 @@ class _Validator:
             else:
                 self.check_unknown_keys(output, OUTPUT_KEYS, "output")
                 extra = output.get("tables", [])
-                sheets = {"data"}
-                if not isinstance(extra, list) or (extra and not output.get("table")):
-                    self.add("output.tables", "明細工作表需搭配主表")
+                sheets = {"data"} if output.get("table") else set()
+                if not isinstance(extra, list):
+                    self.add("output.tables", "明細工作表必須是清單")
                 else:
                     for i, t in enumerate(extra):
                         path = f"output.tables[{i}]"
@@ -655,6 +746,9 @@ class _Validator:
                 self.check_unknown_keys(run, RUN_KEYS, "run")
                 if run.get("between_items", "reload") not in ("stay", "reload"):
                     self.add("run.between_items", "只能是 stay 或 reload")
+                for key in ("trial_inner", "confirm_above"):
+                    if key in run and (type(run[key]) is not int or run[key] < 0):
+                        self.add("run." + key, "請填入 0 以上的整數")
                 if "trial" in run and (not isinstance(run["trial"], int) or isinstance(run["trial"], bool) or run["trial"] < 0):
                     self.add("run.trial", "trial 必須是 0 以上的整數")
                 if "stop_after_failures" in run and (not isinstance(run["stop_after_failures"], int) or isinstance(run["stop_after_failures"], bool) or run["stop_after_failures"] < 1):
