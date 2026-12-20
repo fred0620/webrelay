@@ -7,6 +7,10 @@
 PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`，實作多層收集與 J6、J7 測試場。完成後開 PR 等驗收，介面留給 5d。
 5c 測試先行。tests/test_collect_levels.py 涵蓋 A31–A38，實作前 8 個情境失敗。
 
+### PR #33 多層收集（5c 開發中）
+
+`for_each`、`when`、選用步驟與各層進度沿用 5b 的 Level 和等待邏輯。內層計畫分批附加，結果逐筆同步，按清單名稱及完整辨認鍵路徑續跑。J6、J7 在測試場 25、26。新增驗收見 tests/test_collect_levels.py。第三層強制終止、單檔重跑、只抓新報告與分頁延遲更新已分別驗證，全套與 bench 待記錄。
+
 ### PR #30 局部更新時讀取舊資料（已合併）
 
 [複驗 847ee21](https://github.com/fred0620/webrelay/pull/30#issuecomment-7881885907) 發現快照會漏掉 `aria-busy` 區域內仍會被收集的結果。`d9bd373` 先重現（4 失敗、1 通過），`aa0665a` 修正並補測開放式 Shadow DOM，新增 6 例均通過。

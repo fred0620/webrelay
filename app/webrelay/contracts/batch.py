@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Protocol, runtime_checkable
 
 FieldType = Literal["text", "number", "integer", "date"]
-ItemStatus = Literal["pending", "running", "ok", "failed", "skipped", "undecided"]
+ItemStatus = Literal["pending", "running", "ok", "failed", "skipped", "undecided", "partial"]
 FromKind = Literal["page", "list"]
 PickMode = Literal["all", "rules", "ask"]
 MatchMode = Literal["all", "any"]
@@ -141,6 +141,7 @@ class ItemsSpec:
     source: ListSource | None = None
     url: str | None = None
     key: list[str] = field(default_factory=list)
+    values: list[dict[str, Any]] | None = None
     hosts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -155,6 +156,8 @@ class ItemsSpec:
             if self.more is not None:
                 out["more"] = self.more.to_dict()
         else:
+            if self.values is not None:
+                out["values"] = self.values
             if self.source is not None:
                 out["source"] = self.source.to_dict()
             if self.url is not None:
@@ -181,6 +184,7 @@ class ItemsSpec:
             source=ListSource.from_dict(source_raw) if isinstance(source_raw, dict) else None,
             url=data.get("url"),
             key=list(data.get("key") or []),
+            values=data.get("values"),
             hosts=list(data.get("hosts") or []),
         )
 
@@ -218,13 +222,15 @@ class OrderSpec:
 @dataclass
 class OnlyNewSpec:
     retry_failed: bool = False
+    check_children: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        return {"retry_failed": bool(self.retry_failed)}
+        return {"retry_failed": bool(self.retry_failed),
+                **({} if self.check_children else {"check_children": False})}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "OnlyNewSpec":
-        return cls(retry_failed=bool(data.get("retry_failed", False)))
+        return cls(retry_failed=bool(data.get("retry_failed", False)), check_children=data.get("check_children", True))
 
 
 @dataclass
@@ -300,12 +306,16 @@ class DownloadAction:
     then: Literal["download", "same", "tab", "none"] = "download"
     all: bool = False
     empty: str = "fail"
+    folder: str | None = None
+    optional: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"download": _clean_dict({
             "css": self.css,
             "field": self.field,
             "filename": self.filename,
+            "optional": self.optional or None,
+            "folder": self.folder,
             "all": self.all or None,
             "empty": self.empty if self.empty == "ok" else None,
             "then": self.then,
@@ -317,6 +327,7 @@ class DownloadAction:
             css=data.get("css"),
             field=data.get("field"),
             filename=data.get("filename"),
+            folder=data.get("folder"), optional=data.get("optional", False),
             all=data.get("all", False),
             empty=data.get("empty", "fail"),
             then=data.get("then") or "download",
@@ -336,6 +347,7 @@ class PageStep:
     no_data: str | None = None
     message: str | None = None
     title: str | None = None
+    optional: bool = False
 
     def to_dict(self):
         return {self.kind: {k: v for k, v in vars(self).items()
@@ -356,13 +368,76 @@ class Level:
     enter: list[PageStep] = field(default_factory=list)
     each: list[EachAction] = field(default_factory=list)
 
+    optional: bool = False
+    empty: str = "ok"
+
     def to_dict(self):
+        if self.each:
+            return {"for_each": _clean_dict({
+                "name": self.name, "items": self.items.to_dict(), "pick": self.pick.to_dict(),
+                "each": [step.to_dict() for step in self.each],
+                "enter": [step.to_dict() for step in self.enter],
+                "empty": self.empty if self.empty != "ok" else None,
+            })}
         data = self.items.to_dict()
+        if self.optional:
+            data["optional"] = True
         data.pop("from")
         return {"read_table": {"name": self.name, **data}}
 
 
-EachAction = OpenAction | ReadAction | DownloadAction | PageStep | Level
+@dataclass
+class When:
+    condition: dict[str, Any]
+    steps: list[EachAction]
+    otherwise: list[EachAction]
+
+    def to_dict(self):
+        return _clean_dict({"when": self.condition, "steps": [s.to_dict() for s in self.steps],
+                            "else": [s.to_dict() for s in self.otherwise]})
+
+
+EachAction = OpenAction | ReadAction | DownloadAction | PageStep | Level | When
+
+
+def walk_actions(actions, *, nested=False):
+    for action in actions:
+        if isinstance(action, When):
+            yield from walk_actions(action.steps, nested=nested)
+            yield from walk_actions(action.otherwise, nested=nested)
+        else:
+            yield action
+            if nested and isinstance(action, Level):
+                yield from walk_actions(action.each, nested=True)
+
+
+def parse_actions(actions):
+    each: list[EachAction] = []
+    for entry in actions:
+        if not isinstance(entry, dict):
+            continue
+        if "open" in entry:
+            each.append(OpenAction.from_dict(entry["open"]))
+        elif "read" in entry:
+            each.append(ReadAction.from_dict(entry["read"]))
+        elif "download" in entry:
+            each.append(DownloadAction.from_dict(entry["download"]))
+        elif "read_table" in entry:
+            table = entry["read_table"]
+            each.append(Level(name=table["name"], items=ItemsSpec.from_dict(table),
+                              optional=table.get("optional", False)))
+        elif "for_each" in entry:
+            level = entry["for_each"]
+            each.append(Level(name=level["name"], items=ItemsSpec.from_dict(level["items"]),
+                              pick=PickSpec.from_dict(level.get("pick", {})),
+                              enter=[PageStep.from_dict(e) for e in level.get("enter", [])],
+                              each=parse_actions(level["each"]), empty=level.get("empty", "ok")))
+        elif "when" in entry:
+            each.append(When(entry["when"], parse_actions(entry["steps"]),
+                             parse_actions(entry.get("else", []))))
+        else:
+            each.append(PageStep.from_dict(entry))
+    return each
 
 
 @dataclass
@@ -416,6 +491,8 @@ class OutputSpec:
 @dataclass
 class RunSpec:
     trial: int = 3
+    trial_inner: int = 2
+    confirm_above: int = 500
     stop_after_failures: int = 3
     delay_ms: int = 0
     between_items: str = "reload"
@@ -423,6 +500,8 @@ class RunSpec:
     def to_dict(self) -> dict[str, Any]:
         return {
             "trial": int(self.trial),
+            "trial_inner": self.trial_inner,
+            "confirm_above": self.confirm_above,
             "stop_after_failures": int(self.stop_after_failures),
             "delay_ms": int(self.delay_ms),
             **({"between_items": "stay"} if self.between_items == "stay" else {}),
@@ -431,6 +510,7 @@ class RunSpec:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RunSpec":
         return cls(
+            trial_inner=data.get("trial_inner", 2), confirm_above=data.get("confirm_above", 500),
             trial=3 if data.get("trial") is None else int(data["trial"]),
             stop_after_failures=3 if data.get("stop_after_failures") is None else int(data["stop_after_failures"]),
             between_items=data.get("between_items", "reload"),
@@ -462,7 +542,7 @@ class BatchFlow(Level):
             if k and k not in seen:
                 seen.add(k)
                 names.append(k)
-        for action in self.each:
+        for action in walk_actions(self.each):
             if isinstance(action, ReadAction):
                 for k in action.fields:
                     if k not in seen:
@@ -472,7 +552,7 @@ class BatchFlow(Level):
 
     def field_types(self) -> dict[str, FieldType]:
         types: dict[str, FieldType] = {k: v.type for k, v in self.items.fields.items()}
-        for action in self.each:
+        for action in walk_actions(self.each):
             if isinstance(action, ReadAction):
                 for k, v in action.fields.items():
                     types[k] = v.type
@@ -499,21 +579,7 @@ class BatchFlow(Level):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "BatchFlow":
-        each: list[EachAction] = []
-        for entry in data.get("each") or []:
-            if not isinstance(entry, dict):
-                continue
-            if "open" in entry:
-                each.append(OpenAction.from_dict(entry["open"]))
-            elif "read" in entry:
-                each.append(ReadAction.from_dict(entry["read"]))
-            elif "download" in entry:
-                each.append(DownloadAction.from_dict(entry["download"]))
-            elif "read_table" in entry:
-                table = entry["read_table"]
-                each.append(Level(name=table["name"], items=ItemsSpec.from_dict(table)))
-            else:
-                each.append(PageStep.from_dict(entry))
+        each = parse_actions(data.get("each") or [])
         start_raw = data.get("start")
         output_raw = data.get("output")
         return cls(
@@ -573,6 +639,8 @@ class ItemResult:
     index: int
     key: str = ""
     key_values: list[str] = field(default_factory=list)
+    path: list[str] = field(default_factory=list)
+    levels: list[str] = field(default_factory=list)
     status: ItemStatus = "pending"
     reason: str | None = None
     values: dict[str, Any] = field(default_factory=dict)
@@ -592,6 +660,8 @@ class ItemResult:
             "key_values": list(self.key_values),
             "status": self.status,
         }
+        if self.path:
+            out.update(path=self.path, levels=self.levels)
         if self.reason:
             out["reason"] = self.reason
         if self.values:
@@ -626,6 +696,7 @@ class ItemResult:
             index=int(data.get("index", 0)),
             key=str(data.get("key", "")),
             key_values=[str(v) for v in (data.get("key_values") or [])],
+            path=data.get("path", []), levels=data.get("levels", []),
             status=data.get("status") or "pending",
             reason=data.get("reason"),
             values={k: date.fromisoformat(v) if k in data.get("date_fields", []) else v
@@ -690,6 +761,8 @@ class QueryScope:
     rows: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
     no_data: list[str] = field(default_factory=list)
+    allow_empty: bool = False
+    optional_only: bool = True
 
 
 @runtime_checkable
@@ -703,6 +776,12 @@ class BatchDriver(Protocol):
                   note: Callable[[str], None] | None = None) -> str:
         """targets 是後面要讀的區塊，等查詢結果出現才回傳。讀到的內容和查詢前一樣時，用 note 說明。"""
         ...
+
+    def exists(self, css: str, *, item: Item | None = None, frame: str | None = None,
+               timeout: float = 0) -> bool: ...
+
+    def inner_list(self, spec: ItemsSpec, *, item: Item | None = None,
+                   on_timeout: Callable[[str], str] | None = None): ...
 
     def collect_detail(self, spec: ItemsSpec, *, item: Item | None = None,
                        on_timeout: Callable[[str], str] | None = None) -> Iterator[CollectedBatch]: ...

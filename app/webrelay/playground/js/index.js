@@ -25,6 +25,8 @@
     { num: "22", title: "逐筆查詢公司", desc: "結果另開視窗。輸入 NONE 測試查無資料，lose=1 會在查詢後重設表單。", href: "22-form.html" },
     { num: "23", title: "月營收與附件", desc: "每家公司有十二個月的營收與六份附件。代碼 MISS 缺少淨值。", href: "23-company.html" },
     { num: "24", title: "慢速翻頁", desc: "網址先變，資料稍後才更新。delay=7000 可測試等候七秒。", href: "24-slow-pages.html" },
+    { num: "25", title: "公司、報告與附件", desc: "J6 每家公司四份報告，每份報告三個附件。", href: "25-levels.html" },
+    { num: "26", title: "公告與查核意見", desc: "J7 輸入 A 或 B，比較不同的分頁與附件。", href: "26-optional.html" },
   ];
 
   document.addEventListener("DOMContentLoaded", () => {

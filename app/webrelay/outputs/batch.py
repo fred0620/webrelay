@@ -19,7 +19,7 @@ from openpyxl.cell import Cell, WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from ..contracts.batch import BatchFlow, ItemResult, Level
+from ..contracts.batch import BatchFlow, ItemResult, Level, ReadAction, walk_actions
 from ..contracts.errors import UserError
 from ..filenames import clean_filename, unique_path
 from ..rules.clean import normalize_text
@@ -31,6 +31,7 @@ STATUS_LABELS = {
     "running": "執行中",
     "ok": "成功",
     "failed": "失敗",
+    "partial": "部分完成",
     "skipped": "已略過",
     "undecided": "無法判斷",
 }
@@ -138,9 +139,12 @@ def _validate_level1_template(path: Path) -> None:
 
 
 def _write_details(wb, flow, details):
+    types = flow.field_types()
+    for action in walk_actions(flow.each, nested=True):
+        if isinstance(action, (Level, ReadAction)):
+            fields = action.items.fields if isinstance(action, Level) else action.fields
+            types.update({name: spec.type for name, spec in fields.items()})
     for sheet in flow.output.tables:
-        level = next(a for a in flow.each if isinstance(a, Level) and a.name == sheet.source)
-        types = {**flow.field_types(), **{k: f.type for k, f in level.items.fields.items()}}
         ws = wb.create_sheet(sheet.sheet)
         ws.freeze_panes = "A2"
         header = dict(zip(sheet.columns, sheet.columns))

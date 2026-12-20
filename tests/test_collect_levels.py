@@ -2,12 +2,11 @@
 import json
 import multiprocessing
 import os
-from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
 
-from test_web_collect import _run_steps, _steps, collector, demo_url
+from test_web_collect import _run_steps, _steps, _custom, collector, demo_url, query_site
 from webrelay.contracts.batch import CollectedBatch
 from webrelay.contracts.driver import DriverError
 from webrelay.outputs.batch import write_batch_table
@@ -115,13 +114,16 @@ def test_a33(tmp_path):
     assert "A_報名3_3_1_x.pdf" not in calls
     for file in ["items", "plan"]:
         records = [json.loads(line) for line in (tmp_path / f"one/{file}.jsonl").read_text().splitlines()]
-        assert any(r["path"] == ["A", "報名1", "檔名1"] for r in records)
+        assert any(r["path"] == ["a", "報名1", "檔名1"] for r in records)
     retry = Site(tmp_path, reports=4)
     result = _run_steps(retry, tmp_path, _steps(FAKE), run="retry",
                         rerun_failed_from=tmp_path / "one/items.jsonl")
     assert retry.visits == ["報名1"]
     assert (tmp_path / "calls").read_text().splitlines()[len(calls):] == ["B_報名1_1_2_x.pdf"]
     assert result.ok == 2
+    expected = {f"{c}/報名{i}/{c}_報名{i}_{i}_{j}_x.pdf"
+                for c, n in [("A", 2), ("B", 3)] for i in range(1, n + 1) for j in range(1, 4)}
+    assert {p.relative_to(tmp_path).as_posix() for p in tmp_path.glob("*/*/*.pdf")} == expected
     for p in tmp_path.glob("*/*/*.pdf"):
         assert p.read_text() == p.name
 
@@ -210,3 +212,171 @@ def test_a36(collector, demo_url, tmp_path):
 def test_bad_folder(folder):
     assert isinstance(validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\n" +
                                FAKE.replace("{代碼}/{報名}", folder)), list)
+
+
+@pytest.mark.parametrize("trigger", ["open", "click"])
+def test_inner_tab_default_results(collector, query_site, tmp_path, trigger):
+    query_site.pages["/next"] = """<ul aria-busy=true><li><b>OLD</b></li></ul>
+    <script>setTimeout(() => {
+      document.querySelector("b").textContent = "CURRENT";
+      document.querySelector("ul").removeAttribute("aria-busy");
+    }, 1300)</script>"""
+    flow = _custom(query_site, '<div><a target="_blank" href="/next">Report</a></div>', """
+  - for_each:
+      name: 報告
+      items: {from: page, row: div, fields: {報名: {css: a}}, key: [報名]}
+      each:
+        - TRIGGER: {css: a, then: tab}
+        - for_each:
+            name: 附件
+            items: {from: page, row: li, fields: {檔名: {css: b}}, key: [檔名]}
+            each:
+              - read: {文字: {css: b}}
+""".replace("TRIGGER", trigger))
+    result = _run_steps(collector, tmp_path, flow, "A")
+    leaf = result.results[0].children["報告"][0].children["附件"][0]
+    assert (leaf.values["報名"], leaf.values["檔名"], leaf.values["文字"]) == ("Report", "CURRENT", "CURRENT")
+    assert len(collector.page.context.pages) == 1
+
+
+def test_inner_enter_same_page(collector, query_site, tmp_path):
+    flow = _custom(query_site, """<section><b>A</b><input><p><i>OLD</i></p></section>
+      <section><b>B</b><input><p><i>OLD</i></p></section><script>
+        for (const s of document.querySelectorAll("section")) {
+          s.querySelector("input").oninput = async e => {
+            await wait(.9); s.querySelector("i").textContent = e.target.value;
+          };
+        }</script>""", """
+  - for_each:
+      name: 報告
+      items: {from: page, row: section, fields: {報名: {css: b}}, key: [報名]}
+      each:
+        - for_each:
+            name: 附件
+            enter:
+              - fill: {css: input, value: "{代碼}{報名}"}
+            items: {from: page, row: p, fields: {檔名: {css: i}}, key: [檔名]}
+            each:
+              - read: {文字: {css: i}}
+""")
+    result = _run_steps(collector, tmp_path, flow, "X")
+    assert [r.children["附件"][0].values["文字"] for r in result.results[0].children["報告"]] == ["XA", "XB"]
+
+
+def test_a37_stop_then_confirm(tmp_path):
+    site = Site(tmp_path, reports=1, files=700)
+    body = FAKE.split("              - download")[0] + "              - read: {文字: {css: i}}"
+    flow = _steps(body)
+    first = _run_steps(site, tmp_path, flow, "A")
+    assert first.status == "stopped" and "702" in first.stop_reason
+    questions = []
+    second = _run_steps(site, tmp_path, flow, resume=True,
+                        callbacks={"on_confirm_count": lambda n: questions.append(n) or "繼續到 2000 筆"})
+    assert questions == [702]
+    assert len(second.results[0].children["報告"][0].children["附件"]) == 700
+
+
+def test_fixed_pick_when(tmp_path):
+    flow = _steps(ROOT.replace("URL", "https://example.org") + """
+  - for_each:
+      name: 年份
+      items: {from: list, values: [{年: "2024"}, {年: "2025"}, {年: "2026"}], key: [年]}
+      pick: {mode: rules, where: [{field: 年, op: contains, value: "20"}], order: {by: 年, desc: true}, limit: 2}
+      each:
+        - when: {field: 年, op: is, value: "2026"}
+          steps:
+            - read: {新: {css: b}}
+          else:
+            - read: {舊: {css: i}}
+""")
+    result = _run_steps(Site(tmp_path), tmp_path, flow, "A")
+    a, b = result.results[0].children["年份"]
+    assert (a.values["年"], a.values["新"], b.values["年"], b.values["舊"]) == ("2026", "X", "2025", "X")
+
+
+def test_inner_empty_trial(tmp_path):
+    flow = _steps(FAKE)
+    res = _run_steps(Site(tmp_path, files=0), tmp_path, flow, "A")
+    assert res.results[0].children["報告"][0].notes == ["附件 0 筆"]
+    flow.each[0].each[-1].empty = "fail"
+    res = _run_steps(Site(tmp_path, files=0), tmp_path, flow, "A", run="fail")
+    assert res.partial == 1 and all(r.status == "failed" for r in res.results[0].children["報告"])
+    trial = _run_steps(Site(tmp_path, reports=4), tmp_path, flow, "A", trial=True, run="trial")
+    assert [len(r.children["附件"]) for r in trial.results[0].children["報告"]] == [2, 2]
+
+
+def test_resume_preserves_details(collector, demo_url, tmp_path):
+    flow = _steps(ROOT.replace("URL", demo_url + "/demo/25-levels.html") + """
+  - fill: {css: "#code", value: "{代碼}"}
+  - for_each:
+      name: 報告
+      items: {from: page, row: "#reports li", fields: {報名: {css: a}}, key: [報名]}
+      pick: {limit: 1}
+      each:
+        - open: {css: a, then: tab}
+        - read_table: {name: 明細, row: "#files li", fields: {檔名: {css: a}}}
+""")
+    _run_steps(collector, tmp_path, flow, "A")
+    resumed = _run_steps(collector, tmp_path, flow, resume=True)
+    detail = resumed.results[0].children["報告"][0].children["明細"]
+    assert [r.values["檔名"] for r in detail] == ["F1.pdf", "F2.pdf", "F3.pdf"]
+
+
+def test_trial_history_every_level(tmp_path):
+    from webrelay.engine.batch_run import commit_trial_history
+    trial = _run_steps(Site(tmp_path), tmp_path, _steps(FAKE), "AB", trial=True)
+    keys = []
+    commit_trial_history("aabbccddeeff", trial, lambda _, key, status: keys.append(key))
+    assert len(set(keys)) == 2 + 4 + 8
+
+
+def test_missing_optional_after_query(collector, query_site, tmp_path, monkeypatch):
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", 3)
+    flow = _custom(query_site, "", """
+  - fill: {css: "#code", value: "{代碼}"}
+  - download: {css: "a", optional: true}
+""")
+    res = _run_steps(collector, tmp_path, flow, "A")
+    assert res.ok == 1 and "略過" in res.results[0].notes[0], res
+
+
+def test_optional_download_waits_for_update(collector, query_site, tmp_path):
+    flow = _custom(query_site, """<a download="test.pdf" href="data:application/pdf,OLD">pdf</a>
+      <script>code.oninput = async () => {
+        await wait(.9); document.querySelector("a").href = "data:application/pdf," + code.value;
+      };</script>""", """
+  - fill: {css: "#code", value: "{代碼}"}
+  - download: {css: a, filename: "{代碼}.pdf", optional: true}
+""")
+    _run_steps(collector, tmp_path, flow, "AB")
+    assert [(tmp_path / f"{c}.pdf").read_bytes() for c in "AB"] == [b"A", b"B"]
+
+
+def test_confirm_before_processing_leaf_batch(tmp_path):
+    flow = _steps(FAKE)
+    flow.run.confirm_above = 3
+    asked = []
+    result = _run_steps(Site(tmp_path), tmp_path, flow, "A",
+                        callbacks={"on_confirm_count": lambda n: asked.append(n) or "停止"})
+    assert asked == [6] and result.status == "stopped" and not (tmp_path / "calls").exists()
+
+
+def test_unreadable_when_not_false(tmp_path):
+    body = ROOT.replace("URL", "https://example.org") + """
+  - read: {金額: {css: b, type: number}}
+  - when: {field: 金額, op: gt, value: 0}
+    steps:
+      - read: {正值: {css: b}}
+    else:
+      - read: {其他: {css: b}}
+"""
+    result = _run_steps(Site(tmp_path), tmp_path, _steps(body), "A")
+    assert result.failed == 1 and "其他" not in result.results[0].values
+
+
+def test_folder_validation_with_valid_flow():
+    assert _steps(FAKE).each[0].name == "報告"
+    for bad in ["a/../b", "/root", "C:/abs", "../abc", "a\\b"]:
+        body = FAKE.replace('"{代碼}/{報名}"', "'" + bad + "'")
+        problems = validate("webrelay: 1\nid: aabbccddeeff\nsystem: web\n" + body)
+        assert any("資料夾" in p.message for p in problems)
