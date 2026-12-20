@@ -1392,3 +1392,17 @@ def test_query_busy_at_deadline(collector, query_site, tmp_path, monkeypatch, ch
     result = _run_steps(collector, tmp_path, flow, "A")
     assert result.ok == 1 and result.results[0].values["公司"] == "OLD"
     assert note in result.results[0].notes
+
+
+def test_query_busy_shadow_host_at_deadline(collector, query_site, tmp_path, monkeypatch):
+    monkeypatch.setattr("webrelay.drivers.web_collect.PAGE_TIMEOUT", 1.5)
+    flow = _custom(query_site, """<section id=panel></section><script>
+      const root = panel.attachShadow({mode: "open"});
+      root.innerHTML = "<b id=n>OLD</b>";
+      code.oninput = () => {
+        panel.setAttribute("aria-busy", "true");
+        root.querySelector("#n").textContent = code.value;
+      };</script>""", _FILL + '  - read: {公司: {css: "#n"}}')
+    result = _run_steps(collector, tmp_path, flow, "A")
+    assert result.ok == 1 and result.results[0].values["公司"] == "A"
+    assert "等待逾時，網頁仍在更新" in result.results[0].notes

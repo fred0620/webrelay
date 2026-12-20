@@ -540,6 +540,14 @@
     return (h >>> 0).toString(16);
   }
 
+  function queryBusy(el) {
+    // closest 不會越過 ShadowRoot，繼續往宿主及其祖先檢查。
+    for (let node = el; node; node = node.getRootNode().host) {
+      if (node.closest('[aria-busy="true" i]')) return true;
+    }
+    return false;
+  }
+
   // 只比較後面要讀的欄位、明細列與連結，逐個元素記錄。相同文字的附件也要檢查網址。
   function querySnapshot({fields, rows, links, noData}, identity) {
     const visible = el => !isRowHidden(el) && el.getClientRects().length &&
@@ -547,13 +555,19 @@
     const empty = noData.some(css => queryAllDeep(css).some(visible));
     const blocks = {};
     const root = identity ? findRow(identity) : document;
-    if (!root) return {blocks, empty};
+    let busy = false;
+    if (!root) return {blocks, empty, busy};
     const add = (name, elements, attr) => {
       const entries = [];
       for (const el of elements) {
         if (!el || el.type === "password") continue;
         const text = resolveAttr(el);
-        if (el.closest('[aria-busy="true"]') || /^(載入中|查詢中|loading)[.…。]*$/i.test(text)) continue;
+        // 忙碌中的舊值仍會被讀取，必須保留在快照中才能比對及寫備註。
+        if (queryBusy(el)) busy = true;
+        if (/^(載入中|查詢中|loading)[.…。]*$/i.test(text)) {
+          busy = true;
+          continue;
+        }
         const data = [text, resolveAttr(el, "href")];
         if (attr && attr !== "href") data.push(resolveAttr(el, attr));
         for (const link of el.querySelectorAll("a[href]")) data.push(resolveAttr(link, "href"));
@@ -564,9 +578,9 @@
     // 欄位和 readFields 讀同一個元素；明細列和 collectBatch 用同樣的條件。
     fields.forEach(([css, attr], i) => add("field" + i,
       [css ? queryAllDeep(css, root)[0] : root === document ? document.body : root], attr));
-    rows.forEach((css, i) => add("row" + i, queryAllDeep(css, root).filter(el => isDataRow(el) && visible(el))));
-    links.forEach((css, i) => add("link" + i, queryAllDeep(css, root).filter(visible)));
-    return {blocks, empty};
+    rows.forEach((css, i) => add("row" + i, queryAllDeep(css, root).filter(isDataRow)));
+    links.forEach((css, i) => add("link" + i, queryAllDeep(css, root).filter(isDataRow)));
+    return {blocks, empty, busy};
   }
 
   function listFingerprint(rowSelector, keySpec) {

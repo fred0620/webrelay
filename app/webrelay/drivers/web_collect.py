@@ -790,8 +790,8 @@ class WebCollectDriver:
             self._detail_page = None
 
     def _query_snapshot(self, page, targets, identity=None):
-        """{(框架, 區塊): 每個元素的內容}，加上目前看得到的查無資料標記。"""
-        blocks, empty = {}, set()
+        """分開記錄各區塊的內容、查無資料標記與更新狀態。"""
+        blocks, empty, busy = {}, set(), False
         for frame, target in targets.items():
             self._check_stop()
             scope = self._target_frame(page, frame, probe=True)
@@ -807,11 +807,12 @@ class WebCollectDriver:
                 if scope.is_detached() or "Execution context was destroyed" in str(exc):
                     continue
                 raise
+            busy = busy or data["busy"]
             if data["empty"]:
                 empty.add(frame)
             for name, entries in data["blocks"].items():
                 blocks[frame, name] = entries
-        return blocks, empty
+        return blocks, empty, busy
 
     def _wait_for_query(self, page, snapshot, total, before, requests):
         """等這次查詢的結果，回傳要寫進備註的話、"no_data" 或 None。
@@ -819,7 +820,7 @@ class WebCollectDriver:
         無法證明網頁已經查完，所以看三件事：操作後的網路要求都結束、內容不再變、
         沒有留著查詢前的元素。還留著時多等一下；等完仍在就照讀，但一定寫備註。
         """
-        old, old_empty = before
+        old, old_empty, _ = before
         started = changed_at = time.monotonic()
         previous = None
         while True:
@@ -827,7 +828,7 @@ class WebCollectDriver:
             now = time.monotonic()
             if current != previous:
                 previous, changed_at = current, now
-            blocks, empty = current
+            blocks, empty, busy = current
             expired = now - started >= PAGE_TIMEOUT
             idle = not requests["open"]
             quiet = now - max(started, changed_at, requests["ended"])
@@ -835,6 +836,11 @@ class WebCollectDriver:
             unchanged = bool(kept) and all(kept)
             if empty - old_empty and (expired or (idle and quiet >= .5)):
                 return "no_data"
+            # 網站明確表示結果還在更新時，不能因網路閒置或其他欄位已換新而提前讀取。
+            # busy 解除也是一次快照變更，靜止時間會從解除時重算。
+            if busy and not expired:
+                page.wait_for_timeout(80)
+                continue
             if blocks:
                 if unchanged:
                     need = 5
@@ -845,7 +851,11 @@ class WebCollectDriver:
                     # 背景一直連線的網站不會閒置。全部換新又很久沒再變，就不等了。
                     idle = idle or quiet >= 10
                 if expired or (idle and quiet >= need):
-                    return "內容沒有變" if unchanged else "有些內容和查詢前一樣" if any(kept) else None
+                    if unchanged:
+                        return "內容沒有變"
+                    if any(kept):
+                        return "有些內容和查詢前一樣"
+                    return "等待逾時，網頁仍在更新" if busy else None
             elif empty and (expired or (idle and quiet >= 5)):
                 return "no_data"
             if expired:
