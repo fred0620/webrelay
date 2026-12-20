@@ -177,3 +177,7 @@
 - `progress`：批次執行計數器（`total`、`done`、`ok`、`failed`、`skipped`、`undecided`、`current`），每秒最多 5 次。
 - `items`：有變動的列（`list[ItemResult]`），只送增量。
 
+
+### 0.4.2 逐筆操作與下載
+
+元素迴圈的 `@item` 可搭配 `args.item_path`，只記同列內的相對結構。互動記錄用 `item_target` 判斷所屬項目，執行與試做用 `resolve_item` 取回該列內的目標。重複內容經確認後記在 `args.trial_notes`。下載事件 `download` 與完成訊息的 `files` 含伺服器產生的 id、name、manual、can_open。POST /api/download/open 只接受 id 和布林值 folder，不能傳路徑。
