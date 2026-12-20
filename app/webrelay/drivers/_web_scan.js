@@ -832,6 +832,64 @@
     }
     return parts.join(" > ");
   }
+  // 只保存動作用字和結構，不保存附件名稱、編號、網址或項目標題。
+  const hints = (el) => {
+    const icon = el.querySelector("i,svg,use,img,[class*=icon]");
+    const classes = [el, icon, el.querySelector("use")].filter(Boolean).flatMap(n =>
+      [...n.classList, (n.getAttribute("href") || "").match(/^#([a-z_-]+)$/i)?.[1]])
+      .filter(c => c && /^[a-z_-]+$/i.test(c));
+    const label = [el.innerText, el.getAttribute("aria-label"), el.title, icon?.getAttribute("alt"),
+      icon?.getAttribute("aria-label"), el.querySelector("svg title")?.textContent, ...classes].filter(Boolean).join(" ");
+    const action = label.match(/下載|檢視|預覽|開啟|編輯|刪除|儲存|列印|查看|分享|download|preview|view|open|delete|edit|print|save/i)?.[0]?.toLowerCase();
+    const ext = [el.download, el.getAttribute("href"), label].map(x =>
+      x?.match(/\.([a-z]{2,5})(?=[?#\s]|$)/i)?.[1]?.toLowerCase()).find(Boolean);
+    const heading = el.closest("section,article,fieldset,div,li,tr")?.querySelector("h1,h2,h3,h4,h5,h6,legend,th");
+    const group = heading?.textContent.match(/教材|講義|附件|說明|參考|課程|文件|資料|下載|resources|attachments/i)?.[0];
+    const purpose = label.match(/講義|說明|解答|答案|題目|試題|教材|投影片|簡報|筆記|須知|附件|範例|報告|原檔|摘要|handout|solution|answer|slides|notes/i)?.[0]?.toLowerCase();
+    return { tag: tagOf(el), role: el.getAttribute("role") || "", action, ext, classes, group, purpose };
+  };
+  const pathFor = (root, target, wide) => ({ parts: relPath(root, target), wide: !!wide, hints: hints(target) });
+  if (mode === "detailPath") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    return target && pathFor(document.body, target, false);
+  }
+  const resolvePath = (root, path) => {
+    const want = path.hints;
+    if (!want) return follow(root, path.parts);
+    const candidates = Array.from(root.querySelectorAll("*")).filter(el => tagOf(el) === want.tag && isVisible(el));
+    const scored = [];
+    for (const el of candidates) {
+      const got = hints(el);
+      if (got.role !== want.role || (want.ext && got.ext !== want.ext)) continue;
+      if ((got.action || null) !== (want.action || null)) continue;
+      if (want.group && got.group !== want.group) continue;
+      if (want.purpose && got.purpose !== want.purpose) continue;
+      const shared = want.classes.filter(c => got.classes.includes(c));
+      const distinctive = want.classes.filter(c => !/^(btn|icon|button|fa|link)$/i.test(c));
+      if (!want.action && distinctive.length && !distinctive.some(c => shared.includes(c))) continue;
+      if (!want.action && !want.ext && want.classes.length && !shared.length) continue;
+      const score = shared.length;
+      scored.push({el, score});
+    }
+    // 明細頁若換了標記，先以共同的用途、格式、標題重新尋找，只接受唯一的候選。
+    if (!scored.length && arg.detail && (want.action || want.ext)) {
+      const similar = Array.from(root.querySelectorAll(SELECTOR)).filter(el => {
+        if (!isVisible(el)) return false;
+        const h = hints(el);
+        if (h.action && h.action !== want.action) return false;
+        if (h.ext && want.ext && h.ext !== want.ext) return false;
+        if (want.group && h.group !== want.group) return false;
+        if (want.purpose && h.purpose !== want.purpose) return false;
+        return (want.action && want.action === h.action) || (want.ext && want.ext === h.ext);
+      });
+      if (similar.length === 1) return similar[0];
+    }
+    const best = Math.max(...scored.map(x => x.score));
+    const matches = scored.filter(x => x.score === best);
+    if (matches.length === 1) return matches[0].el;
+    const at = follow(root, path.parts);
+    return matches.find(x => x.el === at)?.el;
+  };
   if (mode === "recordPath") {
     const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     if (!anchor) return null;
@@ -840,14 +898,13 @@
     const index = entries.findIndex(x => (x.rowNode || x.el).contains(target));
     if (index < 0) return null;
     const { el, rowNode } = entries[index];
-    return { index, path: target === el ? null : { parts: relPath(rowNode || el, target), wide: !!arg.wide } };
+    return { index, path: target === el ? null : pathFor(rowNode || el, target, arg.wide) };
   }
   if (mode === "resolveItem") {
     const el = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
-    if (!el) return null;
-    const entry = similarOf(el, metrics(), !!arg.wide).items.find(x => x.el === el);
-    const root = entry && (entry.rowNode || entry.el);
-    const hit = root && follow(root, arg.parts);
+    const entry = !arg.detail && el && similarOf(el, metrics(), !!arg.path.wide).items.find(x => x.el === el);
+    const root = arg.detail ? document.body : entry && (entry.rowNode || entry.el);
+    const hit = root && [arg.path, ...(arg.path.examples || [])].map(path => resolvePath(root, path)).find(Boolean);
     if (!hit) return null;
     const state = { next: arg.next, seen: new Set() };
     const item = describe(hit, { forLabels: buildForLabels() });
@@ -902,7 +959,7 @@
       if (index < 0) return null;
       const { el, rowNode } = found.items[index];
       out.index = index;
-      out.path = clicked === el ? null : { parts: relPath(rowNode || el, clicked), wide: !!arg.wide };
+      out.path = clicked === el ? null : pathFor(rowNode || el, clicked, arg.wide);
       out.fields = rowNode && rowNode.cells ? Array.from(rowNode.cells, c => trimLabel(fastText(c))) : [];
     }
     return arg.asJson ? JSON.stringify(out) : out;

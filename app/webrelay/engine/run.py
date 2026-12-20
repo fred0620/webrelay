@@ -122,6 +122,7 @@ class RunMixin:
             log.info("執行停在檢查點 session=%s flow=%s secs=%.1f", self.id, flow.id, time.monotonic() - started)
             return
         if getattr(self.engine, "downloads", None):
+            self.engine.downloads.wait_pending()
             self.engine.downloads.set_run(None)
         self.finish_run()
         log.info("執行完成 session=%s flow=%s rows=%d outputs=%d secs=%.1f", self.id, flow.id,

@@ -233,13 +233,19 @@ def test_attached_step_restores_native_downloads(tmp_path):
     import json
     import os
     from playwright.sync_api import sync_playwright
+    from webrelay.drivers.browser import installed_browsers
+    exe = os.getenv("WEBRELAY_BROWSER") or os.getenv("UI_TEST_BROWSER")
+    channels = installed_browsers()
+    if not exe and not channels:
+        pytest.skip("找不到已安裝的 Chrome 或 Edge")
+    options = {"executable_path": exe} if exe else {"channel": channels[0]}
     profile = tmp_path / "profile"
     native = tmp_path / "native"
     native.mkdir()
     (profile / "Default").mkdir(parents=True)
     (profile / "Default/Preferences").write_text(json.dumps({"download": {"default_directory": str(native)}}))
     with sync_playwright() as pw:
-        context = pw.chromium.launch_persistent_context(profile, executable_path=os.getenv("WEBRELAY_BROWSER"),
+        context = pw.chromium.launch_persistent_context(profile, **options,
                                                        args=["--remote-debugging-port=0"], headless=True)
         try:
             page = context.pages[0]
@@ -505,9 +511,98 @@ def test_slow_manual_download(web):
         web.watch_user(.1)
         assert time.monotonic()-start < 1
         assert "下載中" in notices
+        from webrelay.engine.util import Stopped
+        s = Session(SimpleNamespace(), lambda *_: None, "build")
+        web._host.downloads.check_stop = s.check_stop
+        timer = threading.Timer(0.1, s.stop)
+        timer.start()
+        start = time.monotonic()
+        with pytest.raises(Stopped):
+            web._host.downloads.wait_pending()
+        assert time.monotonic()-start < 1
+        timer.join()
         pending.value.failure()
         web._host.pump()
         assert (web._host.downloads.directory/"slow.pdf").read_bytes() == b"%PDF-start-end"
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("needs_point", [False, True])
+def test_detail_trial_recovery(web, query_site, tmp_path, needs_point):
+    from webrelay.contracts.model import Element
+    from webrelay.engine import text as T
+
+    query_site.pages["/page"] = "<ul>"+"".join(
+        f'<li><a href="/unit{i}">課程{i}</a></li>' for i in range(1,6))+"</ul>"
+    for i in range(1,6):
+        heading = "教材" if i == 1 or not needs_point else "講義"
+        tag = "a" if i == 1 else "button"
+        query_site.pages[f"/unit{i}"] = f"""
+        <section><h3>說明</h3><a download="misc.pdf" href="data:application/pdf,%25PDF-wrong">下載 說明.pdf</a></section>
+        <section><h3>{heading}</h3><{tag} id="file_7100{i}" onclick="localStorage.last='{i}';let a=document.createElement('a');a.download='file.pdf';a.href='data:application/pdf,%25PDF-{i}';a.click()">下載 筆記{i}.pdf</{tag}></section>"""
+    web.page.reload()
+    demo = web.locate(Cues(css="li:first-child a")).element
+    anchor = web.list_anchor(demo)
+    store = SimpleNamespace(dictionary=lambda: {"入口": Element(cues=anchor.cues)})
+    s = Session(SimpleNamespace(store=store, output_dir=tmp_path), lambda *_: None, "build")
+    s.driver = web
+    s._list_page, s._list_url = web.list_location()
+    s.active_item = s.current_item = demo
+    loop = s.active_loop = Step(id="s1", action="loop", loop="elements", item="入口")
+    loop.anchor = s._current_anchor(marker="入口")
+    s._highlight = s.mark_element = s.unlight = lambda *a, **kw: None
+    s.saved, s.try_values, s.overrides, s._demo, s.outputs = {}, {}, {}, {}, []
+    web.act(demo.ref)
+    s.ask_text = lambda *a, **kw: "報告"
+    picks = []
+    def pick(*a, **kw):
+        picks.append(web.page.url)
+        return web.locate(Cues(css='[id^="file_"]')).element
+    s.pick_element = pick
+    step = s._define(T.DOWNLOAD)
+    step.id = "s3"
+    loop.steps = [Step(id="s2",action="click",element=ITEM), step]
+    clicked = []
+    def saved(path, manual):
+        clicked.append((web.page.evaluate("localStorage.last"), path.read_bytes()))
+    web._host.downloads.notify = saved
+    s.do_action(step,s.find(step,"build",{}),{},"build")
+    s._demo[step.id] = s._trial_result(step)
+    web.back()
+    assert s._prove_items(loop)
+    assert len(picks) == 1 + int(needs_point)
+    for i in (4,5):
+        web.act(web.locate(Cues(css=f"li:nth-child({i}) a")).element.ref)
+        s.do_action(step,s.find(step,"auto",{}),{},"auto")
+        web.back()
+    assert clicked == [(str(i),f"%PDF-{i}".encode()) for i in range(1,6)]
+
+
+@pytest.mark.parametrize("detail",[False,True])
+def test_download_purpose_survives_reordering(web,tmp_path,detail):
+    def controls(i, names):
+        return "".join(f"""<button onclick="window.last='{key}{i}';let a=document.createElement('a');a.download='x.pdf';a.href='data:application/pdf,%25PDF-{key}{i}';a.click()">下載 {label}{i}.pdf</button>"""
+                       for key,label in names)
+    right, wrong = ("doc","講義"), ("other","解答")
+    cases = [[right,wrong] if detail else [right], [wrong,right], [wrong]]
+    if not detail:
+        web.page.set_content("<ul>"+"".join(f'<li><a href="#">課程{i}</a>{controls(i,c)}</li>'
+                                             for i,c in enumerate(cases,1))+"</ul>")
+        items = web.similar(web.locate(Cues(css="li:first-child a")).element.ref)
+        clicked = web.locate(Cues(css="li:first-child button")).element
+        _, path = web.item_target(items[0].ref,clicked.ref)
+    for i, names in enumerate(cases,1):
+        if detail:
+            web.page.set_content("<section><h3>教材</h3>"+controls(i,names)+"</section>")
+            if i == 1:
+                path = web.detail_path(web.locate(Cues(css="button:first-of-type")).element.ref)
+        ref = None if detail else items[i-1].ref
+        if i == 3:
+            with pytest.raises(DriverError):
+                web.resolve_item(ref,path)
+            return
+        hit = web.resolve_item(ref,path)
+        out = web.download(hit.ref,tmp_path,str(i),timeout=3)
+        assert (web.page.evaluate("last"),out.read_bytes()) == (f"doc{i}",f"%PDF-doc{i}".encode())

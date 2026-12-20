@@ -119,12 +119,24 @@ class Engine:
             self.downloads = None
         self.files = DownloadRegistry(self.output_dir, self.downloads.directory if self.downloads else downloads_folder())
         if self.downloads:
+            self.downloads.progress = self._download_progress
+            self.downloads.check_stop = self._check_download_stop
             self.downloads.notify = self._downloaded
             self.downloads.error = self._download_error
         self._jobs = queue.Queue()
         self._worker = None
         self._closing = False
         self._next_pump = 0.0
+
+    def _check_download_stop(self):
+        if self._session and not self._session.ended:
+            self._session.check_stop()
+
+    def _download_progress(self, text):
+        if self._session and not self._session.ended:
+            self._session.say(text)
+        else:
+            self.idle_emit("toast", {"text": text})
 
     def _download_error(self, reason):
         if self._session and not self._session.ended:

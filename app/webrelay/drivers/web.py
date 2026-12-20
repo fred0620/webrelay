@@ -1161,11 +1161,19 @@ class WebDriver:
             raise NotFound("清單已換頁")
         return replace(element, cues=Cues(css=selector), label="清單項目")
 
+    @_guarded("無法辨認明細頁元素")
+    def detail_path(self, ref):
+        frame, _ = self._frame_for_ref(ref)
+        path = frame.evaluate(SCAN_JS, {"mode":"detailPath", "ref":ref})
+        if not path:
+            raise NotFound("找不到明細頁元素")
+        return path
+
     @_guarded("找不到項目裡的按鈕")
     def resolve_item(self, ref, path):
-        frame, _ = self._frame_for_ref(ref)
+        frame = self.page.main_frame if ref is None else self._frame_for_ref(ref)[0]
         data = frame.evaluate(SCAN_JS, {"mode": "resolveItem", "ref": ref, "next": self._next_ref,
-                                        "parts": path["parts"], "wide": path.get("wide", False)})
+                                        "path": path, "detail": ref is None})
         if not data:
             raise NotFound("這一筆裡沒有示範的元素")
         return self._items_to_elements(ref, data)[0]

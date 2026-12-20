@@ -27,7 +27,7 @@ def downloads_folder():
 
 
 class DownloadRegistry:
-    SAFE = {".pdf", ".txt", ".csv", ".xlsx", ".docx", ".pptx", ".png", ".jpg", ".jpeg", ".gif"}
+    SAFE = {".xls", ".doc", ".ppt", ".zip", ".odt", ".ods", ".xml", ".pdf", ".txt", ".csv", ".xlsx", ".docx", ".pptx", ".png", ".jpg", ".jpeg", ".gif"}
 
     def __init__(self, *folders):
         self.roots = [Path(p).resolve() for p in folders]
@@ -86,6 +86,8 @@ class Downloads:
         self.notify = lambda path, manual: None
         self.error = lambda reason: None
         self.types = {}
+        self.progress = lambda text: None
+        self.check_stop = lambda: None
 
     def set_run(self, folder):
         self.flush()
@@ -110,7 +112,10 @@ class Downloads:
         if download.page in self.expected_pages:
             self.expected_pages.discard(download.page)
         else:
-            self.pending.append((download, self.run or self.directory))
+            # 同步 API 的 failure() 會阻塞。排到 Playwright 自己的事件迴圈，pump 只收已完成的工作。
+            task = download._loop.create_task(download._impl_obj.failure())
+            self.pending.append((download, self.run or self.directory, task))
+            self.progress("下載中")
 
     @contextmanager
     def expected(self, page):
@@ -122,9 +127,14 @@ class Downloads:
 
     def flush(self, expected=None):
         result = None
-        while self.pending:
-            download, folder = self.pending.pop(0)
+        for _ in range(len(self.pending)):
+            download, folder, task = self.pending.pop(0)
+            if not task.done():
+                self.pending.append((download, folder, task))
+                continue
             try:
+                if task.cancelled() or task.result():
+                    raise DriverError("下載沒有完成")
                 path = self.save(download, folder)
                 if download == expected:
                     result = path
@@ -135,7 +145,28 @@ class Downloads:
 
         return result
 
+    def wait_pending(self, expected=None):
+        while self.pending:
+            self.check_stop()
+            result = self.flush(expected)
+            if result or not self.pending:
+                return result
+            page = self.pending[0][0].page
+            if page.is_closed():
+                page = next((p for p in page.context.pages if not p.is_closed()), None)
+                if not page:
+                    raise DriverError("下載尚未完成就關閉了瀏覽器")
+            page.wait_for_timeout(50)
+
     def save(self, download, folder, filename=None):
+        if filename is not None:
+            task = download._loop.create_task(download._impl_obj.failure())
+            download.page.wait_for_timeout(30)
+            if not task.done():
+                self.progress("下載中")
+            while not task.done():
+                self.check_stop()
+                download.page.wait_for_timeout(50)
         if download.failure():
             raise DriverError("下載沒有完成")
         return self._store(download.path(), folder, filename, download.suggested_filename, download.url)
@@ -152,6 +183,7 @@ class Downloads:
             click()
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
+                self.check_stop()
                 if began:
                     event = began[0]
                     result = completed.get(event["guid"], {})

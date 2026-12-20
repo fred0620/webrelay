@@ -135,6 +135,8 @@ class ActionsMixin:
             if step.args.get("item_text"):
                 key = el.cues.text if step.args.get("use_text") else el.label
                 el = self.driver.locate(Cues(text=key.join(step.args["item_text"]))).element
+            if step.args.get("detail_path"):
+                el = self.driver.resolve_item(None, step.args["detail_path"])
             if step.args.get("item_path"):
                 el = self.driver.resolve_item(el.ref, step.args["item_path"])
             item_name = el.label or "目前這一個項目"
@@ -199,7 +201,7 @@ class ActionsMixin:
             result = getattr(driver, "act", driver.click)(ref)
             self._click_file = None
             if getattr(result, "kind", None) == "download" and getattr(self.engine, "downloads", None):
-                self._click_file = self.engine.downloads.flush(result.download)
+                self._click_file = self.engine.downloads.wait_pending(result.download)
         elif action == "key":
             driver.key(str(args.get("key", "Enter")))
         elif action == "read":

@@ -346,6 +346,9 @@ class BuildMixin:
                 self._item_args["item_path"] = recorded["path"]
             return ITEM
         if self.driver.list_location() != (self._list_page, self._list_url):
+            if el.ref and el.cues.type in ("a", "button"):
+                self._item_args["detail_path"] = self.driver.detail_path(el.ref)
+                return ITEM
             return self.name_element(el)
         cur = self.active_item
         result = self.driver.item_target(cur.ref, el.ref, loop.args.get("scope") == "page")
@@ -836,7 +839,25 @@ class BuildMixin:
             for child in loop.steps:
                 self.check_stop()
                 values = self._try_values(child)
-                match = self.find(child, "build", values) if child.element else None
+                try:
+                    match = self.find(child, "build", values) if child.element else None
+                except DriverError:
+                    if "detail_path" not in child.args:
+                        raise
+                    self.say(f"第 {pos} 筆找不到相同的按鈕，請再指一次。")
+                    picked = self.pick_element("button", step=child.id)
+                    if not picked or looks_like_save(picked.label, picked.cues.text, picked.cues.label):
+                        raise
+                    other = self.driver.detail_path(picked.ref)
+                    old = child.args["detail_path"]["hints"]
+                    new = other["hints"]
+                    new["classes"] = [c for c in new["classes"] if c in old["classes"]]
+                    if new.get("group") != old.get("group"):
+                        new.pop("group", None)
+                    child.args["detail_path"].setdefault("examples", []).append(other)
+                    match = self.find(child, "build", values)
+                    if match.element.ref != picked.ref:
+                        raise DriverError("兩筆的按鈕不一致，請重新示範")
                 self.do_action(child, match, values, "build")
                 self.unlight()
                 url, path = self._trial_result(child)
