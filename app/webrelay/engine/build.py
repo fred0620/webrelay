@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 from ..contracts.driver import DriverError, UserAction
 from ..contracts.messages import FormField, Mark
 from ..contracts.model import Anchor, Check, Flow, ITEM, Output, Rule, Source, Start, Step, TableFill, Value, Variable
@@ -250,6 +252,16 @@ class BuildMixin:
             return False
 
     def _define(self, action: str) -> Step | None:
+        self._item_args = {}
+        self._picked_save = False
+        step = self._define_step(action)
+        if step and step.element == ITEM:
+            step.args.update(self._item_args)
+            if step.action == "click":
+                step.saves_data |= self._picked_save
+        return step
+
+    def _define_step(self, action: str) -> Step | None:
         """問清楚一個自動步驟要做什麼。使用者取消時回 None。"""
         if action == T.KEY:
             key = self.choose(T.ASK_KEY, [T.opt(k, k) for k in T.KEYS])
@@ -312,9 +324,64 @@ class BuildMixin:
         if el == ITEM:
             self.set_marks([])
             return ITEM
-        name = self.name_element(el)
+        name = self._element_name(el)
         self.set_marks([])
         return name
+
+    def _element_name(self, el):
+        loop = self.active_loop
+        if not loop or loop.loop != "elements" or not hasattr(self.driver, "item_target"):
+            return self.name_element(el)
+        recorded = getattr(el, "recorded_item", None)
+        if recorded:
+            index = recorded["index"]
+            if not isinstance(index, int) or not 0 <= index < len(self._record_items):
+                raise DriverError("清單已變更，請重新示範")
+            item = self._record_items[index]
+            if item.ref != self.active_item.ref:
+                self.say("已換成用這一筆示範")
+            self.active_item = self.current_item = item
+            if recorded["path"]:
+                self._item_args["item_path"] = recorded["path"]
+            return ITEM
+        if self.driver.list_location() != (self._list_page, self._list_url):
+            return self.name_element(el)
+        cur = self.active_item
+        result = self.driver.item_target(cur.ref, el.ref, loop.args.get("scope") == "page")
+        if result:
+            item, path = result
+            if item.ref != cur.ref:
+                self.say("已換成用這一筆示範")
+                self.mark_element(item, text="用這一筆示範")
+            self.active_item = self.current_item = item
+            if path:
+                self._item_args["item_path"] = path
+            self._picked_save = looks_like_save(el.label, el.cues.text)
+            return ITEM
+        text = el.cues.text or el.label or ""
+        for key in (cur.label, cur.cues.text):
+            if key and key in text:
+                if self.choose("這個按鈕的文字會跟著每一筆改變嗎？", T.YES_NO_OPTIONS) == T.YES:
+                    self._item_args["item_text"] = text.split(key)
+                    self._item_args["use_text"] = key != cur.label
+                    return ITEM
+                break
+        return self.name_element(el)
+
+    def _literal(self, text):
+        item = self.active_item
+        if item and text:
+            if text == item.label:
+                self.say("輸入 {項目}")
+                return Value(kind="item")
+            for column, value in (item.fields or {}).items():
+                if text == value:
+                    self.say("輸入 {" + column + "}")
+                    return Value(kind="item", column=column)
+            if text == item.cues.text:
+                self.say("輸入 {項目文字}")
+                return Value(kind="item", name="text")
+        return Value(kind="fixed", value=text)
 
     def _ask_value(self, name: str) -> Value:
         reads = {s.into for s, _ in walk(self.flow.steps) if s.action == "read" and s.into}
@@ -350,7 +417,7 @@ class BuildMixin:
         v = self.ask_form(T.ASK_VALUE, fields, validate=check)
         kind = T.VALUE_KINDS[v["kind"]]
         if kind == "fixed":
-            return Value(kind="fixed", value=v["value"])
+            return self._literal(v["value"])
         if kind == "item":
             return Value(kind="item")
         if kind == "saved":
@@ -474,6 +541,8 @@ class BuildMixin:
                 values = self._try_values(step)
                 match = self.find(step, "build", values) if step.element and step.action != "check" else None
                 outcome = self.do_action(step, match, values, "build")
+                if self.active_loop and self.active_loop.loop == "elements" and hasattr(self.driver, "item_target"):
+                    self._demo[step.id] = self._trial_result(step)
                 self.unlight()
                 if outcome == "done" and step.check:
                     self.run_check(step, values)
@@ -533,8 +602,18 @@ class BuildMixin:
 
     # ---------- 手動步驟 ----------
     def _manual(self) -> None:
-        _, actions = self.ask_point(T.ASK_MANUAL, options=T.MANUAL_OPTIONS, record=True,
-                                    step=next_step_id(self.flow))
+        recording = self.active_item and hasattr(self.driver, "record_list") and self.driver.list_location() == (self._list_page, self._list_url)
+        if recording:
+            wide = self.active_loop.args.get("scope") == "page"
+            finder = self.driver.similar_page if wide else self.driver.items_with_fields
+            self._record_items = finder(self.active_item.ref)
+            self.driver.record_list(self.active_item.ref, wide)
+        try:
+            _, actions = self.ask_point(T.ASK_MANUAL, options=T.MANUAL_OPTIONS, record=True,
+                                        step=next_step_id(self.flow))
+        finally:
+            if recording:
+                self.driver.record_list()
         actions = [a for a in actions if a.element is not None or (a.kind == "key" and a.value)]
         actions = [a for a in actions if not self._password(a)]
         chosen: list[str] = []
@@ -553,6 +632,8 @@ class BuildMixin:
             else:
                 continue
             self._add(step)
+            if recording and step.action == "click":
+                self._demo[step.id] = self._trial_result(step)
             self.status[step.id] = "done"
         if not actions:
             step = self._add(self._manual_step(manual_text))
@@ -571,12 +652,13 @@ class BuildMixin:
             return None
         if action.kind == "key":
             return Step(title=f"按 {action.value}", action="key", args={"key": action.value})
-        name = self.name_element(action.element)
+        self._item_args = {}
+        name = self._element_name(action.element)
         if action.kind == "input":
             return Step(title=f"輸入{name}", action="input", element=name,
-                        value=Value(kind="fixed", value=action.value or ""))
+                        args=self._item_args, value=self._literal(action.value or ""))
         saves = looks_like_save(action.element.label, action.element.cues.text)
-        return Step(title=f"按「{name}」", action="click", element=name, saves_data=saves)
+        return Step(title=f"按「{name}」", action="click", element=name, args=self._item_args, saves_data=saves)
 
     # ---------- 迴圈（在開始的地方標記，spec 12.2）----------
     def _current_anchor(self, marker: str | None = None) -> Anchor:
@@ -678,7 +760,8 @@ class BuildMixin:
                 el = self.choose_from_scan()
             else:
                 el = None
-        item_name = self.name_element(el)
+        anchor = self.driver.list_anchor(el) if el.ref and hasattr(self.driver, "list_anchor") else el
+        item_name = self.name_element(anchor)
         pick = self.choose(T.ASK_PICK_MODE, T.PICK_OPTIONS)
         loop = Step(title=f"對「{item_name}」同一排重複", action="loop", loop="elements", item=item_name,
                     pick=pick, back="auto", anchor=self._current_anchor(marker=item_name))
@@ -687,10 +770,88 @@ class BuildMixin:
         self._add(loop)
         self.active_loop = loop
         self.active_item = el
+        self._demo = {}
+        if hasattr(self.driver, "item_target"):
+            self._list_page, self._list_url = self.driver.list_location()
+            target = self.driver.item_target(el.ref, el.ref, whole_page)
+            if target:
+                self.active_item = target[0]
+            self.current_item = self.active_item
         self.status[loop.id] = "running"
         self.insert_at = None
         self.emit_steps()
         self.say(T.LOOP_ELEMENTS_STARTED.format(item=item_name), step=loop.id)
+
+    def _trial_result(self, step):
+        if step.action == "download":
+            return None, self.last_file
+        if step.action == "click":
+            page, url = self.driver.list_location()
+            changed = (page, url) != (self._list_page, self._list_url)
+            return url if changed else None, getattr(self, "_click_file", None)
+        return None, None
+
+    def _check_trial_pair(self, loop, pos, urls, files):
+        if pos == 1:
+            self._trials = []
+        hashes = set()
+        for path in files:
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            hashes.add(digest.digest())
+        for earlier, (addresses, contents) in enumerate(self._trials, 1):
+            same_file = hashes & contents
+            if not (same_file or addresses.intersection(urls)):
+                continue
+            reason = f"第 {pos} 筆和第 {earlier} 筆打開了同一個內容"
+            action = "download" if same_file else "click"
+            causes = [i for i, s in enumerate(loop.steps, 1) if s.action == action]
+            if len(causes) == 1:
+                reason += f"（第 {causes[0]} 步）"
+            if self.choose(reason, [T.opt("redo", "重新示範"), T.opt("accept", "這是對的")]) != "accept":
+                return False
+            loop.args.setdefault("trial_notes", []).append(reason)
+        self._trials.append((set(urls), hashes))
+        return True
+
+    def _prove_items(self, loop):
+        if not hasattr(self.driver, "item_target"):
+            return True
+        if any(s.saves_data or s.action not in ("click", "download", "input", "read", "wait", "key")
+               for s in loop.steps):
+            self.say("包含手動或可能寫入資料的步驟，未自動試做其他筆。")
+            return True
+        results = [self._demo.get(s.id, (None, None)) for s in loop.steps]
+        self._check_trial_pair(loop, 1, [u for u, _ in results if u], [p for _, p in results if p])
+        scanned = self._scan_loop_items(loop)
+        demo = next((k for k, _, el in scanned if el.label == self.active_item.label), None)
+        for pos, key in enumerate([k for k, _, _ in scanned if k != demo][:2], 2):
+            current = {k: el for k, _, el in self._scan_loop_items(loop)}.get(key)
+            if not current:
+                raise DriverError("找不到下一筆，請重新示範")
+            self.current_item = current
+            urls, files = [], []
+            for child in loop.steps:
+                self.check_stop()
+                values = self._try_values(child)
+                match = self.find(child, "build", values) if child.element else None
+                self.do_action(child, match, values, "build")
+                self.unlight()
+                url, path = self._trial_result(child)
+                if url:
+                    urls.append(url)
+                if path:
+                    files.append(path)
+            if not self._at_build_anchor(loop.anchor):
+                if not self.driver.close_popup():
+                    self.driver.back()
+                if not self._at_build_anchor(loop.anchor):
+                    raise DriverError("試做後回不到清單")
+            if not self._check_trial_pair(loop, pos, urls, files):
+                return False
+        return True
 
     def _end_loop(self) -> None:
         loop = self.active_loop
@@ -719,6 +880,17 @@ class BuildMixin:
                     self.say(T.BACK_TEST_OK, step=loop.id)
                 else:
                     loop.back = self.choose(T.BACK_TEST_FAILED, T.BACK_HOW_OPTIONS, step=loop.id)
+            try:
+                if not self._prove_items(loop):
+                    loop.steps.clear()
+                    loop.args.pop("trial_notes", None)
+                    self._demo = {}
+                    self.active_item = self.current_item = self._scan_loop_items(loop)[0][2]
+                    self.emit_steps()
+                    return
+            except RECOVERABLE as exc:
+                self.say(T.TRY_FAILED.format(reason=human_detail(exc)))
+                return
         self.status[loop.id] = "done"
         self.active_loop = None
         self.active_item = None

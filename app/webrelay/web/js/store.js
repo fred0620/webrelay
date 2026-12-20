@@ -6,6 +6,7 @@ import { NEEDS_ANSWER } from "./format.js";
 
 const EMPTY = {
   connected: false,
+  download: null,
   session: null,      // SessionState；null＝沒有進行中的 session（顯示首頁）
   messages: [],       // 依出現順序
   steps: [],
@@ -59,6 +60,12 @@ export const store = {
       case "marks":
         set({ marks: Array.isArray(data) ? data : [] });
         break;
+      case "download":
+        set({ download: data });
+        setTimeout(() => {
+          if (state.download === data) set({ download: null });
+        }, 10000);
+        break;
       case "toast":
         if (data && data.text) set({ toast: { text: data.text, tone: data.tone || "default", seq: ++seq } });
         break;
@@ -66,7 +73,7 @@ export const store = {
         if (data && data.view) set({ viewRequest: { view: data.view, seq: ++seq } });
         break;
       case "end":
-        set({ ended: true, marks: [], sending: null });
+        set({ ended: true, download: null, marks: [], sending: null });
         break;
       default:
         break;

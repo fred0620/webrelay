@@ -50,7 +50,7 @@ def test_relative_item_steps(web, query_site, tmp_path, mode):
         assert path_out.name == f"報告{i}.pdf" and path_out.read_bytes() == f"%PDF-{i}".encode()
         if not web.close_popup():
             web.back()
-    assert len(web.page.context.pages) == 1
+    assert [p.url for p in web.page.context.pages if p.url != "edge://downloads-hub/"] == [str(query_site)]
 
 
 def test_trial_duplicate_stops_before_third(tmp_path):
@@ -135,3 +135,198 @@ def test_open_by_id(tmp_path, monkeypatch):
         registry.register(outside)
     with pytest.raises(ValueError):
         registry.open(str(outside), folder=True)
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_prove_demo_then_two_more(web, query_site, tmp_path, duplicate):
+    from webrelay.contracts.model import Element
+    from webrelay.engine import text as T
+
+    query_site.pages["/page"] = "<ul>" + "".join(
+        f'<li><a href="/r{i}">標題{i}</a><button onclick="location.href=\'/r{i}\'">開啟</button></li>'
+        for i in range(1, 6)) + "</ul>"
+    for i in range(1, 6):
+        query_site.pages[f"/r{i}"] = f'<a id="get" download="f.pdf" href="data:application/pdf,%25PDF-{0 if duplicate else i}">檔案</a>'
+    web.page.reload()
+    demo = web.locate(Cues(css="li:nth-of-type(2) a")).element
+    clicked = web.locate(Cues(css="li:nth-of-type(4) button")).element
+    dictionary = {"入口": Element(cues=demo.cues), "檔案": Element(cues=Cues(css="#get"))}
+    engine = SimpleNamespace(store=SimpleNamespace(dictionary=lambda: dictionary), output_dir=tmp_path)
+    s = Session(engine, lambda *_: None, "build")
+    s.driver = web
+    s.active_loop = loop = Step(id="s1", action="loop", loop="elements", item="入口")
+    s.flow = Flow(steps=[loop])
+    s.active_item = s.current_item = demo
+    s._list_page, s._list_url = web.page, web.page.url
+    s.saved, s.try_values, s.overrides, s.status, s._demo, s.outputs = {}, {}, {}, {}, {}, []
+    s._highlight = s.mark_element = s.unlight = s.emit_steps = lambda *a, **kw: None
+    messages = []
+    s.say = lambda msg, **kw: messages.append(msg)
+    s.pick_element = lambda *a, **kw: clicked
+    step = s._define(T.CLICK)
+    assert step.element == ITEM and "標題4" not in str(step.to_dict())
+    assert "已換成用這一筆示範" in messages
+    step.id = "s2"
+    loop.steps = [step, Step(id="s3", action="download", element="檔案", args={"filename": "報告"})]
+    questions = []
+    def choose(text, choices, **kw):
+        if "同一個內容" in text:
+            questions.append((text, len(list(tmp_path.glob("*.pdf")))))
+            return "accept"
+        return T.YES
+    s.choose = choose
+    loop.anchor = s._current_anchor(marker="入口")
+    for child in loop.steps:
+        s._try(child)
+    s._end_loop()
+    assert s.active_loop is None, messages
+    assert web.page.url == str(query_site)
+    assert [p.read_bytes() for p in (tmp_path / "報告.pdf", tmp_path / "報告 (2).pdf", tmp_path / "報告 (3).pdf")] == [
+        f"%PDF-{0 if duplicate else n}".encode() for n in (4, 1, 2)]
+    if duplicate:
+        assert questions[0] == ("第 2 筆和第 1 筆打開了同一個內容（第 2 步）", 2)
+        assert loop.args["trial_notes"][0] == questions[0][0]
+    else:
+        assert not questions
+
+
+def test_table_field_changes_per_item(web):
+    web.page.set_content("<table><thead><tr><th>名稱</th><th>代碼</th></tr></thead><tbody>" +
+                         "".join(f"<tr><td><a href='#'>{i}號</a></td><td>C{i}</td></tr>" for i in range(3)) +
+                         "</tbody></table>")
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.driver = web
+    rows = web.similar(web.locate(Cues(css="tbody tr:first-child a")).element.ref)
+    s.active_item, _ = web.item_target(rows[1].ref, rows[1].ref)
+    value = s._literal("C1")
+    assert value.column == "代碼" and not value.value
+    values = []
+    for row in rows:
+        s.current_item = row
+        values.append(s.value_of(value, {}))
+    assert values == ["C0", "C1", "C2"]
+
+
+def test_attached_step_restores_native_downloads(tmp_path):
+    import json
+    import os
+    from playwright.sync_api import sync_playwright
+    profile = tmp_path / "profile"
+    native = tmp_path / "native"
+    native.mkdir()
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default/Preferences").write_text(json.dumps({"download": {"default_directory": str(native)}}))
+    with sync_playwright() as pw:
+        context = pw.chromium.launch_persistent_context(profile, executable_path=os.getenv("WEBRELAY_BROWSER"),
+                                                       args=["--remote-debugging-port=0"], headless=True)
+        try:
+            page = context.pages[0]
+            page.set_content('<a download="site.pdf" href="data:application/pdf,%25PDF-X">檔</a>')
+            context.new_cdp_session(page).send("Browser.setDownloadBehavior", {"behavior": "default"})
+            port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+            host = BrowserHost()
+            host.mode = "attached"
+            host.connection = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", no_defaults=True)
+            host.context = host.connection.contexts[0]
+            host.selected = host.context.pages[0]
+            driver = WebDriver(host=host)
+            driver._context = host.context
+            driver._page = host.selected
+            el = driver.locate(Cues(css="a")).element
+            result = driver.download(el.ref, tmp_path / "out", "step", timeout=5)
+            assert result.name == "step.pdf" and result.read_bytes() == b"%PDF-X"
+            assert (native / "site.pdf").read_bytes() == b"%PDF-X"
+            page.set_content('<a download="next.pdf" href="data:application/pdf,%25PDF-Y">檔</a>')
+            with page.expect_download(timeout=5000) as pending:
+                page.locator("a").click()
+            pending.value.failure()
+            assert (native / "next.pdf").read_bytes() == b"%PDF-Y"
+            host.connection.close()
+        finally:
+            context.close()
+
+
+def test_record_before_navigation(web, query_site):
+    query_site.pages["/page"] = "<ul>" + "".join(
+        f'<li><a href="/r{i}">標題{i}</a><button onclick="location.href=\'/r{i}\'">開啟</button></li>'
+        for i in range(1, 6)) + "</ul>"
+    web.page.reload()
+    demo = web.locate(Cues(css="li:nth-of-type(2) a")).element
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.driver = web
+    s.active_loop = Step(id="s1", action="loop", loop="elements")
+    s.active_item = s.current_item = demo
+    s._list_page, s._list_url = web.page, web.page.url
+    s.ask_multi = lambda *a: ["a1"]
+    s.mark_element = s.emit_steps = lambda *a, **kw: None
+    s.pending_safe, s.insert_at, s.status, s._demo = False, None, {}, {}
+    def record(*a, **kw):
+        web.start_watch(False)
+        web.page.locator("li button").nth(3).click()
+        action = web.watch_user(1)
+        web.stop_watch()
+        return None, [action]
+    s.ask_point = record
+    s._manual()
+    child = s.active_loop.steps[0]
+    assert child.element == ITEM and child.args["item_path"]["parts"] == [["BUTTON", 0]]
+    assert s.active_item.label == "標題4"
+    assert "標題4" not in str(child.to_dict())
+
+
+def test_extension_from_response_or_signature(web, tmp_path):
+    for n, mime, body, ext in [(1, "application/pdf", b"no magic", ".pdf"),
+                               (2, "application/octet-stream", b"%PDF-data", ".pdf")]:
+        url = web.page.url + f"/file{n}"
+        web.page.route(url, lambda route: route.fulfill(
+            content_type=mime, headers={"Content-Disposition": "attachment; filename=untitled"}, body=body))
+        web.page.set_content(f'<a href="{url}">檔案</a>')
+        dest = web.download(web.locate(Cues(css="a")).element.ref, tmp_path, f"a{n}", timeout=4)
+        assert (dest.name, dest.read_bytes()) == (f"a{n}{ext}", body)
+
+
+def test_idle_and_run_notifications(web, tmp_path):
+    from webrelay.engine import Engine
+    host = web._host
+    events = []
+    engine = Engine(None, None, None, tmp_path / "runs", tmp_path / "out", host=host)
+    engine.idle_emit = lambda *a: events.append(a)
+    def download():
+        with web.page.expect_download() as pending:
+            web.page.locator("a").click()
+        pending.value.failure()
+        host.pump()
+    download()
+    assert events[-1][0] == "download"
+    assert events[-1][1]["name"] == "報告.pdf"
+    assert engine.files.files[events[-1][1]["id"]].parent == host.downloads.directory
+    s = engine._session = Session(engine, lambda *a: events.append(a), "run", flow=Flow())
+    s.outputs, s.download_files = [], []
+    host.downloads.set_run(engine.output_dir)
+    download()
+    assert s.outputs == ["報告.pdf"] and s.download_files == [events[-1][1]]
+    assert s.download_files[0]["manual"] and (engine.output_dir / "報告.pdf").read_bytes() == b"%PDF-1.4-a"
+
+
+def test_anchor_survives_replacement_of_demo(web):
+    web.page.set_content('<ul id="list"><li><a id="k1" href="/1">A</a></li><li><a id="k2" href="/2">B</a></li></ul>')
+    demo = web.locate(Cues(css="#k2")).element
+    anchor = web.list_anchor(demo)
+    assert "k2" not in str(anchor.cues.to_dict()) and anchor.label != "B"
+    web.page.set_content('<ul id="list"><li><a id="k3" href="/3">C</a></li><li><a id="k4" href="/4">D</a></li></ul>')
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.overrides = {}
+    s.element_of = lambda name: anchor
+    s.driver = web
+    assert [key for key, _, _ in s._scan_loop_items(Step(action="loop", item="入口"))] == ["C", "D"]
+
+
+def test_repeat_url_can_redo():
+    session = Session(SimpleNamespace(), lambda *_: None, "build")
+    prompts = []
+    session.choose = lambda text, choices: prompts.append(text) or "redo"
+    loop = Step(action="loop", loop="elements", steps=[Step(action="click")])
+    assert session._check_trial_pair(loop, 1, ["https://example.org/a"], [])
+    assert not session._check_trial_pair(loop, 2, ["https://example.org/a"], [])
+    assert prompts == ["第 2 筆和第 1 筆打開了同一個內容（第 1 步）"]
+    assert "trial_notes" not in loop.args

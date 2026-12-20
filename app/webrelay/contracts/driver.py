@@ -59,6 +59,8 @@ class ScannedElement:
     enabled: bool = True
     editable: bool = False
     value: str | None = None       # 目前的值（欄位）；表格為 None
+    fields: dict[str, str] | None = None   # 本次的欄位快照，換頁後仍可取值
+    recorded_item: dict | None = None     # 錄製當下的項目位置，只供建立時使用
 
 
 @dataclass

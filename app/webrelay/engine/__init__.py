@@ -33,6 +33,7 @@ from .build import BuildMixin
 from .pointing import PointingMixin
 from .run import RunMixin
 from .session import SessionBase
+from ..downloads import Downloads, DownloadRegistry, downloads_folder
 from .util import find_step, is_date, parse_number, safe_fullmatch
 from ..contracts.errors import UserError
 
@@ -111,11 +112,41 @@ class Engine:
         self.read_rows = read_rows   # Source → [{欄名: 值}]（Excel 來源；整合層提供）
         self._lock = threading.Lock()
         self._session: Session | None = None
+        self.idle_emit = lambda *_: None
         self._host = host
+        self.downloads = getattr(host, "downloads", None)
+        if not isinstance(self.downloads, Downloads):
+            self.downloads = None
+        self.files = DownloadRegistry(self.output_dir, self.downloads.directory if self.downloads else downloads_folder())
+        if self.downloads:
+            self.downloads.notify = self._downloaded
+            self.downloads.error = self._download_error
         self._jobs = queue.Queue()
         self._worker = None
         self._closing = False
         self._next_pump = 0.0
+
+    def _download_error(self, reason):
+        if self._session and not self._session.ended:
+            self._session.say(reason)
+        else:
+            self.idle_emit("toast", {"text": reason, "tone": "danger"})
+
+    def _downloaded(self, path, manual):
+        session = self._session
+        try:
+            file = {**self.files.register(path), "manual": manual}
+        except ValueError as exc:
+            self._download_error(str(exc))
+            return
+        if not session or session.ended:
+            self.idle_emit("download", file)
+            return
+        if self.downloads.run:
+            session.download_files.append(file)
+            if manual:
+                session.outputs.append(path.name)
+        session._send("download", file)
 
     def pump(self):
         if self._host and time.monotonic() >= self._next_pump:

@@ -818,6 +818,42 @@
     }
     return { items: out, columns: [], isTable: false };
   };
+  if (mode === "listAnchor") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    if (!target) return null;
+    const entries = similarOf(target, metrics(), false).items;
+    const row = entries.find(x => x.el === target)?.rowNode || target;
+    const parts = [cssPath(row.parentElement), tagOf(row)];
+    let node = row;
+    for (const [tag, index] of relPath(row, target)) {
+      const same = Array.from(node.children).filter(x => x.tagName === tag);
+      parts.push(tag.toLowerCase() + (same.length > 1 ? `:nth-of-type(${index + 1})` : ""));
+      node = same[index];
+    }
+    return parts.join(" > ");
+  }
+  if (mode === "recordPath") {
+    const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    if (!anchor) return null;
+    const target = arg.target.closest(SELECTOR) || arg.target;
+    const entries = similarOf(anchor, metrics(), !!arg.wide).items;
+    const index = entries.findIndex(x => (x.rowNode || x.el).contains(target));
+    if (index < 0) return null;
+    const { el, rowNode } = entries[index];
+    return { index, path: target === el ? null : { parts: relPath(rowNode || el, target), wide: !!arg.wide } };
+  }
+  if (mode === "resolveItem") {
+    const el = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    if (!el) return null;
+    const entry = similarOf(el, metrics(), !!arg.wide).items.find(x => x.el === el);
+    const root = entry && (entry.rowNode || entry.el);
+    const hit = root && follow(root, arg.parts);
+    if (!hit) return null;
+    const state = { next: arg.next, seen: new Set() };
+    const item = describe(hit, { forLabels: buildForLabels() });
+    item.ref = assign(hit, state);
+    return { items: [item], next: state.next, metrics: metrics() };
+  }
   if (mode === "similar") {
     const target = arg.element || (arg.ref ? document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`) : null);
     if (!target) return null;
@@ -845,7 +881,7 @@
       keys.push(key);
       items.push(item);
     }
-    if (found.isTable && hasDupOrEmpty) {
+    if (found.isTable && (hasDupOrEmpty || arg.fields)) {
       for (let i = 0; i < found.items.length; i++) {
         const r = found.items[i].rowNode;
         if (r && r.cells) {
@@ -860,6 +896,15 @@
       items[i].ref = assign(found.items[i].el, state);
     }
     const out = { items, columns: found.columns, next: state.next, metrics: m };
+    if (arg.clicked) {
+      const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.clicked)}"]`);
+      const index = found.items.findIndex(x => (x.rowNode || x.el).contains(clicked));
+      if (index < 0) return null;
+      const { el, rowNode } = found.items[index];
+      out.index = index;
+      out.path = clicked === el ? null : { parts: relPath(rowNode || el, clicked), wide: !!arg.wide };
+      out.fields = rowNode && rowNode.cells ? Array.from(rowNode.cells, c => trimLabel(fastText(c))) : [];
+    }
     return arg.asJson ? JSON.stringify(out) : out;
   }
   if (mode === "slot") {                     // 表格同一欄第 row 個看得見的列

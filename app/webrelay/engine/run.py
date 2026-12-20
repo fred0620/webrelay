@@ -99,6 +99,9 @@ class RunMixin:
     # ---------- 入口 ----------
     def main_run(self, flow: Flow, rows: list[dict], mode: str) -> None:
         self.setup_run(flow, rows, mode)
+        self.download_files = []
+        if getattr(self.engine, "downloads", None):
+            self.engine.downloads.set_run(self.engine.output_dir)
         started = time.monotonic()
         self.set_state(kind="run", flow=flow.id, flow_name=flow.name, mode=mode, status="running",
                        rows=len(self.rows), row=1, current=None, view="overlay")
@@ -118,6 +121,8 @@ class RunMixin:
             self.set_state(status="failed")
             log.info("執行停在檢查點 session=%s flow=%s secs=%.1f", self.id, flow.id, time.monotonic() - started)
             return
+        if getattr(self.engine, "downloads", None):
+            self.engine.downloads.set_run(None)
         self.finish_run()
         log.info("執行完成 session=%s flow=%s rows=%d outputs=%d secs=%.1f", self.id, flow.id,
                  self._done_rows_count, len(self.outputs), time.monotonic() - started)
@@ -395,6 +400,8 @@ class RunMixin:
         items = []
         if (loop.args or {}).get("scope") == "page" and hasattr(self.driver, "similar_page"):
             items = self.driver.similar_page(anchor_el.ref)
+        if not items and any(s.value and s.value.kind == "item" and s.value.column for s in loop.steps):
+            items = self.driver.items_with_fields(anchor_el.ref)
         items = items or self.driver.similar(anchor_el.ref)
         counts: dict[str, int] = {}
         out = []
@@ -707,6 +714,8 @@ class RunMixin:
 
     def _run_elements_loop(self, top_i: int, loop: Step, base: dict) -> int | None:
         self._saved_before_loop[top_i] = dict(self.saved)
+        for note in loop.args.get("trial_notes", []):
+            self.say("示範時已確認：" + note)
         done_items = self._completed_items.setdefault(top_i, set())
         self.status[loop.id] = "running"
         self.emit_steps()
@@ -1122,7 +1131,7 @@ class RunMixin:
         text = T.DONE_TEXT.format(n=len(self.outputs)) if self.outputs else T.DONE_NO_FILES
         total = getattr(self, "_done_rows_count", len(self.rows))
         rows = [{"row": r + 1, "status": self.row_flags.get(r, "done")} for r in range(total)]
-        self.post("done", text, payload={"outputs": list(self.outputs), "rows": rows})
+        self.post("done", text, payload={"outputs": list(self.outputs), "rows": rows, "files": getattr(self, "download_files", [])})
         self.record.status = "done"
         self.record.ended_at = now_iso()
         self.record.outputs = list(self.outputs)

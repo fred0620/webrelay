@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 from contextlib import suppress
+from ..downloads import Downloads
 from pathlib import Path
 
 from .. import paths
@@ -50,6 +51,7 @@ class BrowserHost:
         self.recent = []
         self.settings_file = None
         self.recorders = {}
+        self.downloads = Downloads()
         self.login_import = LoginImport()
 
     def load(self, path):
@@ -138,6 +140,7 @@ class BrowserHost:
                     raise DriverError("無法連線，請確認瀏覽器授權和公司政策，或改用專用視窗。") from None
             else:
                 self.context = self._launch()
+                self.downloads.bind(self.context)
                 for restored in list(self.context.pages):
                     self.track(restored)
             self.context.on("close", self._closed)
@@ -230,6 +233,7 @@ class BrowserHost:
             page.on("popup", self.track)
 
     def pump(self):
+        self.downloads.flush()
         self.login_import.expire()
         context = self.context
         if context is None:
@@ -247,6 +251,7 @@ class BrowserHost:
                 self._closed(context)
 
     def close(self):
+        self.downloads.flush()
         self.login_import.discard()
         if self.mode == "attached":
             for tab in list(self.pages):

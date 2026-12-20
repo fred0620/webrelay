@@ -65,6 +65,14 @@ class ActionsMixin:
             return str(self.saved.get(value.name, values.get(value.name, "")))
         if value.kind == "item":
             cur = getattr(self, "current_item", None)
+            if cur and value.column:
+                if cur.fields is None:
+                    cur, _ = self.driver.item_target(cur.ref, cur.ref)
+                if value.column not in cur.fields:
+                    raise NotFound("找不到項目的欄位")
+                return cur.fields[value.column]
+            if cur and value.name == "text":
+                return cur.cues.text or ""
             return str(cur.label or "") if cur is not None else ""
         return ""
 
@@ -124,6 +132,11 @@ class ActionsMixin:
             el = getattr(self, "current_item", None)
             if el is None:
                 raise NotFound("目前沒有對應的迴圈項目")
+            if step.args.get("item_text"):
+                key = el.cues.text if step.args.get("use_text") else el.label
+                el = self.driver.locate(Cues(text=key.join(step.args["item_text"]))).element
+            if step.args.get("item_path"):
+                el = self.driver.resolve_item(el.ref, step.args["item_path"])
             item_name = el.label or "目前這一個項目"
             text = f"{item_name} ← {self.value_of(step.value, values)}" if step.action == "input" else item_name
             self._highlight(el, True)
@@ -183,7 +196,10 @@ class ActionsMixin:
         elif action == "input":
             driver.input(ref, self.value_of(step.value, values))
         elif action == "click":
-            getattr(driver, "act", driver.click)(ref)
+            result = getattr(driver, "act", driver.click)(ref)
+            self._click_file = None
+            if getattr(result, "kind", None) == "download" and getattr(self.engine, "downloads", None):
+                self._click_file = self.engine.downloads.flush(result.download)
         elif action == "key":
             driver.key(str(args.get("key", "Enter")))
         elif action == "read":

@@ -16,7 +16,9 @@ const send = (payload) => {
 const mark = (target) => {
   const token = Math.random().toString(36).slice(2, 12);
   const info = __webrelayScan({ mode: "describe", target, token });
-  return info ? { token, item: info.item, metrics: info.metrics, url: location.href } : null;
+  const list = window.__webrelayList;
+  const relative = list && __webrelayScan({ mode: "recordPath", target, ref: list[0], wide: list[1] });
+  return info ? { token, relative, item: info.item, metrics: info.metrics, url: location.href } : null;
 };
 
 // 指元素（point）時攔下點擊：在 capture 階段 preventDefault＋stopImmediatePropagation，頁面不會換頁，
