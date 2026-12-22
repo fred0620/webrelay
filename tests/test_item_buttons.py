@@ -4,6 +4,7 @@ D＝示範的按鈕，X／Y＝別的按鈕，數字是第幾列。"""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from test_item_choices import make  # noqa: F401
 from test_item_steps import web  # noqa: F401
 from test_web_collect import query_site  # noqa: F401
 from webrelay.contracts.model import Cues
+from webrelay.engine import text as T
 from webrelay.rules import describe, offer
 
 NAMES = ["甲方", "乙方", "丙方", "丁方", "戊方"]
@@ -328,6 +330,10 @@ def views(change=None, text="檢視", path="/doc/{i}/view"):
 
 
 
+def a_link(i, does="view"):
+    return f"<a href='/doc/{i}/{does}'>檢視</a>"
+
+
 def whole_rows(change=None):
     return "<div class=docs>" + "".join(
         f"<a class=doc href='{change if change and i == 2 else f'/doc/{i}/view'}'><b>{n}</b> <span>檔案</span></a>" for i, n in enumerate(NAMES)) + "</div>"
@@ -337,6 +343,11 @@ def whole_rows(change=None):
     (views(), views("/doc/2/delete"), LI),                                             # 字沒變，連結變成刪除
     (views(path="#/doc/{i}/view"), views("#/doc/2/delete"), LI),
     (views(path="javascript:show({i})"), views("javascript:deleteDoc(2)"), LI),
+    (views(path="/doc?id={i}"), views("/delete-doc?id=2"), LI),
+    (views(path="#doc/{i}/view"), views("#doc/2/delete"), LI),
+    (views(path="javascript:if(ready()) show({i})"), views("javascript:if(confirm(1)) deleteDoc(2)"), LI),
+    (table(lambda i, n: f"<td>{n}</td><td>{a_link(i)}</td><td></td>"),
+     table(lambda i, n: f"<td>{n}</td><td>{a_link(i, 'delete' if i == 2 else 'view')}</td><td></td>"), "tbody tr:first-child td:nth-of-type(2)"),
     (whole_rows(), whole_rows("/doc/2/delete"), "a.doc:first-child"),                  # 整列就是連結
     (linked(), linked(lambda i, n: ("刪除丙方", "/app#/doc/2/delete") if i == 2 else None), LI),   # 網址寫在 # 後面
     (linked(), linked(lambda i, n: ("清檔丙", "/app#!/doc?action=delete&id=2") if i == 2 else None), LI),
@@ -372,3 +383,24 @@ def test_a_row_that_is_a_link_gets_the_choices(make, web):  # noqa: F811
     make(whole_rows(), [], [])
     choice = offer(web.item_choices([web.locate(Cues(css="a.doc:first-child b")).element.ref]))
     assert choice.preselected and choice.preselected.count == 5
+
+
+@pytest.mark.parametrize("wanted, expected", [("共 1 個", ["D0"]), ("共 5 個", ALL)])
+def test_repoint_keeps_one_action_or_the_whole_row(make, query_site, wanted, expected):  # noqa: F811
+    """建立時只要「會簽」1 個，改版後重新指，不能變成整排都按；反過來也一樣。"""
+    words = ["會簽", "加簽", "催辦", "抽單", "結轉"]
+
+    def page(cls):
+        return ul(lambda i, n: f"<b>單{n}</b> <a role=button class={cls} download=f href='data:text/plain,D{i}'>{words[i]}</a>")
+
+    b = make(page("old"), [LI], [f"這一排{wanted}", "對", "全部自動做"])
+    b.build()
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + page("new").replace("ul", "ol").replace("class=doc", "class=v2")
+
+    def repair(run):
+        run.pick_element = lambda *_a, **_k: b.el("li:first-child a")
+        return SimpleNamespace(option=T.POINT, values={})
+
+    b.replies = ["不是", *["做這一步"] * len(expected)]
+    assert b.run(repair) == expected
+    assert any(f"這一排{wanted}" in text for text in b.said)

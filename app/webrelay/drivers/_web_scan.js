@@ -1196,9 +1196,11 @@
   const linkOf = (el) => {                   // {does: 動作字, web: 是不是一般的網址}
     const link = el.closest("a[href]");
     const where = link ? link.getAttribute("href").trim() : "";
-    const call = (code) => ((code || "").match(/[\w$]+(?=\s*\()/)?.[0] || "");
-    let names = [call(where.startsWith("javascript:") ? where.slice(11) : ""), call(el.getAttribute("onclick"))], web = false;
-    if (link && where && !/^(#(?!!?\/)|javascript:)/i.test(where)) {
+    // if (confirm("確定？")) deleteDoc(2)：每一個函式都看。void(0) 只是「什麼都不做」
+    const calls = (code) => ((code || "").match(/[\w$]+(?=\s*\()/g) || []).filter((name) => name !== "void");
+    let names = [...calls(/^javascript:/i.test(where) ? where.slice(11) : ""), ...calls(el.getAttribute("onclick")),
+      ...(link && link !== el ? calls(link.getAttribute("onclick")) : [])], web = false;
+    if (link && where && !/^(#(?![^?]*\/)|javascript:)/i.test(where)) {
       try {
         const url = new URL(link.href);
         web = /^https?:$/.test(url.protocol);
@@ -1207,18 +1209,21 @@
           const read = (path, query) => {
             for (const part of path.split("/")) {
               const [name, ...rest] = part.split(";");                      // /doc;lang=zh/2：分號後面是這一段的參數
-              names.push(name);                                             // 有連字號的是文章名稱（cancel-policy），整段比對就不會誤認
+              names.push(name);                                             // 有連字號的多半是文章名稱（cancel-policy），整段比對就不會誤認
+              names.push(name.match(/^(delete|remove|purge|destroy)(?=-)/i)?.[0] || "");      // 只有刪除類的看開頭：/delete-order
               params(new URLSearchParams(rest.join("&")));
             }
             params(new URLSearchParams(query));
           };
           read(url.pathname, url.search);
-          if (/^#!?\//.test(url.hash)) read(...url.hash.slice(1).split(/\?(.*)/s));      // 單頁網站把網址寫在 # 後面
+          if (/^#[^?]*\//.test(url.hash)) read(...url.hash.slice(1).split(/\?(.*)/s));      // 單頁網站把網址寫在 # 後面
         }
       } catch { /* 不是網址 */ }
     }
     return { web, does: [...new Set(names.flatMap(wordsIn).filter((w) => LINK_DOES.test(w)))] };
   };
+  // 示範的是一格時，按下去會碰到格子裡的連結
+  const doesOf = (el) => [...new Set([el, ...(el.matches("td, th") ? el.querySelectorAll(ACTIONS) : [])].flatMap((x) => linkOf(x).does))];
   // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
   const slotOf = (row, act, ctx) => {
     const root = cellOf(row, act.col);
@@ -1241,7 +1246,7 @@
   const pickAct = (row, act, ctx) => {
     const el = pickOne(row, act, ctx);
     // 不管用哪種方式認出來的，連結裡有示範時沒有的動作就不按：按鈕還是寫「檢視」，也可能已經連到刪除
-    if (el && act?.does && linkOf(el).does.some((w) => !act.does.includes(w))) return null;
+    if (el && act?.does && doesOf(el).some((w) => !act.does.includes(w))) return null;
     if (!el || !act || !act.kind) return el;
     const kind = kindOf(el, row, ctx);         // 示範時每一列都是 PDF，這一列卻寫 Excel：不拿
     return kind && kind !== act.kind ? null : el;
@@ -1269,7 +1274,7 @@
   const actSpec = (all, clicked, more = [], asName = false) => {
     const found = chooseAct(all, clicked, more, asName);
     const pressed = [clicked, ...more].map((el) => el.closest(ACTIONS) || el);
-    const act = found && { ...found, does: [...new Set(pressed.flatMap((el) => linkOf(el).does))] };
+    const act = found && { ...found, does: [...new Set(pressed.flatMap(doesOf))] };
     // 檔案種類只看按鈕（「PDF：下載」）。項目名稱不看：選了整排，下週的投影片也要；只要 PDF 有另外的選項
     if (!act || act.by !== "label" || act.hint) return act;
     const ctx = contextOf(all);

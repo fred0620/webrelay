@@ -740,7 +740,12 @@ class RunMixin:
             raise DriverError("這裡找不到同一種的項目，請改點清單裡別的地方")
         before = old["items"]["examples"]["chosen"]
         values = [c["value"] for c in old["where"] if c["field"] != GROUP_FIELD]
-        new = next((s for s in sets if (s.reach, s.kind) == (before["reach"], before["kind"])
+
+        def same_button(option):        # 原來只要「會簽」一個，不能換成整排；認得的方式和按鈕字都要一樣
+            was, now = old.get("act"), option.act
+            return not was or not now or (was["by"], was.get("texts")) == (now["by"], now.get("texts"))
+
+        new = next((s for s in sets if (s.reach, s.kind) == (before["reach"], before["kind"]) and same_button(s)
                     and [c.value for c in s.where if c.field != GROUP_FIELD] == values), None)
         kept = new is not None
         if new is None:                 # 使用者自己選的，就照選的做
