@@ -221,7 +221,7 @@ def test_outer_step_not_following_is_caught_and_redone(tmp_path):
     fixed = _run_nested(tmp_path, driver, resume=True, **options)
     assert fixed.status == "done" and fixed.ok == 5 and driver.wrote == 15
     for i, company in enumerate(fixed.results):
-        got = [(tmp_path / "out" / f).read_text() for f in company.files]
+        got = [(tmp_path / "out" / f).read_text(encoding="utf-8") for f in company.files]
         assert got == [f"{i}-Q1", f"{i}-Q2", f"{i}-Q3"]
     files = [p.relative_to(tmp_path / "out") for p in (tmp_path / "out").rglob("*.pdf")]
     assert len([f for f in files if f.parts[0] == "_待確認"]) == 6 and len(files) == 21      # 錯的移開，沒有刪掉
@@ -239,7 +239,7 @@ def test_continue_counts_for_every_parent(tmp_path):
 
 def _write(folder, text):
     path = folder / f"{len(list(folder.iterdir()))}.pdf"
-    path.write_text(str(text))
+    path.write_text(str(text), encoding="utf-8")
     return path
 
 
@@ -271,7 +271,7 @@ def test_wrong_files_do_not_keep_the_right_name(tmp_path):
     class Named(Driver):
         def download_item(self, action, folder, filename, *, item=None, **kw):
             path = folder / f"文件{item.index}.pdf"
-            path.write_text(self.pages[item.index][2])
+            path.write_text(self.pages[item.index][2], encoding="utf-8")
             return path
 
     def run(texts, **kw):
@@ -282,7 +282,7 @@ def test_wrong_files_do_not_keep_the_right_name(tmp_path):
     assert first.results[0].files == ["_待確認/文件0.pdf"]
     assert not list((tmp_path / "out").glob("*.pdf"))
     assert run(list("對些內容"), resume=True).ok == 4
-    assert [(tmp_path / "out" / f"文件{i}.pdf").read_text() for i in range(4)] == list("對些內容")
+    assert [(tmp_path / "out" / f"文件{i}.pdf").read_text(encoding="utf-8") for i in range(4)] == list("對些內容")
 
 
 @pytest.mark.parametrize("files, status, ok", [("ABAB", "done", 4), ("AABB", "done", 4), ("ABBAA", "done", 5),
