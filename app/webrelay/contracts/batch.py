@@ -795,7 +795,7 @@ class ItemSet:
     frame: str | None = None
     key: list[str] = field(default_factory=list)
     sample: list[str] = field(default_factory=list)
-    act: str = ""                      # 每一列裡被點的那個東西；空白代表整列
+    act: dict[str, Any] | None = None  # 每一列裡要按的是哪一個（只有一步一步的流程用），None 代表整列
     mixed: bool = False                # 混了 class 不太一樣的列，要讓使用者確認
     unclear: int = 0                   # 網頁上有、但分不出是不是同一筆的，不會被處理
     probability: float = 0.0           # 只供排序與判斷要不要預選，不顯示給使用者

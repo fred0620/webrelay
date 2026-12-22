@@ -294,3 +294,136 @@ def test_old_way_when_the_page_has_no_other_like_it(make):
     b = make("<h1>唯一</h1><a id=only href=/x>只有一個</a>", ["#only"], ["對", "全部自動做"])
     b.s._start_elements_loop()
     assert b.asked[0][0].startswith("在畫面上找到這 1 個") and "set" not in (b.s.active_loop.args or {})
+
+
+def link(text, content, cls=""):
+    return f"<a class='{cls}' download=f href='data:text/plain,{content}'>{text}</a>"
+
+
+def rows_of(cells):
+    return "<table><thead><tr><th>名稱<th>操作<th>其他</tr></thead><tbody>" + "".join(f"<tr>{c}</tr>" for c in cells) + "</tbody></table>"
+
+
+ICON = '<svg width=12 height=12><path d="{}"/></svg>'
+
+
+@pytest.mark.parametrize("name, html, click, expected, said", [
+    ("有一列沒有下載", "<ul>" + "".join(f"<li class=r><b>合約{i}</b> {link('下載', f'D{i}', 'dl') if i != 3 else ''} {link('刪除', f'X{i}', 'del')}</li>"
+                                    for i in range(1, 5)) + "</ul>", "li:nth-of-type(1) a.dl", ["D1", "D2", "D4"], True),
+    ("沒有下載而且樣式一樣", "<ul>" + "".join(f"<li class=r><b>合約{i}</b> {link('下載', f'D{i}', 'btn') if i != 3 else ''} {link('刪除', f'X{i}', 'btn')}</li>"
+                                       for i in range(1, 5)) + "</ul>", "li:nth-of-type(1) a:nth-of-type(1)", ["D1", "D2", "D4"], True),
+    ("表格的下載格是空的", rows_of(f"<td>合約{i}</td><td>{link('檢視', f'V{i}')}</td><td>{link('下載', f'D{i}') if i != 3 else ''}</td>"
+                             for i in range(1, 5)), "tbody tr:nth-of-type(1) td:nth-of-type(3) a", ["D1", "D2", "D4"], True),
+    ("同一格第二個按鈕", rows_of(f"<td>合約{i}</td><td>{link('檢視', f'V{i}', 'btn')} {link('下載', f'D{i}', 'btn')}</td><td></td>"
+                            for i in range(1, 5)), "tbody tr:nth-of-type(2) a:nth-of-type(2)", ["D1", "D2", "D3", "D4"], False),
+    ("有一列前面多一個", "<ul>" + "".join(f"<li class=r><b>合約{i}</b> {link('刪除', f'X{i}', 'btn') if i == 4 else ''} "
+                                     f"{link('下載', f'D{i}', 'btn')} {link('分享', f'S{i}', 'btn')}</li>" for i in range(1, 5)) + "</ul>",
+     "li:nth-of-type(1) a:nth-of-type(1)", ["D1", "D2", "D3", "D4"], False),
+    ("按鈕帶檔名", "<ul>" + "".join(f"<li class=r><b>合約{i}</b> {link(f'刪除 r{i}.pdf', f'X{i}', 'btn') if i > 2 else ''} "
+                                 f"{link(f'下載 r{i}.pdf', f'D{i}', 'btn')} {link(f'分享 r{i}.pdf', f'S{i}', 'btn')}</li>" for i in range(1, 5)) + "</ul>",
+     "li:nth-of-type(1) a:nth-of-type(1)", ["D1", "D2", "D3", "D4"], False),
+    ("只有圖示", "<ul>" + "".join(f"<li class=r><b>合約{i}</b> {link(ICON.format('M0 0H9'), f'X{i}', 'btn') if i == 2 else ''} "
+                                f"{link(ICON.format('M5 0V9'), f'D{i}', 'btn')}</li>" for i in range(1, 5)) + "</ul>",
+     "li:nth-of-type(1) a:nth-of-type(1)", ["D1", "D2", "D3", "D4"], False),
+    ("合併儲存格", rows_of((f"<td rowspan=3>部門{d}</td>" if k == 1 else "") + f"<td>報告{d}{k}</td><td>{link('預覽', f'V{d}{k}')}</td>"
+                       f"<td>{link('下載', f'D{d}{k}')}</td><td>{link('刪除', f'X{d}{k}')}</td>" for d in (1, 2) for k in (1, 2, 3)),
+     "tbody tr:nth-of-type(1) td:nth-of-type(4) a", ["D11", "D12", "D13", "D21", "D22", "D23"], False),
+    ("合併儲存格點續列", rows_of((f"<td rowspan=3>部門{d}</td>" if k == 1 else "") + f"<td>{link(f'報告{d}{k}', f'D{d}{k}')}</td>"
+                          f"<td>{link('刪除', f'X{d}{k}')}</td>" for d in (1, 2) for k in (1, 2, 3)),
+     "tbody tr:nth-of-type(2) td:nth-of-type(1) a", ["D11", "D12", "D13", "D21", "D22", "D23"], False),
+])
+def test_never_presses_another_button_in_the_row(make, name, html, click, expected, said):
+    """每一列都按到同一種按鈕；沒有的那一列不做，而且建立與執行時都要說。"""
+    b = make(html, [click], ["全部自動做"])
+    choose = b.s.choose
+
+    def pick(text, options, **kw):
+        """有幾種可能時選第一個（個數最合理的那一種），之後都說對。"""
+        if text.startswith(T.ASK_PICK_MODE):
+            return choose(text, options, **kw)
+        b.asked.append((text, [o.label for o in options]))
+        if text.startswith("有幾種"):
+            return next(o.id for o in options if str(len(expected)) + " 個" in o.label)
+        return "yes"
+    b.s.choose = pick
+    b.build()
+    line = "有 1 列認不出要按哪一個，沒有列進來。"
+    assert (line in b.asked[-2][0]) == said
+    b.said.clear()
+    assert b.run() == expected
+    assert (line in b.said) == said
+
+
+def test_items_left_out_are_said_when_running(make, web, query_site):  # noqa: F811
+    b = make(course(), [FIRST], ["整頁共", "對", "全部自動做"])
+    b.build()
+    query_site.pages["/page"] += "<style>#all > div:first-of-type ul{display:none}</style>"
+    assert len(b.run()) == 8 and "有 4 個目前看不見（可能收合起來了），沒有列進來。" in b.said
+
+
+def test_repoint_with_the_users_own_choice(make, query_site):  # noqa: F811
+    """改版後點到別種：使用者自己選「整頁共 12 個」，就要做 12 個，不套回原來那一組。"""
+    b = make(course(), [FIRST], ["只要 PDF，「第 2 週」", "對", "全部自動做"])
+    b.build()
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + course(item="row-entry", box="week-box", name="title")
+
+    def repair(run):
+        run.pick_element = lambda *a, **kw: b.el("#all > div:nth-of-type(3) li:nth-of-type(3) a")
+        return SimpleNamespace(option=T.POINT, values={})
+    b.replies = ["整頁共 12", "不是", *["做這一步"] * 12]
+    assert b.run(repair) == names()
+
+
+def test_repoint_from_the_step_list_changes_the_list(make):
+    """從步驟按「重新指定」：真的換成新選的清單。"""
+    b = make(course(), [FIRST], ["「第 2 週」的", "對", "全部自動做"])
+    loop = b.build()
+    s = b.s
+    s.make_driver, s.open_start = (lambda system: b.web), (lambda: b.web.page.reload())
+    s.pick_element = lambda *a, **kw: b.el("#all > div:nth-of-type(3) li:nth-of-type(1) a")
+    s._save = lambda flow: b.saved_flows.update(course=flow.to_dict()) or True
+    b.replies = ["「第 3 週」的", "對"]
+    s._repoint_step(loop.id)
+    assert b.run() == names(3)
+
+
+def test_page_changes_while_asking(make, web):  # noqa: F811
+    """問的時候登入過期：說明後請使用者重新點，不能整個結束。"""
+    b = make(course(), [FIRST, FIRST], [])
+    html = web.page.content()
+    count = [0]
+
+    def choose(text, options, **kw):
+        count[0] += 1
+        if count[0] == 1:
+            web.page.evaluate("document.body.innerHTML = '登入逾時'")
+            return "s0"
+        b.replies = b.replies or ["「第 2 週」的", "對", "全部自動做"]
+        return Builder.choose(b, text, options, **kw)
+    b.s.choose = choose
+    point = b.s.ask_point
+    b.s.ask_point = lambda *a, **kw: (web.page.set_content(html) if count[0] else None, point(*a, **kw))[1]
+    b.s._start_elements_loop()
+    assert any("請再點一次項目" in t for t in b.said) and b.s.active_loop.args["set"]
+
+
+def test_identical_items_are_all_done(make):
+    """四個一模一樣的「下載」，沒有名稱可以分：四個都要做到。"""
+    b = make("<ul>" + "".join(f"<li class=r>{link('下載', f'D{i}')}</li>" for i in range(1, 5)) + "</ul>",
+             ["li:nth-of-type(1) a"], ["對", "全部自動做"])
+    b.build()
+    assert b.run() == ["D1", "D2", "D3", "D4"]
+
+
+@pytest.mark.serial
+def test_two_thousand_rows_are_rescanned_quickly(make, web):  # noqa: F811
+    import time
+    b = make(rows_of(f"<td>合約{i}</td><td>{link('下載', f'D{i}', 'btn')} {link('刪除', f'X{i}', 'btn')}</td><td>{i}</td>" for i in range(2000)),
+             ["tbody tr:nth-of-type(5) td:nth-of-type(2) a:nth-of-type(1)"], [])
+    saved = web.item_choices([b.el("tbody tr:nth-of-type(5) td:nth-of-type(2) a:nth-of-type(1)").ref])[0].saved()
+    times = []
+    for _ in range(3):
+        start = time.perf_counter()
+        assert len(web.items_in_set(saved, 10)) == 2000
+        times.append(time.perf_counter() - start)
+    assert sorted(times)[1] < .7, times

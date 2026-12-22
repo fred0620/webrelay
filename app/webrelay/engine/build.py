@@ -89,6 +89,17 @@ class BuildMixin:
         if el is None or isinstance(el, str):
             self.say(T.REPOINT_CANCELLED, step=step.id)
             return
+        if step.action == "loop" and (step.args or {}).get("set"):
+            try:
+                chosen = self._choose_set(el)
+            except DriverError as exc:
+                self.say(T.SET_LOST.format(reason=human_detail(exc)))
+                chosen = None
+            if not isinstance(chosen, tuple):       # 沒有選到清單就維持原樣，不能說已經更新
+                self.say(T.REPOINT_CANCELLED, step=step.id)
+                return
+            el = self.driver.list_anchor(el)
+            step.args = {**step.args, "set": chosen[1]}
         name = self.name_element(el, step=step.id)
         if step.action == "loop" and step.loop == "elements":
             step.item = name
@@ -812,8 +823,7 @@ class BuildMixin:
             preview = "\n".join(f"{n}. {e.label or e.cues.text or e.kind}" for n, e in enumerate(items[:20], start=1))
             if len(items) > 20:
                 preview += f"\n…共 {len(items)} 個"
-            if self.driver.items_unclear:
-                preview += "\n" + T.SET_UNCLEAR.format(n=self.driver.items_unclear)
+            preview = "\n".join([*self.left_out(), preview])
             reply = self.choose(T.SET_FOUND.format(what=describe(shown), items=preview), [T.opt(T.YES, "對", "primary"), *others, more])
             self.set_marks([])
         if reply == "more":
@@ -838,7 +848,12 @@ class BuildMixin:
                 found = self._refind(el)
                 if found is not None:
                     el = found
-            chosen = self._choose_set(el)
+            try:
+                chosen = self._choose_set(el)
+            except DriverError as exc:          # 問答期間網頁變了，例如登入過期
+                self.set_marks([])
+                self.say(T.SET_LOST.format(reason=human_detail(exc)))
+                chosen = T.AGAIN
             if chosen == T.AGAIN:
                 el = None
                 continue

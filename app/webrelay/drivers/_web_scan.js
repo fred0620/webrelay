@@ -818,29 +818,6 @@
     }
     return { items: out, columns: [], isTable: false };
   };
-  // 存好的組合（0.5.0 §2.1）：哪些列、每一列裡是哪一個。set.rows 沒給時是全部的列。
-  const setEntries = (set, m) => {
-    const { queryAllDeep, isDataRow } = window.__webrelayCollect;
-    const rows = queryAllDeep(set.row).filter(isDataRow);
-    const parents = new Map();
-    const out = [];
-    for (const at of set.rows || rows.keys()) {
-      const row = rows[at];
-      const el = row && ((set.act && row.querySelector(set.act)) || (set.act && row.querySelector("a[href], button")) || row);
-      if (!el || !el.checkVisibility({ visibilityProperty: true })) continue;      // 看不見的按不到
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      const box = row.parentElement;
-      if (box && !parents.has(box)) parents.set(box, [cssPath(box), childNthMap(box)]);
-      const [prefix, nth] = parents.get(box) || [null, new Map()];
-      const seen = r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight;
-      out.push({ el, rowNode: row, at, visible: true, rect: seen ? [r.x, r.y, r.width, r.height] : null,
-        css: cssPathWithContainer(el, row, prefix, nth.get(row) || null) });
-    }
-    return { items: out, columns: [], isTable: false };
-  };
-  const listOf = (el, m, wide, set) => (set ? setEntries(set, m) : similarOf(el, m, wide));
-  if (mode === "setCount") return setEntries(arg.set, metrics()).items.length;
   if (mode === "listAnchor") {
     const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     if (!target) return null;
@@ -1088,6 +1065,126 @@
     const peers = entries.map((x, i) => [rootOf(x), strips[i]]).filter((_, i) => i !== index).slice(0, 200);
     return pathFor(rootOf(entries[index]), target, wide, strips[index], peers);
   };
+  // ---------- 存好的組合（0.5.0 §2.1）：哪些列、每一列裡要按哪一個 ----------
+  // 每一列必須剛好認得出一個；認不出就不列入並回報，絕不改按別的（可能是「刪除」）。
+  const ACTIONS = "a[href], button, input[type=button], input[type=submit], [role=button], [role=link]";
+  const grids = new Map();
+  const columnsOf = (row) => {               // 考慮合併儲存格之後，這一列每一欄是哪一格；上面合併下來的是 null
+    const body = row.parentElement;
+    if (!grids.has(body)) {
+      const grid = new Map();
+      let held = [];
+      for (const r of body.rows || body.children) {
+        const line = [];
+        const next = [];
+        let col = 0;
+        const skip = () => { while (held[col] > 0) { line[col] = null; next[col] = held[col] - 1; col += 1; } };
+        for (const cell of r.cells || []) {
+          skip();
+          for (let k = 0; k < cell.colSpan; k++, col++) { line[col] = cell; next[col] = cell.rowSpan - 1; }
+        }
+        skip();
+        grid.set(r, line);
+        held = next;
+      }
+      grids.set(body, grid);
+    }
+    return grids.get(body).get(row) || [];
+  };
+  const cellOf = (row, col) => (col === null || col === undefined ? row : columnsOf(row)[col]);
+  const alikeClass = (el, classes) => {
+    const mine = stableClasses(el);
+    const common = classes.filter((c) => mine.has(c)).length;
+    return common * 2 >= mine.size + classes.length - common;
+  };
+  const onlyOne = (hits, root, act) => {
+    if (hits.length === 1) return hits[0];
+    const place = hits.length > 1 && !act.exact ? follow(root, act.parts) : null;
+    return hits.includes(place) ? place : null;
+  };
+  const pickAct = (row, act) => {
+    if (!act || act.by === "row") return row;
+    const root = cellOf(row, act.col);
+    if (!root) return null;
+    if (act.by === "cell") return root;
+    if (act.by === "label") {                // 每一列都叫「下載」的：文字、標籤、圖示都要一樣
+      const hits = candidatesOf(root, act.want, []);
+      return hits.length === act.total ? hits[act.nth] : null;
+    }
+    return onlyOne([...root.querySelectorAll(act.tag)].filter((el) => alikeClass(el, act.classes) && !act.not.includes(squash(rawText(el)))), root, act);
+  };
+  const actSpec = (rows, clicked) => {
+    const target = clicked.closest(ACTIONS) || clicked;
+    const row = rows.find((r) => r.contains(target));
+    if (!row) return null;
+    if (row === target) return { by: "row" };
+    const cell = target.closest("td, th");
+    const inTable = row.cells && cell && cell.parentElement === row;
+    const col = inTable ? columnsOf(row).indexOf(cell) : null;
+    if (inTable && cell === target) return { by: "cell", col };
+    const root = cellOf(row, col);
+    const peers = rows.filter((r) => r !== row).slice(0, 200);
+    const text = squash(rawText(target));
+    const others = [...row.querySelectorAll(ACTIONS)].filter((el) => el !== target && !el.contains(target) && !target.contains(el));
+    const said = (el, value) => peers.some((r) => [...r.querySelectorAll(tagOf(el))].some((x) => squash(rawText(x)) === value));
+    const want = features(target, []);
+    const plain = { tag: want.tag, text: want.text, words: want.words, file: want.file, signs: want.signs, classes: want.classes };
+    const same = [...root.querySelectorAll(tagOf(target))].filter((el) => alikeClass(el, [...stableClasses(target)]));
+    // 旁邊有長得一樣的按鈕、文字又帶著檔名（「下載 r1.pdf」「刪除 r1.pdf」）時，比去掉檔名後的字
+    const mixed = same.length > 1 && want.text && same.every((el) => el === target || features(el, []).text !== want.text) &&
+      peers.filter((r) => { const c = cellOf(r, col); return c && candidatesOf(c, plain, []).length; }).length * 2 >= peers.length;
+    if (!text || said(target, text) || mixed) {
+      const hits = candidatesOf(root, plain, []);
+      const nth = hits.indexOf(target);
+      return nth < 0 ? null : { by: "label", want: plain, col, nth, total: hits.length };
+    }
+    // 每一列的文字都不同，是項目的名稱：認標籤與 class，有好幾個時要在同一個位置。旁邊每列都有的按鈕不算。
+    const not = [...new Set(others.map((el) => [el, squash(rawText(el))]).filter(([el, t]) => t && said(el, t)).map(([, t]) => t))];
+    return { by: "name", tag: tagOf(target), classes: [...stableClasses(target)], parts: relPath(root, target), col, not: not.slice(0, 20) };
+  };
+  const setRows = (set) => window.__webrelayCollect.queryAllDeep(set.row).filter(window.__webrelayCollect.isDataRow);
+  const setEntries = (set, m) => {
+    const rows = setRows(set);
+    const parents = new Map();
+    const out = { items: [], columns: [], isTable: false, missing: [], hidden: [] };
+    const seen = (el) => el.checkVisibility({ visibilityProperty: true });
+    for (const at of set.rows || rows.keys()) {
+      const row = rows[at];
+      if (!row) continue;
+      if (!seen(row) && ![...row.children].some(seen)) { out.hidden.push(at); continue; }
+      const el = pickAct(row, set.act);
+      const r = el && seen(el) && el.getBoundingClientRect();
+      if (!r || r.width <= 0 || r.height <= 0) { out.missing.push(at); continue; }
+      const box = row.parentElement;
+      if (box && !parents.has(box)) parents.set(box, [cssPath(box), childNthMap(box)]);
+      const [prefix, nth] = parents.get(box) || [null, new Map()];
+      const inView = r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight;
+      out.items.push({ el, rowNode: row, at, visible: true, rect: inView ? [r.x, r.y, r.width, r.height] : null,
+        css: cssPathWithContainer(el, row, prefix, nth.get(row) || null) });
+    }
+    return out;
+  };
+  const listOf = (el, m, wide, set) => (set ? setEntries(set, m) : similarOf(el, m, wide));
+  if (mode === "setRows") return setRows(arg.set).length;
+  if (mode === "setSummary") {               // 每一種組合真的會按到哪些：個數、前幾個的文字、是不是同一批
+    const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    const order = new Map();
+    const idOf = (el) => { if (!order.has(el)) order.set(el, order.size); return order.get(el); };
+    const m = metrics();
+    return arg.sets.map((set) => {
+      const act = actSpec(setRows(set), clicked);
+      if (!act) return null;
+      const { items, missing } = setEntries({ ...set, act }, m);
+      const texts = items.slice(0, 5).map((x) => flat(rawText(x.el)));
+      const plain = texts.every(Boolean) && new Set(texts).size === texts.length;
+      return { act, count: items.length, missing: missing.length, same: items.map((x) => idOf(x.el)).join(","),
+        sample: plain ? texts : items.slice(0, 5).map((x) => flat(x.rowNode.innerText || texts[0]).slice(0, 80)) };
+    });
+  }
+  if (mode === "setCount") {
+    const { items, missing, hidden } = setEntries(arg.set, metrics());
+    return { count: items.length, missing, hidden };
+  }
   if (mode === "detailPath") {
     const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     return target && pathFor(document.body, target, false, stripList(arg.strip));
@@ -1174,7 +1271,7 @@
     for (let i = 0; i < found.items.length; i++) {
       items[i].ref = assign(found.items[i].el, state);
     }
-    const out = { items, columns: found.columns, next: state.next, metrics: m };
+    const out = { items, columns: found.columns, next: state.next, metrics: m, missing: found.missing, hidden: found.hidden };
     if (arg.clicked) {
       const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.clicked)}"]`);
       const index = found.items.findIndex(x => (x.rowNode || x.el).contains(clicked));

@@ -52,6 +52,7 @@
 ## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，待 review）
 
 - 建立流程的「對畫面上的一排東西重複」在網頁上改用候選組合。`build.py` 的 `_choose_set`、`_show_sets`；驅動 `web.py` 的 `item_choices`、`items_in_set`；掃描腳本的 `setEntries`。選到的存在迴圈 `args.set`，沒有這一項的舊流程與 SAP 照原本的做法。
+- 每一列要按哪一個由 `_web_scan.js` 的 `actSpec`／`pickAct` 決定：剛好認得出一個才按，認不出就不列入並說出來。第一輪 code review 的 8 點都已修，案例在 `tests/test_item_choices.py`。
 - 執行時找不到清單：請使用者指一次，保留原來的範圍、種類與組別，問要不要存回流程（`run.py` 的 `_repoint_loop`）。
 - 測試場新增 `27-weeks.html`（每週一組；`?v=2` 改版、`?weeks=6` 多兩週）。測試在 `tests/test_item_choices.py` 與 `tests/ui/test_e2e_ui.py`。
 - 順便修正：頁面最後有整組藏起來的空白範本時，原本會認不出分組。浮動對話框的說明太長時只捲動說明，按鈕一直看得到。

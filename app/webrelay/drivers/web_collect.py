@@ -174,7 +174,7 @@ def rank_items_in(scope: Any, yes: list[str], no: list[str] | None, frame: str |
         option = ItemSet(
             row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
             group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
-            unit=raw["unit"], act=raw["act"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
+            unit=raw["unit"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
         # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
         level = Level(name="", items=option.items(), pick=option.pick())
         option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
@@ -193,7 +193,9 @@ def rows_in_set(scope: Any, saved: dict[str, Any]) -> tuple[list[tuple[int, dict
     spec = replace(ItemsSpec.from_dict(saved["items"]), key=[])      # 不去重：畫面上每一個都是一筆
     rows = _eval_json(scope, _COLLECT_BATCH, [spec.row, spec.reads(), 0, 1_000_000]).get("rows") or []
     where = [Condition.from_dict(c) for c in saved.get("where") or []]
-    level = Level(name="", items=spec, pick=PickSpec(mode="rules", where=where) if where else PickSpec())
+    if not where:
+        return list(enumerate(rows)), [], len(rows)
+    level = Level(name="", items=spec, pick=PickSpec(mode="rules", where=where))
     picked = evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level)
     return [(e.item.index, e.item.raw) for e in picked.selected], [e.item.index for e in picked.undecided], len(rows)
 

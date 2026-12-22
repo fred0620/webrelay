@@ -411,6 +411,10 @@ class RunMixin:
             items = self.driver.items_with_fields(anchor_el.ref)
         return self._numbered(items or self.driver.similar(anchor_el.ref))
 
+    def left_out(self) -> list[str]:
+        """清單裡沒有列進來的，照原因各說一句。"""
+        return [T.SET_LEFT[k].format(n=n) for k, n in self.driver.items_left.items() if n]
+
     @staticmethod
     def _numbered(items) -> list[tuple[str, str, object]]:
         counts: dict[str, int] = {}
@@ -735,15 +739,20 @@ class RunMixin:
         if not sets:
             raise DriverError("這裡找不到同一種的項目，請改點清單裡別的地方")
         before = old["items"]["examples"]["chosen"]
-        new = next((s for s in sets if (s.reach, s.kind) == (before["reach"], before["kind"])), None)
-        if new is None:
+        values = [c["value"] for c in old["where"] if c["field"] != GROUP_FIELD]
+        new = next((s for s in sets if (s.reach, s.kind) == (before["reach"], before["kind"])
+                    and [c.value for c in s.where if c.field != GROUP_FIELD] == values), None)
+        kept = new is not None
+        if new is None:                 # 使用者自己選的，就照選的做
             choices = offer(sets).choices
-            reply = self.choose(T.SET_UNSURE.format(items=""), [T.opt(f"s{i}", text) for i, (text, _) in enumerate(choices)],
-                                step=loop.id)
+            reply = self.choose(T.SET_UNSURE.format(items=""), [*(T.opt(f"s{i}", text) for i, (text, _) in enumerate(choices)),
+                                                                T.opt(T.AGAIN, "不對，重新指")], step=loop.id)
+            if reply == T.AGAIN:
+                raise DriverError("好，請再指一次")
             new = choices[int(reply[1:])][1]
         saved = new.saved(old["items"]["examples"].get("wanted"), old["items"]["examples"].get("unwanted"))
         group = next((c for c in old["where"] if c["field"] == GROUP_FIELD), None)
-        if group and new.group is not None:         # 使用者可能點到別組的項目，要的還是原來那一組
+        if kept and group and new.group is not None:        # 可能點到別組的項目，要的還是原來那一組
             saved["where"] = [group, *(c for c in saved["where"] if c["field"] != GROUP_FIELD)]
             new = replace(new, group_name=group["value"])
         new = replace(new, count=len(self.driver.items_in_set(saved)))
@@ -827,6 +836,9 @@ class RunMixin:
                     jumped = self._replay_range(start_top, target_top, base)
                     return jumped if jumped is not None else target_top
 
+        if (loop.args or {}).get("set"):
+            for line in self.left_out():
+                self.say(line, step=loop.id)
         if not scanned:
             self.say(T.NO_LOOP_ITEMS, step=loop.id)
             self.status[loop.id] = "done"

@@ -156,7 +156,10 @@ ASK_SET_MORE = "哪裡不對？"
 ASK_ALSO = "請在畫面上點另一個也要的項目。"
 ASK_NOT = "請在畫面上點一個不要的項目。"
 SET_NONE = "這樣就找不到同一種的項目了，先回到剛才的選項。"
-SET_UNCLEAR = "有 {n} 個讀不到是哪一組，沒有列進來。"
+SET_LEFT = {"group": "有 {n} 個讀不到是哪一組，沒有列進來。",
+            "missing": "有 {n} 列認不出要按哪一個，沒有列進來。",
+            "hidden": "有 {n} 個目前看不見（可能收合起來了），沒有列進來。"}
+SET_LOST = "清單讀不到了：{reason}。請再點一次項目。"
 SET_CHANGED = "改用你指的這一個，找到{what}。"
 ASK_SET_SAVE = "以後都用這份清單嗎？"
 ASK_PICK_MODE = "執行時要怎麼選項目？"

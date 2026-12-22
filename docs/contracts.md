@@ -167,7 +167,7 @@
 
 - `ItemsSpec.group: GroupSpec | None`（`css`、`name: FieldSpec`、`before`）：每一筆多一個文字欄位 `組別`（`GROUP_FIELD`）。`ItemsSpec.reads()` 回傳收集時要讀的全部欄位。`ItemsSpec.examples: ExamplesSpec | None`（`wanted`、`unwanted`、`chosen`）。讀不到組名、而條件或辨認欄用到組別時，該筆是 `undecided`。兩者都只能用在 `from: page`。
 - `BatchDriver.rank_items(yes, no=None, *, frame=None) -> list[ItemSet]`：傳入元素的選擇器，回傳所有可能的組合，最可能的在前面。`count` 是照實際挑選規則算出的筆數，`unclear` 是分不出來、不會處理的筆數。`ItemSet.items(wanted, unwanted)` 與 `ItemSet.pick()` 產生存進流程的內容（`wanted`、`unwanted` 是顯示的文字）。`probability` 只供排序，不顯示。
-- 一步一步的流程（`drivers/web.py`，選用，SAP 沒有）：`item_choices(wanted, unwanted=None) -> list[ItemSet]` 收元素代號（`ref`），`count` 是畫面上看得見的個數；`items_in_set(saved, timeout=0) -> list[ScannedElement]` 照存好的組合列出項目，並讓之後的 `item_target`、`resolve_item`、`record_list` 都以這份清單為準，直到下一次 `similar()`。`items_unclear` 是讀不到組別的個數。`saved` 由 `ItemSet.saved(wanted, unwanted)` 產生，存在 `Step.args["set"]`。
+- 一步一步的流程（`drivers/web.py`，選用，SAP 沒有）：`item_choices(wanted, unwanted=None) -> list[ItemSet]` 收元素代號（`ref`），`count` 是畫面上看得見的個數；`items_in_set(saved, timeout=0) -> list[ScannedElement]` 照存好的組合列出項目，並讓之後的 `item_target`、`resolve_item`、`record_list` 都以這份清單為準，直到下一次 `similar()`。`items_left` 是沒有列進清單的個數：`group` 讀不到組別、`missing` 分不出要按哪一個、`hidden` 目前看不見。`saved` 由 `ItemSet.saved(wanted, unwanted)` 產生，存在 `Step.args["set"]`。
 - `rules.alternatives(sets, current)`：已經選了一種時，旁邊列出的另外兩種。
 - `rules.offer(sets) -> Offer`（`question`、`choices: list[(文字, ItemSet)]`、`preselected`）：決定要不要預選，最多三個選項。
 - `BatchDriver.opened_address()`：這一筆開啟後的網址，和清單同一頁時回 `None`。`BatchDriver.page_snapshot(frame=None)`：`{text, page, shape}`，`text` 是要存的 JSON，`page` 不含 `?` 與 `#` 之後的內容，`shape` 用來判斷結構有沒有變。

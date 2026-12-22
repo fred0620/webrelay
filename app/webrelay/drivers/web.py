@@ -290,7 +290,7 @@ class WebDriver:
         self._intercept = False
         self._record_installed = set()
         self._item_set: dict | None = None
-        self.items_unclear = 0      # 看得見、但讀不到是哪一組的個數
+        self.items_left: dict[str, int] = {}      # 沒列進清單的個數：讀不到組別、分不出要按哪一個、目前看不見
         self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
         self._confirmed_hosts = {}
@@ -322,7 +322,7 @@ class WebDriver:
         self._watching = self._intercept = False
         self._record_installed = set()
         self._item_set: dict | None = None
-        self.items_unclear = 0
+        self.items_left = {}
         self._popup_openers.clear()
         self._click_opener = None
         self._click_seq = 0
@@ -1153,22 +1153,27 @@ class WebDriver:
             return [f'[data-webrelay-ref="{ref}"]' for ref in refs or []]
         try:
             found = rank_items_in(frame, css(wanted), css(unwanted), selector)[:8]
-            out = []
-            for option in found:
-                option.unclear = 0          # 一步一步的流程照畫面順序做，不靠辨認欄
-                option.count = frame.evaluate(SCAN_JS, {"mode": "setCount", "set": self._set_of(frame, option.saved())[0]})
-                if option.count >= 2:
-                    out.append(option)
+            shown = frame.evaluate(SCAN_JS, {"mode": "setSummary", "ref": wanted[0],
+                                             "sets": [self._set_of(frame, option.saved())[0] for option in found]})
         except PlaywrightError as exc:
             raise DriverError("找同一種的項目時發生錯誤") from exc
-        return out
+        out: dict[str, ItemSet] = {}
+        for option, seen in zip(found, shown):
+            if seen is None or seen["count"] < 2:
+                continue
+            if seen["same"] in out:             # 寫法不同但按到的是同一批，只列一次
+                out[seen["same"]].probability += option.probability
+                continue
+            option.act, option.count, option.unclear, option.sample = seen["act"], seen["count"], seen["missing"], seen["sample"]
+            out[seen["same"]] = option
+        return sorted(out.values(), key=lambda s: -s.probability)
 
     @staticmethod
     def _set_of(frame, saved):
         from .web_collect import rows_in_set
 
         picked, unclear, total = rows_in_set(frame, saved)
-        spec = {"row": saved["items"]["row"], "act": saved.get("act") or "", "rows": [at for at, _ in picked]}
+        spec = {"row": saved["items"]["row"], "act": saved.get("act"), "rows": [at for at, _ in picked]}
         return spec, dict(picked), unclear, total
 
     def _set_arg(self, every=False):
@@ -1176,37 +1181,46 @@ class WebDriver:
         if self._item_set is None:
             return None
         if every:
-            return {"row": self._item_set["items"]["row"], "act": self._item_set.get("act") or ""}
+            return {"row": self._item_set["items"]["row"], "act": self._item_set.get("act")}
         return self._set_of(self._frame(self._item_set["items"].get("frame"))[0], self._item_set)[0]
 
     @_guarded("找清單時發生錯誤")
     def items_in_set(self, saved: dict, timeout: float = 0) -> list[ScannedElement]:
         """照存好的組合列出項目，並記住它：接下來認「這一筆」時都以它為準。最多等 timeout 秒，等清單出現且不再變。"""
+        from .web_collect import inject_collect
+
         self._item_set = saved
         deadline = time.monotonic() + timeout
         before = None
         while True:
             try:
                 frame = self._frame(saved["items"].get("frame"))[0]
-                spec, values, unclear, total = self._set_of(frame, saved)
-                # 藏起來的空白範本也讀不到組名，那不用提
-                self.items_unclear = unclear and frame.evaluate(
-                    SCAN_JS, {"mode": "setCount", "set": {**spec, "rows": unclear}})
+                inject_collect(frame)
+                total = frame.evaluate(SCAN_JS, {"mode": "setRows", "set": {"row": saved["items"]["row"]}})   # 只數列數，很快
+                late = time.monotonic() >= deadline
+                if total and (not timeout or total == before or late):
+                    spec, values, no_group, _ = self._set_of(frame, saved)
+                    elements, data = self._set_elements(frame, saved, spec, values)
+                    # 藏起來的空白範本也讀不到組名、沒有文字，那不用提
+                    grouped = bool(saved["items"].get("group"))
+                    folded = [v for v in (values[at] for at in data["hidden"])
+                              if any(v.values()) and (not grouped or v.get(GROUP_FIELD))]
+                    shown = frame.evaluate(SCAN_JS, {"mode": "setCount", "set": {**spec, "rows": no_group}}) if no_group else None
+                    self.items_left = {"group": shown["count"] if shown else 0, "missing": len(data["missing"]), "hidden": len(folded)}
+                    return elements
             except (NotFound, PlaywrightError):       # iframe 還沒出現，或正在換頁
+                total = 0
                 if time.monotonic() >= deadline:
                     raise
-                total = 0
-            if total and (not timeout or total == before):
-                return self._set_elements(frame, saved, spec, values)[0]
-            if time.monotonic() >= deadline:
-                if total:
-                    return self._set_elements(frame, saved, spec, values)[0]
+            if not total and time.monotonic() >= deadline:
                 raise NotFound("找不到清單，網頁可能改版了")
             before = total
             self.page.wait_for_timeout(100)
 
     def _set_elements(self, frame, saved, spec, values, clicked=None):
-        data = frame.evaluate(SCAN_JS, {"mode": "similar", "set": spec, "next": self._next_ref, "clicked": clicked})
+        data = frame.evaluate(SCAN_JS, {"mode": "similar", "set": spec, "next": self._next_ref, "clicked": clicked,
+                                         "asJson": True})        # 幾千列時，轉成 JSON 再傳快很多
+        data = json.loads(data) if data else None
         if not data:
             return [], None
         elements = self._items_to_elements(saved["items"].get("frame"), data, by_frame=True)
