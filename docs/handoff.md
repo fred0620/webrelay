@@ -2,7 +2,7 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 測試加速（`feat/faster-tests`，待負責人合併）
+## 測試加速（PR #39 已合併）
 
 新增 `scripts/check.py`，用法與時機見 `AGENTS.md` 第 5 節。沒有刪測試，也沒有改門檻。
 
@@ -60,7 +60,7 @@
 - `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
 - 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
 
-## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，待 review）
+## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，PR #42，待 Antigravity 驗收）
 
 - 建立流程的「對畫面上的一排東西重複」在網頁上改用候選組合。`build.py` 的 `_choose_set`、`_show_sets`；驅動 `web.py` 的 `item_choices`、`items_in_set`；掃描腳本的 `setEntries`。選到的存在迴圈 `args.set`，沒有這一項的舊流程與 SAP 照原本的做法。
 - 每一列要按哪一個由 `_web_scan.js` 的 `actSpec`／`pickAct` 決定：剛好認得出一個才按，認不出就不列入並說出來。三輪 code review 的問題都已修：第一輪 8 點的案例在 `tests/test_item_choices.py`，第二輪（文字每列不同的按鈕會按錯、常見頁面太嚴、巢狀表格）與第三輪（操作欄每列不同、檔名變成上傳、同列好幾個下載）在 `tests/test_item_buttons.py`。改這一段時兩份都要過。

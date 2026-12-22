@@ -53,6 +53,7 @@ def test_only_related_browser_tests_run():
 
 def test_shared_test_helpers_rerun_their_users():
     assert {"tests/test_web_collect.py", "tests/test_item_steps.py", "tests/test_collect_levels.py",
+            "tests/test_item_choices.py", "tests/test_item_buttons.py",
             "tests/test_item_sets.py", "tests/test_snapshots.py"} == _slow(
         "tests/test_web_collect.py")
 

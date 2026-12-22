@@ -31,7 +31,8 @@ STAMP = ROOT / ".pytest_cache" / "check-passed.json"   # 已在 .gitignore
 
 COLLECT = {"tests/test_web_collect.py", "tests/test_collect_levels.py", "tests/test_batch_run.py",
            "tests/test_item_sets.py", "tests/test_snapshots.py"}   # 0.5 起的批次流程
-GUIDE = {"tests/test_item_steps.py", "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}         # 一步一步的流程
+GUIDE = {"tests/test_item_steps.py", "tests/test_item_choices.py", "tests/test_item_buttons.py",
+         "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}   # 一步一步的流程
 DRIVER = {"tests/test_web_driver_browser.py"}
 BENCH = {"tests/test_bench.py"}
 SCREEN = {"tests/ui/test_frontend.py", "tests/ui/test_downloads.py", "tests/ui/test_smoke.py"}
