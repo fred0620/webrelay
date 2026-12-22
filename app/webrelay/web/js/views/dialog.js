@@ -6,7 +6,7 @@ import { useStore, pendingMessage, lastRelayMessage, progress } from "../store.j
 import { sessionBadge } from "../format.js";
 import { session as sessionApi } from "../api.js";
 import { Btn, Badge } from "../components/ui.js";
-import { MessageBody } from "../components/message.js";
+import { Download, MessageBody } from "../components/message.js";
 import { AnswerArea } from "../components/answer.js";
 
 export function DialogView() {
@@ -15,7 +15,10 @@ export function DialogView() {
 }
 
 /** 自動執行中只留一條，不擋畫面；需要使用者回答時外殼把視窗放大，換成完整的 DialogPanel。 */
-function DialogBar({ st, p }) {
+function DialogBar({ st, p, file }) {
+  if (file) return h("div", { className: "dialog dialog--bar dialog--download" },
+    h(Download, { file, compact: true }),
+    h(Btn, { size: "small", label: "停止", icon: "stop", onClick: () => sessionApi.stop().catch(() => {}) }));
   const where = [p.step && p.total ? `第 ${p.step}／${p.total} 步` : "", p.rows ? `第 ${p.row || 1}／${p.rows} 列` : ""].filter(Boolean).join(" · ");
   return h("div", { className: "dialog dialog--bar", "data-status": st.status },
     h("span", { className: "dialog__name", title: st.flow_name || "" }, st.flow_name || "流程"),
@@ -39,7 +42,7 @@ export function DialogPanel({ s, live, note, bar }) {
   const pending = pendingMessage(s);
   const last = pending || lastRelayMessage(s);
   const p = progress(s);
-  if (bar && !pending && !s.ended) return h(DialogBar, { st, p });
+  if (bar && !pending && !s.ended) return h(DialogBar, { st, p, file: s.download });
   const parts = [];
   if (p.step && p.total) parts.push(`第 ${p.step}／${p.total} 步`);
   if (p.rows) parts.push(`第 ${p.row || 1}／${p.rows} 列`);
@@ -53,6 +56,7 @@ export function DialogPanel({ s, live, note, bar }) {
     parts.length ? h("div", { className: "dialog__progress" },
       h("span", { className: "dialog__steps" }, parts.join(" · ")),
       h(S.Meter, { value: p.fraction, tone: st.status === "failed" ? "danger" : st.status === "done" ? "success" : "accent", className: "dialog__meter", role: "progressbar", "aria-label": "進度", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(p.fraction * 100) })) : null,
+    s.download && !s.ended ? h(Download, { file: s.download }) : null,
     note ? h("p", { className: "dialog__note" }, note) : null,
     h("div", { className: "dialog__msg", "aria-live": live ? "polite" : undefined },
       last ? h(MessageBody, { message: last, pending: !!pending && last.id === pending.id, live: st.status === "running", compact: true }) : h("span", { className: "msg-text" }, "準備中…")),

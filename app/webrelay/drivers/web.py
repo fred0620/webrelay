@@ -16,7 +16,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import functools
 from contextlib import nullcontext
 import json
@@ -46,7 +46,6 @@ from ..contracts.driver import (
     UserAction,
 )
 from ..contracts.model import Context, Cues, Start
-from ..filenames import with_suffix_from
 from . import _web_logic as logic
 
 log = logging.getLogger("webrelay").getChild("web")
@@ -1022,17 +1021,14 @@ class WebDriver:
             folder = self.output_dir / folder
         folder.mkdir(parents=True, exist_ok=True)
         name = logic.safe_filename(filename)
+        if self._host.mode == "attached":
+            return self._host.downloads.attached(self.page, lambda: self._click_ref(ref), folder, name, timeout)
         try:
-            with self.page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
+            with self._host.downloads.expected(self.page), self.page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
                 self._click_ref(ref)
         except PlaywrightTimeout:
             raise DriverTimeout("等不到下載開始，請確認按的是下載按鈕") from None
-        download = info.value
-        if download.failure():
-            raise DriverError("下載沒有完成")
-        name = with_suffix_from(name, download.suggested_filename)   # 沒有副檔名時沿用網站給的（Gemini #11）
-        target = logic.unique_path(folder, name)
-        download.save_as(target)
+        target = self._host.downloads.save(info.value, folder, name)
         log.info("下載完成 bytes=%d", target.stat().st_size)
         return target
 
@@ -1062,16 +1058,26 @@ class WebDriver:
                 except PlaywrightError:
                     pass   # 框架正在換頁
 
+    def list_location(self):
+        return self.page, self.page.url
+
+    def record_list(self, ref=None, wide=False):
+        self._record_list = (ref, wide) if ref else None
+
     def _set_watch_state(self, watching: bool, intercept: bool) -> None:
-        """在目前分頁的每個框架更新錄製與攔截狀態（只傳兩個布林值）。"""
+        """在目前分頁的每個框架更新錄製與攔截狀態。"""
         if self._context is None:
             return
         for page in list(self._record_installed):
             for frame in page.frames:
                 try:
+                    recording = getattr(self, "_record_list", None) if watching else None
+                    if recording and frame != self._frame_for_ref(recording[0])[0]:
+                        recording = None
                     frame.evaluate(
-                        "([w, i]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i; }",
-                        [bool(watching), bool(intercept)],
+                        "([w, i, r]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i;"
+                        " window.__webrelayList = r; }",
+                        [bool(watching), bool(intercept), recording],
                     )
                 except PlaywrightError:
                     pass   # 框架正在換頁
@@ -1116,6 +1122,7 @@ class WebDriver:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
+                self._host.downloads.flush()
                 self._set_watch_state(True, self._intercept)   # 換頁後新頁面也要開著
                 self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
             frame, payload = self._events.pop(0)
@@ -1128,8 +1135,9 @@ class WebDriver:
 
     # ---------- 元素迴圈、回上一頁、表格逐列 ----------
 
-    def _items_to_elements(self, ref: str, data: dict) -> list[ScannedElement]:
-        frame_sel = self._ref_frames.get(ref)
+    def _items_to_elements(self, ref: str | None, data: dict, *, by_frame: bool = False) -> list[ScannedElement]:
+        """by_frame 時第一個參數直接是框架選擇器。"""
+        frame_sel = ref if by_frame else self._ref_frames.get(ref)
         offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
         metrics = self._metrics() if frame_sel else logic.Metrics.from_js(data["metrics"])
         url = logic.strip_url(self._frame(frame_sel)[0].url)
@@ -1146,10 +1154,81 @@ class WebDriver:
         """項目分成好幾組（例如每一週一個清單）時，整頁同一種的項目。沒有別組就回空清單。"""
         return self._similar(ref, wide=True)
 
-    def _similar(self, ref: str, wide: bool = False) -> list[ScannedElement]:
+    @_guarded("找不到清單")
+    def list_anchor(self, element):
+        frame, _ = self._frame_for_ref(element.ref)
+        selector = frame.evaluate(SCAN_JS, {"mode": "listAnchor", "ref": element.ref})
+        if not selector:
+            raise NotFound("清單已換頁")
+        return replace(element, cues=Cues(css=selector), label="清單項目")
+
+    @_guarded("無法辨認明細頁元素")
+    def detail_path(self, ref, strip=()):
+        """明細頁上要按的東西。strip 是這一筆專屬的文字（項目名稱），不會存進流程。"""
+        frame, selector = self._frame_for_ref(ref)
+        path = frame.evaluate(SCAN_JS, {"mode": "detailPath", "ref": ref, "strip": list(strip)})
+        if not path:
+            raise NotFound("找不到明細頁元素")
+        return {**path, "frame": selector}
+
+    def resolve_item(self, ref, path, strip=(), timeout=0):
+        return self.resolve_items(ref, path, strip, timeout)[0]
+
+    @_guarded("找不到項目裡的按鈕")
+    def resolve_items(self, ref, path, strip=(), timeout=0):
+        """這一筆的同一個按鈕（選「全部下載」時是好幾個）。ref 是 None 時在明細頁找，最多等 timeout 秒，等內容出現且不再變。"""
+        deadline = time.monotonic() + timeout
+        previous = None
+        while True:
+            data, selector = None, path.get("frame") if ref is None else None
+            try:
+                if ref is None:
+                    frame = self._frame(selector)[0]
+                else:
+                    frame, selector = self._frame_for_ref(ref)
+                data = frame.evaluate(SCAN_JS, {"mode": "resolveItem", "ref": ref, "next": self._next_ref,
+                                                "path": path, "strip": list(strip), "detail": ref is None})
+            except (NotFound, PlaywrightError):
+                if time.monotonic() >= deadline:      # iframe 可能還沒出現，或正在換頁
+                    raise
+            if data and data.get("items"):
+                elements = self._items_to_elements(selector, data, by_frame=True)
+                key = [item.get("ref") for item in data["items"]]
+                if not timeout or key == previous:
+                    return elements
+                previous = key
+            else:
+                previous = None
+                if time.monotonic() >= deadline:
+                    count = (data or {}).get("count", 0)
+                    if count:
+                        raise NotFound(f"這裡有 {count} 個一樣的，分不出要哪一個")
+                    raise NotFound("這一筆裡沒有示範的元素")
+            self.page.wait_for_timeout(100)
+
+    @_guarded("無法辨認這一筆")
+    def item_target(self, ref, clicked, wide=False):
+        frame, selector = self._frame_for_ref(ref)
+        if selector != self._ref_frames.get(clicked):
+            return None
+        data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "clicked": clicked,
+                                        "next": self._next_ref, "wide": wide})
+        if not data:
+            return None
+        i = data["index"]
+        items = data["items"]
+        item = self._items_to_elements(ref, {**data, "items": [items[i]]})[0]
+        item.label = logic.item_labels([x["key"] for x in items], [x["row"] for x in items])[i]
+        item.fields = dict(zip(data["columns"] or [], data["fields"]))
+        return item, data["path"]
+
+    def items_with_fields(self, ref):
+        return self._similar(ref, fields=True)
+
+    def _similar(self, ref: str, wide: bool = False, fields: bool = False) -> list[ScannedElement]:
         frame, _ = self._frame_for_ref(ref)
         data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "next": self._next_ref, "asJson": True,
-                                        "wide": wide})
+                                        "wide": wide, "fields": fields})
         if isinstance(data, str):
             data = json.loads(data)
         if data is None and wide:
@@ -1160,8 +1239,10 @@ class WebDriver:
         keys = [str(item.get("key") or "") for item in data["items"]]
         rows = [item.get("row") or [] for item in data["items"]]
         labels = logic.item_labels(keys, rows)
-        for el, label in zip(elements, labels):
+        for el, label, row in zip(elements, labels, rows):
             el.label = label
+            if fields:
+                el.fields = dict(zip(data["columns"], row))
         log.info("找到同一排 count=%d", len(elements))
         return elements
 
@@ -1271,6 +1352,8 @@ class WebDriver:
             element = self._to_element(item, metrics, (0.0, 0.0), frame_sel, url)
             if frame_sel:
                 element.box = None
+        if element and payload.get("relative"):
+            element.recorded_item = payload["relative"]
         value = payload.get("value")
         return UserAction(kind=kind, element=element, value=None if value is None else str(value)[:10000],
                           intercepted=bool(payload.get("intercepted")))

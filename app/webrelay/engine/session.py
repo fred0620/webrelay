@@ -435,6 +435,8 @@ class SessionBase:
             except Exception:
                 pass
         finally:
+            if getattr(self.engine, "downloads", None):
+                self.engine.downloads.set_run(None)
             self._close_driver()
             log.info("timing session=%s kind=%s %s", self.id, self.state.kind,
                      self.timings.summary(time.monotonic() - started))

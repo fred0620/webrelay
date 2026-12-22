@@ -114,4 +114,4 @@ class SessionState(Plain):
 #   progress  dict（批次計數器，每秒最多 5 次）
 #   items     list[ItemResult]（有變動的列，增量更新）
 #   end       {}（session 結束）
-EventName = Literal["state", "message", "steps", "marks", "toast", "view", "progress", "items", "end"]
+EventName = Literal["download", "state", "message", "steps", "marks", "toast", "view", "progress", "items", "end"]

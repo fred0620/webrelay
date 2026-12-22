@@ -886,6 +886,20 @@ def run_screenshot(run_id, name):
     return send_from_directory(folder, name, mimetype="image/png")
 
 
+@app.post("/api/download/open")
+def download_open():
+    body = _json_body()
+    if set(body) != {"id", "folder"} or not isinstance(body["id"], str) or not isinstance(body["folder"], bool):
+        return _error("請指定下載紀錄")
+    try:
+        _need("engine").files.open(body["id"], folder=body["folder"])
+    except ValueError as exc:
+        return _error(str(exc))
+    except OSError:
+        return _error("無法開啟檔案或資料夾")
+    return jsonify({"ok": True})
+
+
 @app.post("/api/output/open")
 def output_open():
     """用檔案總管開產出資料夾。只開這個固定的資料夾。"""

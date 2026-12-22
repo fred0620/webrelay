@@ -7,7 +7,7 @@ import { useStore, store, pendingMessage } from "../store.js";
 import { sessionBadge } from "../format.js";
 import { session as sessionApi, flows as flowsApi } from "../api.js";
 import { Btn, Badge, TabBar, Notice, useStickToBottom } from "../components/ui.js";
-import { MessageList } from "../components/message.js";
+import { Download, MessageList } from "../components/message.js";
 import { AnswerArea } from "../components/answer.js";
 import { StepsPanel } from "../components/steps.js";
 import { FlowChart, chartFromSteps } from "../components/chart.js";
@@ -41,6 +41,7 @@ export function SidebarView({ shell }) {
     h(Header, { s, wide, setWide, setError }),
     error ? h("div", { className: "sidebar__notice" }, h(Notice, null, error)) : null,
     !s.connected && !active ? h("div", { className: "sidebar__notice" }, h(Notice, { tone: "neutral" }, "正在連線到工具…")) : null,
+    s.download && !overlayFallback ? h("div", { className: "sidebar__notice" }, h(Download, { file: s.download })) : null,
     active ? h(SessionBody, { s, wide }) : h(HomeBody, null),
     overlayFallback ? h("div", { className: "overlay-card", role: "region", "aria-label": "覆蓋模式對話框" },
       h(DialogPanel, { s, live: false, note: "這台電腦沒有桌面外殼，所以不會在畫面上畫框；切回側邊欄可以看完整對話。" })) : null,

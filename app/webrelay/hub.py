@@ -22,6 +22,8 @@ QUEUE_LIMIT = 1000
 class Hub:
     def __init__(self, engine, shell=None):
         self.engine = engine
+        if hasattr(engine, "idle_emit"):
+            engine.idle_emit = self.emit
         self.shell = shell
         self._subscribers: list[queue.Queue] = []
         self._lock = threading.Lock()
