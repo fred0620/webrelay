@@ -19,6 +19,12 @@ Each version is a usable release. Do not start a version before the previous one
 | 0.7.0 | [0.7.0.md](0.7.0.md) | The same two jobs in SAP GUI | Owner completes the SAP probe (0.7.0 §2) |
 | 0.8.0 | [0.8.0.md](0.8.0.md) | Richer Excel templates; legacy builder removed | Every 0.3 flow still in use has been rebuilt |
 
+**Backlog, no version assigned.** Do not start these without the owner's go-ahead.
+
+| Item | Plan | Priority | Start when |
+|---|---|---|---|
+| WebView2 spike: web automation without remote debugging | [webview2-spike.md](webview2-spike.md) | Low, after 0.8.0 | Chrome is also blocked, IT rejects Chrome, or 0.8.0 is done |
+
 Specs for 0.6.0 onward are complete enough to plan against, but Claude revises them after each acceptance. Re-read before starting.
 
 ## 2. The product in one paragraph
