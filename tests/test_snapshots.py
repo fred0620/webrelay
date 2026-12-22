@@ -1,0 +1,134 @@
+"""0.5.0 §2.2：網頁紀錄只有結構，不含使用者填的東西，也不會跟著分享出去（A44）。"""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from datetime import datetime, timedelta
+
+import pytest
+
+from webrelay.contracts.fake import FakeBatchDriver
+from webrelay.engine.batch_run import BatchRunner
+from webrelay.model.folders import FlowFolderStore
+from webrelay.model.snapshots import MAX_BYTES, PageSnapshots
+
+FLOW = """webrelay: 1
+id: aabbccddeeff
+system: web
+start: {url: "https://example.com/list"}
+items: {from: page, row: li, fields: {連結: {css: a, attr: href}}, key: [連結]}
+each:
+  - read: {內容: {css: p}}
+"""
+
+
+def _snap(shape="s", page="https://example.com/list"):
+    return {"text": json.dumps({"tree": {"t": "body"}, "shape": shape}), "page": page, "shape": shape}
+
+
+@pytest.fixture
+def store(tmp_path):
+    names = ("flows", "state", "trash", "output")
+    for name in names:
+        (tmp_path / name).mkdir()
+    return FlowFolderStore(tmp_path / "flows", tmp_path / "state", tmp_path / "trash",
+                           tmp_path / "settings.json", tmp_path / "output")
+
+
+def test_keep_five_per_page_and_only_changes_in_full_runs(tmp_path):
+    snaps = PageSnapshots(tmp_path)
+    start = datetime(2026, 12, 1)
+    for i in range(7):
+        snaps.save(_snap(str(i)), now=start + timedelta(seconds=i))
+    snaps.save(_snap("別頁", "https://example.com/other"), now=start)
+    assert len(list(snaps.folder.iterdir())) == 6
+    assert snaps.latest("https://example.com/list")["shape"] == "6"
+    assert snaps.save(_snap("6"), only_if_changed=True) is None
+    assert snaps.save(_snap("新版"), only_if_changed=True) is not None
+    assert snaps.save({**_snap(), "text": "x" * (MAX_BYTES + 1)}) is None
+    snaps.clear()
+    assert not snaps.folder.exists()
+
+
+def test_snapshots_stay_out_of_sharing_and_are_deleted_with_the_flow(store):
+    entry = store.save(FLOW, name="公告")
+    store.save_snapshot(entry.id, _snap(), True)
+    assert (entry.folder / "snapshots").is_dir()
+    _, data = store.share_zip(entry.id)
+    assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["公告/flow.yaml"]
+    assert "snapshots" not in json.dumps(store.share_preview(entry.id), ensure_ascii=False)
+    copy = store.import_folder(entry.folder, name="複本")
+    assert not (copy.folder / "snapshots").exists()
+    assert len(store.scan()) == 2               # snapshots 不會被當成分組或流程
+    store.clear_snapshots(entry.id)
+    assert not (entry.folder / "snapshots").exists() and store.get(entry.id)
+    store.save_snapshot(entry.id, _snap(), True)
+    trashed = store.delete(entry.id)
+    assert (trashed / "flow.yaml").is_file() and not (trashed / "snapshots").exists()
+
+
+def test_run_takes_one_and_a_failure_does_not_matter(store, tmp_path):
+    entry = store.save(FLOW, name="公告")
+    rows = [{"連結": f"https://example.com/{i}"} for i in range(4)]
+
+    def run(run_id, trial, driver=None):
+        return BatchRunner(driver or FakeBatchDriver(rows), on_snapshot=lambda s, t: store.save_snapshot(entry.id, s, t)).run(
+            entry.flow, run_id=run_id, runs_dir=tmp_path / "runs", output_dir=tmp_path / "out", trial=trial)
+    count = lambda: len(list((entry.folder / "snapshots").glob("*.json")))  # noqa: E731
+    run("a", True), run("b", True)
+    assert count() == 2                         # 試跑每次都存
+    run("c", False)
+    assert count() == 2                         # 正式執行：結構沒變不存
+
+    class Broken(FakeBatchDriver):
+        def page_snapshot(self, frame=None):
+            raise RuntimeError("壞了")
+    assert run("d", False, Broken(rows)).status == "done"
+
+
+pytest.importorskip("playwright.sync_api", reason="需要 playwright")
+from test_web_collect import collector, demo_url  # noqa: E402,F401
+
+SECRETS = ["王小明輸入", "祕密密碼", "tok123", "藏起來的值", "多行輸入", "正在打的字", "程式機密", "看不見的字", "cookie456", "片段789"]
+FORM = """<script>const s = "程式機密";</script><style>.x{}</style>
+<form><input id=who value=x><input type=password value=祕密密碼><input type=hidden name=csrf value=藏起來的值>
+<textarea>多行輸入</textarea><select><option>選項內容</option></select><div contenteditable><p>正在打的字</p></div></form>
+<div style="display:none">看不見的字</div><h1>公告</h1>
+<ul class=list><li class="item item_123456"><a href="/view/1?token=tok123#片段789">第一則公告</a></li>
+<li class=item><a href="javascript:run('tok123')">第二則</a></li></ul>"""
+
+
+def test_a44_nothing_private_in_the_snapshot(collector, demo_url, tmp_path, caplog):  # noqa: F811
+    collector.open_url(f"{demo_url}/demo/02-list.html?token=tok123")
+    page = collector.page
+    page.evaluate("html => { document.body.innerHTML = html; document.cookie = 'k=cookie456'; }", FORM)
+    page.fill("#who", "王小明輸入")
+    snap = collector.page_snapshot()
+    PageSnapshots(tmp_path).save(snap)
+    saved = next((tmp_path / "snapshots").iterdir())
+    blob = saved.read_text(encoding="utf-8") + saved.name + snap["shape"] + snap["page"]
+    blob += "".join(r.getMessage() for r in caplog.records if not r.name.startswith("werkzeug"))    # 測試網站自己的紀錄不算
+    assert not [s for s in SECRETS if s in blob]
+    assert "第一則公告" in blob and "/view/1" in blob and "item_123456" not in blob and '"password"' not in blob
+
+
+def test_shape_changes_with_structure_not_with_rows(collector, demo_url):  # noqa: F811
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+
+    def shape(html):
+        collector.page.evaluate("html => { document.body.innerHTML = html; }", html)
+        return collector.page_snapshot()["shape"]
+    row = "<li class=item><a href=/1>甲</a></li>"
+    assert shape(f"<ul>{row}</ul>") == shape(f"<ul>{row * 9}</ul>")
+    assert shape(f"<ul>{row}</ul>") != shape(f"<ol>{row}</ol>")
+
+
+def test_huge_page_is_cut_to_the_limit(collector, demo_url):  # noqa: F811
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    collector.page.evaluate("""() => { document.body.innerHTML = '<header id=top>站名</header><main>' +
+        ('<p class="alpha beta gamma">' + '字'.repeat(80) + '</p>').repeat(30000) + '</main><footer id=end>頁尾</footer>'; }""")
+    snap = collector.page_snapshot()
+    data = json.loads(snap["text"])
+    assert len(snap["text"].encode()) <= MAX_BYTES and data["truncated"]
+    assert [k["t"] for k in data["tree"]["k"]] == ["header", "main", "footer"]      # 上層結構都還在

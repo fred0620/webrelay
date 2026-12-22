@@ -130,6 +130,41 @@ class ListSource:
         return cls(kind=data.get("kind") or "paste", path=data.get("path"), sheet=data.get("sheet"))
 
 
+GROUP_FIELD = "組別"
+
+
+@dataclass
+class GroupSpec:
+    """項目分成好幾組時，每一筆的「組別」從哪裡讀。css 空白代表列本身；before 代表組名是前面的同層標題。"""
+    css: str = ""
+    name: FieldSpec = field(default_factory=FieldSpec)
+    before: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"css": self.css, "name": self.name.to_dict(), **({"before": True} if self.before else {})}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "GroupSpec":
+        return cls(css=str(data.get("css") or ""), name=FieldSpec.from_dict(data.get("name") or {}),
+                   before=bool(data.get("before", False)))
+
+
+@dataclass
+class ExamplesSpec:
+    """使用者點過的項目與選到的組合，改版後可以重新排序。只存項目上看得到的文字。"""
+    yes: list[str] = field(default_factory=list)
+    no: list[str] = field(default_factory=list)
+    chosen: dict[str, str] = field(default_factory=dict)      # unit、reach、kind
+
+    def to_dict(self) -> dict[str, Any]:
+        return _clean_dict({"yes": list(self.yes), "no": list(self.no), "chosen": dict(self.chosen)})
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ExamplesSpec":
+        return cls(yes=[str(x) for x in data.get("yes") or []], no=[str(x) for x in data.get("no") or []],
+                   chosen={str(k): str(v) for k, v in (data.get("chosen") or {}).items()})
+
+
 @dataclass
 class ItemsSpec:
     """要處理哪些項目。YAML 鍵名是 `from`，Python 屬性是 `from_kind`。"""
@@ -143,6 +178,16 @@ class ItemsSpec:
     key: list[str] = field(default_factory=list)
     values: list[dict[str, Any]] | None = None
     hosts: list[str] = field(default_factory=list)
+    group: GroupSpec | None = None
+    examples: ExamplesSpec | None = None
+
+    def reads(self) -> dict[str, dict[str, Any]]:
+        """收集時每一列要讀的欄位，含組別。"""
+        out: dict[str, dict[str, Any]] = {k: {"css": v.css, "attr": v.attr} for k, v in self.fields.items()}
+        if self.group is not None:
+            out[GROUP_FIELD] = {"group": {"css": self.group.css, "before": self.group.before,
+                                          "name": {"css": self.group.name.css, "attr": self.group.name.attr}}}
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"from": self.from_kind}
@@ -153,8 +198,12 @@ class ItemsSpec:
                 out["frame"] = self.frame
             if self.fields:
                 out["fields"] = {k: v.to_dict() for k, v in self.fields.items()}
+            if self.group is not None:
+                out["group"] = self.group.to_dict()
             if self.more is not None:
                 out["more"] = self.more.to_dict()
+            if self.examples is not None:
+                out["examples"] = self.examples.to_dict()
         else:
             if self.values is not None:
                 out["values"] = self.values
@@ -186,6 +235,8 @@ class ItemsSpec:
             key=list(data.get("key") or []),
             values=data.get("values"),
             hosts=list(data.get("hosts") or []),
+            group=GroupSpec.from_dict(data["group"]) if isinstance(data.get("group"), dict) else None,
+            examples=ExamplesSpec.from_dict(data["examples"]) if isinstance(data.get("examples"), dict) else None,
         )
 
 
@@ -650,6 +701,7 @@ class ItemResult:
     notes: list[str] = field(default_factory=list)
     downloads: dict[int, str] = field(default_factory=dict)
     children: dict[str, list[ItemResult]] = field(default_factory=dict)
+    prints: dict[str, str] = field(default_factory=dict)   # 內容摘要（page、files、read），比對各筆是否一樣
     started_at: str | None = None
     ended_at: str | None = None
 
@@ -684,6 +736,8 @@ class ItemResult:
             out["children"] = {k: [r.to_dict() for r in rows] for k, rows in self.children.items()}
         if self.notes:
             out["notes"] = list(self.notes)
+        if self.prints:
+            out["prints"] = dict(self.prints)
         if self.started_at:
             out["started_at"] = self.started_at
         if self.ended_at:
@@ -707,6 +761,7 @@ class ItemResult:
             downloads={int(k): v for k, v in (data.get("downloads") or {}).items()},
             children={k: [cls.from_dict(r) for r in rows] for k, rows in data.get("children", {}).items()},
             notes=[str(n) for n in (data.get("notes") or [])],
+            prints={str(k): str(v) for k, v in (data.get("prints") or {}).items()},
             started_at=data.get("started_at"),
             ended_at=data.get("ended_at"),
         )
@@ -721,6 +776,33 @@ class InferredList:
     count: int = 0
     sample_rows: list[dict[str, str]] = field(default_factory=list)
     key_suggestion: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ItemSet:
+    """§2.1 的一種可能組合。用 items() 與 where 收集，得到的就是 count 筆。"""
+    row: str
+    fields: dict[str, FieldSpec]
+    count: int
+    where: list[Condition] = field(default_factory=list)
+    group: GroupSpec | None = None
+    group_name: str | None = None      # 只要這一組時的組名
+    reach: str = "page"                # page｜group
+    kind: str = "all"                  # all｜class｜ext｜label
+    value: str | None = None
+    unit: str = ""
+    frame: str | None = None
+    key: list[str] = field(default_factory=list)
+    sample: list[str] = field(default_factory=list)
+    probability: float = 0.0           # 只供排序與判斷要不要預選，不顯示給使用者
+
+    def items(self, yes: list[str] | None = None, no: list[str] | None = None) -> ItemsSpec:
+        chosen = {"unit": self.unit, "reach": self.reach, "kind": self.kind}
+        return ItemsSpec(row=self.row, frame=self.frame, fields=dict(self.fields), group=self.group, key=list(self.key),
+                         examples=ExamplesSpec(list(yes or []), list(no or []), chosen))
+
+    def pick(self) -> PickSpec:
+        return PickSpec(mode="rules", where=list(self.where)) if self.where else PickSpec()
 
 
 @dataclass
@@ -790,6 +872,19 @@ class BatchDriver(Protocol):
     def collect(self, spec: ItemsSpec) -> Iterator[CollectedBatch]: ...
 
     def infer_row(self, examples: list[Any]) -> InferredList: ...
+
+    def rank_items(self, yes: list[str], no: list[str] | None = None, *,
+                   frame: str | None = None) -> list[ItemSet]:
+        """列出包含 yes、不含 no 的所有可能組合，最可能的在前面。"""
+        ...
+
+    def opened_address(self) -> str | None:
+        """目前開啟的這一筆的網址；和清單同一個網址（在原頁展開）時回 None。"""
+        ...
+
+    def page_snapshot(self, frame: str | None = None) -> dict[str, str]:
+        """清單頁的結構（text、page、shape），不含使用者填的內容。"""
+        ...
 
     def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,
                   timeout: float = 30) -> str:

@@ -10,7 +10,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..contracts.batch import BatchFlow, Problem
+from ..contracts.batch import GROUP_FIELD, BatchFlow, Problem
 from .clean import CLEAN_DICT_OPS, CLEAN_SIMPLE_OPS, parse_typed_number
 from .conditions import ALL_OPS, DATE_OPS, NUMBER_OPS, TEXT_OPS
 from .dates import parse_date, parse_within
@@ -25,7 +25,9 @@ ALLOWED_ATTRS = frozenset({"href", "src", "title", "value", "alt"})
 
 TOP_KEYS = frozenset({"webrelay", "id", "description", "system", "start", "inputs", "enter", "items", "pick", "each", "output", "run"})
 START_KEYS = frozenset({"url"})
-ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts"})
+ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts", "group", "examples"})
+GROUP_KEYS = frozenset({"css", "name", "before"})
+EXAMPLES_KEYS = frozenset({"yes", "no", "chosen"})
 FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
 MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
@@ -269,6 +271,50 @@ class _Validator:
         if "more" in spec:
             self.check_more(spec["more"], path + ".more")
 
+    def check_group(self, group: Any, item_fields: set[str], field_types: dict[str, str]) -> None:
+        path = "items.group"
+        if not isinstance(group, dict):
+            self.add(path, "items.group 必須是物件（例如 {css: section, name: {css: h2}}）")
+            return
+        self.check_unknown_keys(group, GROUP_KEYS, path)
+        name = group.get("name")
+        if not isinstance(group.get("css", ""), str):
+            self.add(f"{path}.css", "items.group.css 必須是文字")
+        if not isinstance(name, dict):
+            self.add(f"{path}.name", "items.group.name 要寫組名在哪裡（例如 {css: h2}）")
+        else:
+            self.check_unknown_keys(name, frozenset({"css", "attr"}), f"{path}.name")
+            if not isinstance(name.get("css", ""), str) or not isinstance(name.get("attr", ""), str):
+                self.add(f"{path}.name", "組名的 css 與 attr 必須是文字")
+            elif name.get("attr") and name["attr"] not in ("aria-label", "title") and not name["attr"].startswith("data-"):
+                self.add(f"{path}.name.attr", f"不支援的屬性「{name['attr']}」", "可用：aria-label、title 或 data-*")
+            elif not name.get("css") and (group.get("before") or not name.get("attr")):
+                self.add(f"{path}.name.css", "要寫組名的 CSS 選擇器")
+        if not isinstance(group.get("before", False), bool):
+            self.add(f"{path}.before", "items.group.before 只能是 true 或 false")
+        elif not group.get("css") and not group.get("before"):
+            self.add(f"{path}.css", "items.group 要寫整組的 CSS 選擇器")
+        if GROUP_FIELD in item_fields:
+            self.add(path, f"用了 items.group，就不能再有叫「{GROUP_FIELD}」的欄位")
+        item_fields.add(GROUP_FIELD)
+        field_types[GROUP_FIELD] = "text"
+
+    def check_examples(self, examples: Any) -> None:
+        path = "items.examples"
+        if not isinstance(examples, dict):
+            self.add(path, "items.examples 必須是物件")
+            return
+        self.check_unknown_keys(examples, EXAMPLES_KEYS, path)
+        for name in ("yes", "no"):
+            texts = examples.get(name, [])
+            if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+                self.add(f"{path}.{name}", "示範的項目必須是文字清單")
+        chosen = examples.get("chosen", {})
+        if not isinstance(chosen, dict) or not all(isinstance(v, str) for v in chosen.values()):
+            self.add(f"{path}.chosen", "chosen 必須是文字的對照")
+        else:
+            self.check_unknown_keys(chosen, frozenset({"unit", "reach", "kind"}), f"{path}.chosen")
+
     def level(self, data, variables, level_name=""):
         enter = data.get("enter", [])
         if not isinstance(enter, list):
@@ -310,7 +356,14 @@ class _Validator:
                         item_fields.add(str(fname))
                         field_types[str(fname)] = ft
                 self.check_more(items.get("more"), "items.more")
+                if "group" in items:
+                    self.check_group(items["group"], item_fields, field_types)
+                if "examples" in items:
+                    self.check_examples(items["examples"])
             elif from_kind == "list":
+                for only_page in ("group", "examples"):
+                    if only_page in items:
+                        self.add(f"items.{only_page}", f"items.{only_page} 只能用在 from: page")
                 source = items.get("source")
                 if level_name:
                     rows = items.get("values")

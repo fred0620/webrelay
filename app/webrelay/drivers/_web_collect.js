@@ -365,6 +365,20 @@
     return false;
   }
 
+  // 這一列屬於哪一組。group.css 空白代表列本身；before 代表組名在前面的同層標題。
+  function groupName(row, group) {
+    const box = group.css ? (row.parentElement && row.parentElement.closest(group.css)) : row;
+    if (!box) return "";
+    let target = null;
+    if (group.before) {
+      target = box.previousElementSibling;
+      while (target && !target.matches(group.name.css)) target = target.previousElementSibling;
+    } else {
+      target = group.name.css ? box.querySelector(group.name.css) : box;
+    }
+    return target ? resolveAttr(target, group.name.attr || null).replace(/\s+/g, " ").trim() : "";
+  }
+
   function collectBatch(rowSelector, fieldsSpec, offset, limit) {
     const allDom = queryAllDeep(rowSelector);
     const dataRows = allDom.filter(isDataRow);
@@ -380,6 +394,10 @@
       const row = dataRows[i];
       const rec = {};
       for (const [name, spec] of fieldEntries) {
+        if (spec.group) {
+          rec[name] = groupName(row, spec.group);
+          continue;
+        }
         const css = spec.css || "";
         const attr = spec.attr || null;
         if (useMatrix && matrix[i] && css) {
@@ -629,5 +647,8 @@
     querySnapshot,
     clickNextControl,
     queryAllDeep,
+    // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
+    isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
+    guessFields, resolveAttr, groupName,
   };
 })();

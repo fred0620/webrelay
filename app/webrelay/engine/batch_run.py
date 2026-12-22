@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .repeats import LIMIT as SAME_LIMIT, Repeats, digest, file_digest
 from ..contracts.batch import (
     BatchDriver, CollectedBatch, Condition, When, walk_actions,
     BatchFlow,
@@ -375,6 +376,8 @@ class BatchRunner:
         on_confirm_count: Callable[[int], str] | None = None,
         on_empty_list: Callable[[BatchFlow], Any] | None = None,
         on_flow_updated: Callable[[BatchFlow], None] | None = None,
+        on_same_content: Callable[[str], bool] | None = None,
+        on_snapshot: Callable[[dict[str, str], bool], Any] | None = None,
         stop_event: threading.Event | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
@@ -397,6 +400,8 @@ class BatchRunner:
         self._on_confirm_count = on_confirm_count
         self._on_empty_list = on_empty_list
         self._on_flow_updated = on_flow_updated
+        self._on_same_content = on_same_content
+        self._on_snapshot = on_snapshot
         self.stop_event = stop_event or threading.Event()
         self._sleep = sleep_fn
         self._backoff = backoff
@@ -542,6 +547,50 @@ class BatchRunner:
                     raise _Paused(reason) from exc
         return False
 
+    def _snapshot(self, frame):
+        """清單頁的結構交給外面存；存不成不影響執行。"""
+        if not self._on_snapshot or not hasattr(self.driver, "page_snapshot"):
+            return
+        try:
+            self._on_snapshot(self.driver.page_snapshot(frame), self._trial)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("網頁紀錄沒有存成 type=%s", type(exc).__name__)
+
+    def _fingerprint(self, res, flow, item, output_dir):
+        """這一筆得到什麼：開啟的網址、讀到的值、下載的整組檔案。只留摘要。"""
+        files = list(res.downloads.values())
+        for name, rows in res.children.items():
+            if name.startswith("download:"):
+                files += [f for row in rows for f in row.files]
+        found = file_digest(output_dir / f for f in files)
+        if found:
+            res.prints["files"] = found
+        # 查詢表單各筆的網址本來就相同，不能當證據；只看從清單點開的
+        if any(isinstance(a, OpenAction) for a in flow.each):
+            address = getattr(self.driver, "opened_address", lambda: None)()
+            if address:
+                res.prints["page"] = digest(address)
+                res.prints["read"] = digest({k: v for k, v in res.raw_values.items() if k not in item.raw})
+
+    def _compare(self, repeats, result, *, fresh=True):
+        """規則 20：和前面的內容一樣就寫備註。回傳要不要停下來的原因，問過使用者才算數。"""
+        # 辨認欄常是網址；備註要讓人看得懂是哪一筆
+        words = [str(v) for v in [*result.key_values, *result.values.values()] if v]
+        name = next((v[:60] for v in words if not v.startswith(("http://", "https://"))), f"第 {result.index + 1} 筆")
+        twin = repeats.see(name, result.prints if result.status in ("ok", "partial") else {})
+        if fresh and twin is not None:
+            result.notes.append(f"和「{twin}」的內容一樣")
+        if not repeats.should_ask() or not fresh:      # 續跑時補看舊的結果：上次已經問過
+            return None
+        return twin
+
+    def _ask_same(self, twin):
+        """回傳停止原因；使用者說繼續時回 None。"""
+        message = f"連續 {SAME_LIMIT} 筆的內容都和「{twin}」一樣。步驟可能沒有跟著換到下一筆，請檢查後再繼續。"
+        if self._on_same_content and self._on_same_content(message):
+            return None
+        return message
+
     def _confirm(self, count):
         if not self._threshold or count <= self._threshold:
             return
@@ -641,6 +690,7 @@ class BatchRunner:
     def _execute_plan(self, level, levels, plan, parent, output_dir):
         results = parent.children[level.name] = []
         failures = 0
+        repeats = Repeats()
         total = len(plan.selected)
         attempted = False
         for pos, entry in enumerate([*plan.selected, *plan.undecided, *plan.skipped_seen], 1):
@@ -672,11 +722,16 @@ class BatchRunner:
                                             run_now=self._started, prior=old, path=path, levels=levels)
                 if result.status not in ("ok", "partial", "failed"):
                     raise _Paused("已停止")
+                twin = self._compare(repeats, result)
                 self._journal.save(result)
                 if not self._trial and self._history_record and result.status in ("ok", "failed"):
                     self._history_record(self._flow.id, history_key(levels, path), result.status)
+            if not executed:
+                twin = self._compare(repeats, result, fresh=False)
             results.append(result)
             parent.files.extend(result.files)
+            if twin is not None and (message := self._ask_same(twin)):
+                raise _Paused(message)
             failures = failures + 1 if executed and result.status == "failed" else 0
             if failures >= self._flow.run.stop_after_failures:
                 raise _Paused(f"{level.name} 連續 {failures} 筆失敗，已停止")
@@ -774,7 +829,9 @@ class BatchRunner:
             self._login(Item(index=-1))
             items = []
             try:
-                for batch in self.driver.collect(flow.items):
+                for number, batch in enumerate(self.driver.collect(flow.items)):
+                    if not number:
+                        self._snapshot(flow.items.frame)
                     if batch.limit_reached:
                         self._warnings.append(batch.limit_reached)
                     for raw in batch.rows:
@@ -1039,6 +1096,7 @@ class BatchRunner:
                         raise UserError("下載的檔案是空的")
                     res.downloads[step_number] = saved.relative_to(output_dir).as_posix()
                     res.files.append(res.downloads[step_number])
+            self._fingerprint(res, flow, item, output_dir)
             if not obtained and not res.files and any(isinstance(a, ReadAction) for a in flow.each):
                 first_read = next(i for i, step in enumerate(flow.each) if isinstance(step, ReadAction))
                 if not self._learn_no_data(flow, item, row, first_read):
@@ -1231,6 +1289,7 @@ class BatchRunner:
             self._emit_progress(summary, force=True)
 
         consecutive_failures = 0
+        repeats = Repeats()
         limit_fail = max(1, flow.run.stop_after_failures or 3)
         table_rows: list[dict[str, Any]] = []
         attempted = False
@@ -1260,6 +1319,7 @@ class BatchRunner:
             if prior and prior.status in ("ok", "skipped", "failed", "partial"):
                 if not rerun_failed_from or prior.status not in ("failed", "partial"):
                     prior.index = idx
+                    self._compare(repeats, prior, fresh=False)
                     if self._multi:
                         self._journal.hydrate(prior)
                     summary.results.append(prior)
@@ -1341,6 +1401,7 @@ class BatchRunner:
                 summary.stop_reason = "已停止"
                 break
 
+            twin = self._compare(repeats, item_res)
             if self._multi:
                 self._journal.save(item_res)
             else:
@@ -1370,6 +1431,9 @@ class BatchRunner:
             if not self._multi:
                 self._emit_progress(summary, current=idx)
 
+            if twin is not None and (message := self._ask_same(twin)):
+                summary.status, summary.stop_reason = "stopped", message
+                break
             if consecutive_failures >= limit_fail:
                 summary.status = "failed"
                 summary.stop_reason = f"連續 {consecutive_failures} 筆失敗，已停止。可能是登入過期或網站暫時無法使用。"

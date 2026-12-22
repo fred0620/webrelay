@@ -496,7 +496,7 @@ class FakeBatchDriver:
         folder.mkdir(parents=True, exist_ok=True)
         resolved = name_resolver("fake-doc.pdf") if name_resolver is not None else filename
         path = folder / (resolved if "." in resolved else f"{resolved}.pdf")
-        path.write_bytes(b"%PDF-1.4 fake")
+        path.write_bytes(b"%PDF-1.4 fake " + (item.key if item else "").encode())
         self.calls.append(("download_item", path.name))
         return path
 
@@ -513,9 +513,18 @@ class FakeBatchDriver:
                 return FetchResult(ok=False, status=429, retry_after=1.0, error="HTTP 429")
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"%PDF-1.4 fake-bytes")
+        dest.write_bytes(b"%PDF-1.4 fake-bytes " + url.encode())
         return FetchResult(ok=True, status=200, content_type="application/pdf",
                            suggested_filename=Path(url).name or "doc.pdf", size=19, path=dest)
+
+    def rank_items(self, yes, no=None, *, frame=None):
+        return []
+
+    def opened_address(self):
+        return None
+
+    def page_snapshot(self, frame=None):
+        return {"text": '{"tree": {}}', "page": "https://example.com/list", "shape": "body"}
 
     def list_snapshot(self, spec):
         from .batch import ListSnapshot

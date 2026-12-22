@@ -11,6 +11,15 @@
 - `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
 - 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
 
+## 0.5.0 5c2 前半（`feat/item-sets`，待驗收）
+
+分工改為：Claude 開發、subagent 做 code review、Antigravity 做最後驗收。
+
+- 候選組合與計分在 `app/webrelay/drivers/_web_items.js`，權重都在檔案開頭。要說的話與預選在 `rules/item_sets.py`。12 個測試頁與正確答案在 `tests/item_pages.py`，比對實際收集到的項目。
+- 組別、示範項目、規則 20（`engine/repeats.py`）、網頁紀錄（`_web_snapshot.js`、`model/snapshots.py`）見 `docs/contracts.md` 的 5c2 一節。
+- `infer_row` 給兩個以上範例時改用新排序，不同組的兩個項目不會再被當成「組」。
+- **還沒做**：接到舊的建立流程畫面（`build.py`、`run.py`、`web.py`、`_web_scan.js` 要等 PR #36 合併）；規格 §2.2 的進階調整與改版後重新排序；只有內層元素 class 不同的圖示。新的回呼還沒有畫面會用，5d 才接。
+
 ## 0.5.0 目前進度（5b、5c 已合併，下一步 5c2）
 
 PR #30（5b）已合併。5c 從 main 的 `c2a69ca` 開出 `feat/collect-levels`。[PR #33](https://github.com/fred0620/webrelay/pull/33) 已通過驗收並合併。0.4.2 在 PR #36，修正中；下一步是 5c2（`feat/item-sets`），之後才是 5d。

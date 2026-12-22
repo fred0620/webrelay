@@ -15,6 +15,7 @@ from .conditions import (
     evaluate_pick,
     key_hash,
 )
+from .item_sets import Offer, describe, offer
 from .dates import last_month_range, parse_date, parse_within, subtract_months, this_month_range, within_range
 from .regex_safe import MAX_REGEX_LEN, REGEX_TIMEOUT, RegexTimeoutError, check_regex, safe_search
 from .steps import confirm_click, confirm_hosts, infer_url_template
@@ -27,6 +28,9 @@ __all__ = [
     "BUILTIN_VARS",
     "DATE_OPS",
     "MAX_REGEX_LEN",
+    "Offer",
+    "describe",
+    "offer",
     "NUMBER_OPS",
     "REGEX_TIMEOUT",
     "TEXT_OPS",

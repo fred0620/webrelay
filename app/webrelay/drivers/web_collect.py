@@ -33,7 +33,7 @@ from ..contracts.batch import (
     InferredList,
     Item,
     ItemsSpec,
-    ListSnapshot,
+    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet,
     OpenAction, QueryScope,
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
@@ -44,6 +44,9 @@ from ..rules.dates import parse_date
 from ..rules.steps import needs_query_confirmation
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
+SNAPSHOT_JS = (Path(__file__).with_name("_web_snapshot.js")).read_text(encoding="utf-8")
+SNAPSHOT_BYTES = 2 * 1024 * 1024
+ITEMS_JS = (Path(__file__).with_name("_web_items.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
 PAGE_TIMEOUT = 30.0
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
@@ -105,6 +108,32 @@ def _eval_json(scope: Any, expr: str, arg: Any = None) -> dict[str, Any]:
     if isinstance(raw, str):
         return json.loads(raw)
     return raw if isinstance(raw, dict) else {}
+
+
+_COLLECT_BATCH = "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)"
+
+
+def _typed_fields(raw_fields, rows, *, grouped=False):
+    """推論欄位型別，並建議辨認欄：連結優先，其次是不重複值最多的欄；分組而會重複時加上組別。"""
+    fields: dict[str, FieldSpec] = {}
+    for name, spec in raw_fields.items():
+        attr = spec.get("attr")
+        values = [str(r.get(name, "")) for r in rows]
+        kind = "text" if attr in ("href", "src") else _guess_field_type(values)
+        fields[name] = FieldSpec(css=str(spec.get("css", "")), attr=attr, type=kind)
+    if not fields:
+        return fields, []
+
+    def distinct(names):
+        return len({tuple(r.get(n, "") for n in names) for r in rows if any(r.get(n, "") for n in names)})
+    links = [k for k, v in fields.items() if v.attr == "href"]
+    key = [links[0]] if links else [max(fields, key=lambda k: distinct([k]))]
+    if grouped and distinct(key) < len(rows) and distinct([GROUP_FIELD, *key]) > distinct(key):
+        key = [GROUP_FIELD, *key]
+    if distinct(key) < len(rows):
+        # 一欄不夠分辨就再加一欄；還是不行就用最能分辨的那一組
+        key = max([key, *([*key, k] for k in fields if k not in key), list(fields)], key=distinct)
+    return fields, key
 
 
 class WebCollectDriver:
@@ -200,8 +229,8 @@ class WebCollectDriver:
         if not key or key not in self._locations:
             raise DriverError("清單上找不到這一筆")
         page_no, url, scroll = self._locations[key]
-        fields = {k: {"css": spec.fields[k].css, "attr": spec.fields[k].attr}
-                  for k in (spec.key or spec.fields)}
+        reads = spec.reads()
+        fields = {k: reads[k] for k in (spec.key or reads)}
 
         def find():
             for batch in self._collect_page_batches(scope, spec, page_no):
@@ -588,27 +617,20 @@ class WebCollectDriver:
         page = self._active_page(False)
         scope = self._target_frame(page, frame)
         self._inject(scope)
+        if len(examples) > 1:
+            # 兩個範例可能在不同的組；只看共同的上層會把「組」當成項目。
+            whole = next((x for x in self.rank_items(examples, frame=frame) if not x.where), None)
+            if whole is not None:
+                sample = _eval_json(scope, _COLLECT_BATCH, [whole.row, whole.items().reads(), 0, 20])
+                return InferredList(row=whole.row, fields=whole.fields, frame=frame, count=whole.count,
+                                    sample_rows=list(sample.get("rows") or []), key_suggestion=whole.key)
         data = _eval_json(scope, "sels => window.__webrelayCollect.inferRow(sels)", examples)
         if data.get("closedShadow"):
             raise DriverError("這個元件在封閉的 Shadow DOM 裡面，目前無法自動讀取")
         if data.get("error"):
             raise DriverError("找不到剛剛點選的元素，請再點一次")
         sample_rows: list[dict[str, str]] = list(data.get("sampleRows") or [])
-        fields: dict[str, FieldSpec] = {}
-        for name, raw_spec in (data.get("fields") or {}).items():
-            f_attr = raw_spec.get("attr")
-            col_vals = [str(r.get(name, "")) for r in sample_rows]
-            f_type = "text" if f_attr in ("href", "src") else _guess_field_type(col_vals)
-            fields[name] = FieldSpec(css=str(raw_spec.get("css", "")), attr=f_attr, type=f_type)
-        # 建議 key：優先選連結欄，其次是唯一值最多的文字欄
-        href_keys = [k for k, v in fields.items() if v.attr == "href"]
-        if href_keys:
-            key_sug = [href_keys[0]]
-        elif fields:
-            best = max(fields, key=lambda k: len({r.get(k, "") for r in sample_rows if r.get(k, "")}))
-            key_sug = [best]
-        else:
-            key_sug = []
+        fields, key_sug = _typed_fields(data.get("fields") or {}, sample_rows)
         return InferredList(
             row=str(data.get("row", "")),
             fields=fields,
@@ -618,9 +640,31 @@ class WebCollectDriver:
             key_suggestion=key_sug,
         )
 
+    def rank_items(self, yes: list[str], no: list[str] | None = None, *, frame: str | None = None) -> list[ItemSet]:
+        """§2.1：點選的項目可能是哪幾種組合，最可能的在前面。計分在 _web_items.js。"""
+        scope = self._target_frame(self._active_page(False), frame)
+        self._inject(scope)
+        if not scope.evaluate("() => Boolean(window.__webrelayItems)"):
+            scope.evaluate(ITEMS_JS)
+        data = _eval_json(scope, "([yes, no]) => window.__webrelayItems.rank(yes, no)", [list(yes), list(no or [])])
+        if data.get("error"):
+            raise DriverError("找不到剛剛點選的元素，請再點一次")
+        out = []
+        for raw in data["sets"]:
+            group = GroupSpec.from_dict(raw["group"]) if raw["group"] else None
+            spec = ItemsSpec(row=raw["row"], group=group,
+                             fields={k: FieldSpec(css=v["css"], attr=v.get("attr")) for k, v in raw["fields"].items()})
+            rows = _eval_json(scope, _COLLECT_BATCH, [spec.row, spec.reads(), 0, BATCH_LIMIT]).get("rows") or []
+            fields, key = _typed_fields(raw["fields"], rows, grouped=group is not None)
+            out.append(ItemSet(
+                row=spec.row, fields=fields, count=raw["count"], where=[Condition.from_dict(c) for c in raw["where"]],
+                group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
+                unit=raw["unit"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"]))
+        return out
+
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
-        fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
+        fields_payload = spec.reads()
         offset = 0
         while True:
             data = _eval_json(
@@ -681,7 +725,7 @@ class WebCollectDriver:
             total_emitted = 0
             stagnant = 0
             moved_without_new = 0
-            fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
+            fields_payload = spec.reads()
             while total_emitted < max_items:
                 new_rows: list[dict[str, str]] = []
                 last_url = None
@@ -869,6 +913,20 @@ class WebCollectDriver:
             self._detail_page = list_page
             return "none" if action.then == "none" else "same"
         return "none"
+
+    def opened_address(self) -> str | None:
+        page = self._detail_page
+        if page is None or page.is_closed() or page.url == self._return_url or not page.url.startswith("http"):
+            return None
+        return page.url
+
+    def page_snapshot(self, frame: str | None = None) -> dict[str, str]:
+        """§2.2：清單頁的結構，不含輸入值、密碼欄、隱藏欄位與網址參數。"""
+        scope = self._target_frame(self._active_page(False), frame)
+        self._inject(scope)
+        if not scope.evaluate("() => Boolean(window.__webrelaySnapshot)"):
+            scope.evaluate(SNAPSHOT_JS)
+        return scope.evaluate("size => window.__webrelaySnapshot(size)", SNAPSHOT_BYTES)
 
     def close_item(self, then: str) -> None:
         if then == "tab":

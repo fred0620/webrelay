@@ -43,6 +43,8 @@ Write **only valid YAML** using English keys. Field names, descriptions, and var
   - `type`: `text` (default), `number`, `integer`, `date`.
   - `format`: explicit `strptime` format for ambiguous dates (e.g. `"%d/%m/%Y"`).
   - `clean`: ordered list of cleaning steps.
+- `group`: optional, when the items sit in groups such as weeks. `{css: "div.week", name: {css: "h2"}}` gives every item the text field `組別`, read inside the group's box. Use `attr: aria-label` in `name` to read an attribute. If the headings are siblings before the items or groups, add `before: true`. Filter with `{field: 組別, op: is, value: 第 5 週}`; no condition means every group. Do not define your own field called `組別`.
+- `examples`: written by the app (`yes`, `no`, `chosen`). Keep it unchanged; never invent it.
 - `more`: optional pagination or scroll loading (pick one, never both):
   - `{next: "a.next", max_pages: 50}`
   - `{scroll: true, max_items: 5000}`
