@@ -63,7 +63,8 @@ CHANGELOG.md             每一版改了什麼（發布時必填）
 
 ```bash
 uv sync --project app --group ui                      # 含開發用套件與畫面測試
-uv run --project app --group ui pytest tests          # 全部測試（含真瀏覽器與測試場端對端測試，需要 Chrome 或 Edge）
+uv run --project app --group ui python scripts/check.py        # 只跑這次改動會影響的測試
+uv run --project app --group ui python scripts/check.py --all  # 全部測試（含真瀏覽器與測試場端對端測試，需要 Chrome 或 Edge）
 python scripts/dev_mock.py                            # 只改前端時：用假資料的伺服器
 bash run.sh                                           # 用使用者的方式啟動
 uv run --project app python scripts/build_release.py  # 打包到 dist/

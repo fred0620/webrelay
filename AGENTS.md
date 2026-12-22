@@ -152,8 +152,9 @@ Stageshow 原本是用來畫「假產品畫面」的。WebRelay 是真的在用�
 ```bash
 uv sync --project app --group ui                              # 第一次
 uv run --project app python scripts/dev_mock.py               # 只改前端：假資料伺服器
-uv run --project app --group ui pytest tests -q               # 全部測試，需要 Chrome 或 Edge，約 3 分鐘
-uv run --project app --group ui python scripts/ui_check.py    # 畫面測試，沒變動會略過；加 --force 一定跑
+uv run --project app --group ui python scripts/check.py       # 開發中：只跑上次通過後改到的部分；加 --list 只看會跑哪些
+uv run --project app --group ui python scripts/check.py --all # 回報完成前：全部測試（平行跑），需要 Chrome 或 Edge
+uv run --project app --group ui pytest tests/test_rules.py    # 只跑一個檔案
 UI_SCREENS=1 uv run --project app --group ui pytest tests/ui  # 更新 tests/ui/screens/ 的截圖
 uv run --project app python scripts/build_release.py          # 試打包
 bash run.sh                                                   # 用使用者的方式啟動
@@ -161,9 +162,17 @@ bash run.sh                                                   # 用使用者的�
 
 GitHub 上沒有跑測試的 CI（只有發布測試場的 `pages.yml`）；`.gitlab-ci.yml` 只在 GitLab 執行，而且映像檔沒有瀏覽器，真瀏覽器測試會略過。所以**本機的全部測試才是關卡**。
 
+**什麼時候跑哪些**（不要每改一次就跑全部）：
+
+- 正在改：只跑相關的那個測試檔，或 `pytest -k 名稱`。
+- 改完一段：`check.py`。只改文件時它會說不用跑。
+- 開 PR 前、驗收時：各跑一次 `check.py --all`。它已包含畫面測試，不用再跑 `ui_check.py`。
+
+新增測試時：量時間或 CPU 的標 `@pytest.mark.serial`；開瀏覽器的新測試檔加進 `scripts/check.py` 的 `SLOW` 與 `RULES`；只差輸入值的案例，先看能不能在同一次開瀏覽器裡測完，不要每個值都重跑一次完整流程。
+
 回報完成前：
 
-- [ ] 全部測試通過。`tests/release/` 的 Windows 換版測試在非 Windows 會略過，屬正常；因為找不到瀏覽器而略過的畫面測試不算通過。
+- [ ] `check.py --all` 通過。`tests/release/` 的 Windows 換版測試在非 Windows 會略過，屬正常；因為找不到瀏覽器而略過的畫面測試不算通過。
 - [ ] 新功能與修 bug 都有測試；畫面操作補在 `tests/ui/`，端對端用 `playground/` 的情境，改版修復用 `?v=2`。
 - [ ] 改了畫面：打開截圖親眼看過側邊欄 400px、720px 與浮動對話框，並對照第 4 節。
 - [ ] 改了 `docs/user-guide.md` 或 `docs/update-guide.md`：跑 `scripts/build_manual.py` 重建 HTML。
