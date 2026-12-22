@@ -72,7 +72,9 @@ export const session = {
 export const shell = () => api.get("/api/shell");
 export const openOutput = () => api.post("/api/output/open");
 
-const EVENTS = ["state", "message", "steps", "marks", "toast", "view", "end"];
+export const openDownload = (id, folder) => api.post("/api/download/open", { id, folder });
+
+const EVENTS = ["download", "state", "message", "steps", "marks", "toast", "view", "end"];
 
 /**
  * 連上 SSE。handlers.open() 在每次（重新）連上時先呼叫，讓畫面清空後接收伺服器重播的 snapshot；

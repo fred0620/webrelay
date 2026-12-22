@@ -65,6 +65,14 @@ class ActionsMixin:
             return str(self.saved.get(value.name, values.get(value.name, "")))
         if value.kind == "item":
             cur = getattr(self, "current_item", None)
+            if cur and value.column:
+                if cur.fields is None:
+                    cur, _ = self.driver.item_target(cur.ref, cur.ref)
+                if value.column not in cur.fields:
+                    raise NotFound("找不到項目的欄位")
+                return cur.fields[value.column]
+            if cur and value.name == "text":
+                return cur.cues.text or ""
             return str(cur.label or "") if cur is not None else ""
         return ""
 
@@ -118,12 +126,25 @@ class ActionsMixin:
                 continue
             raise NotFound("表格已經沒有可以填的列")
 
+    def _item_strip(self) -> list[str]:
+        """這一筆專屬的文字。比對按鈕時要先去掉，才不會記成示範的那一筆。"""
+        label = getattr(getattr(self, "current_item", None), "label", "") or ""
+        return [label] if len(label) >= 2 else []
+
     def find(self, step: Step, mode: str, values: dict) -> Match | None:
         """找這一步的元素並畫標記；線索變了時依跑法處理（auto 記下、step 當場問）。"""
         if step.element == ITEM:
             el = getattr(self, "current_item", None)
             if el is None:
                 raise NotFound("目前沒有對應的迴圈項目")
+            if step.args.get("item_text"):
+                key = el.cues.text if step.args.get("use_text") else el.label
+                el = self.driver.locate(Cues(text=key.join(step.args["item_text"]))).element
+            if step.args.get("detail_path"):
+                el = self.driver.resolve_item(None, step.args["detail_path"], self._item_strip(),
+                                              float(step.args.get("find_timeout", 10)))
+            if step.args.get("item_path"):
+                el = self.driver.resolve_item(el.ref, step.args["item_path"])
             item_name = el.label or "目前這一個項目"
             text = f"{item_name} ← {self.value_of(step.value, values)}" if step.action == "input" else item_name
             self._highlight(el, True)
@@ -183,7 +204,10 @@ class ActionsMixin:
         elif action == "input":
             driver.input(ref, self.value_of(step.value, values))
         elif action == "click":
-            getattr(driver, "act", driver.click)(ref)
+            result = getattr(driver, "act", driver.click)(ref)
+            self._click_file = None
+            if getattr(result, "kind", None) == "download" and getattr(self.engine, "downloads", None):
+                self._click_file = self.engine.downloads.wait_pending(result.download)
         elif action == "key":
             driver.key(str(args.get("key", "Enter")))
         elif action == "read":
@@ -194,8 +218,14 @@ class ActionsMixin:
         elif action == "download":
             name = expand(args.get("filename") or f"{self.flow.name}_{{date}}", allv)
             dl_timeout = float(args.get("timeout", 120))
-            path = driver.download(ref, self.engine.output_dir, name, timeout=dl_timeout)
-            self._check_file(path)
+            detail = args.get("detail_path") or {}
+            refs = [ref]
+            if any(c.get("by") == "all" for c in detail.get("choose") or []):
+                refs = [e.ref for e in driver.resolve_items(None, detail, self._item_strip(), 10)]
+            for one in refs:
+                self.check_stop()
+                path = driver.download(one, self.engine.output_dir, name, timeout=dl_timeout)
+                self._check_file(path)
         elif action == "copy_table":
             outcome = self._copy_table(step, ref, allv, mode)
         elif action == "special":

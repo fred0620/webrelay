@@ -1010,7 +1010,7 @@ class WebCollectDriver:
         folder.mkdir(parents=True, exist_ok=True)
         tok: str | None = None
         try:
-            with page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
+            with self._web._host.downloads.expected(page), page.expect_download(timeout=max(1.0, timeout) * 1000) as info:
                 if action.css is not None:
                     if attachment is not None:
                         parent, index = attachment

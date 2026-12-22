@@ -818,6 +818,297 @@
     }
     return { items: out, columns: [], isTable: false };
   };
+  if (mode === "listAnchor") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    if (!target) return null;
+    const entries = similarOf(target, metrics(), false).items;
+    const row = entries.find(x => x.el === target)?.rowNode || target;
+    const parts = [cssPath(row.parentElement), tagOf(row)];
+    let node = row;
+    for (const [tag, index] of relPath(row, target)) {
+      const same = Array.from(node.children).filter(x => x.tagName === tag);
+      parts.push(tag.toLowerCase() + (same.length > 1 ? `:nth-of-type(${index + 1})` : ""));
+      node = same[index];
+    }
+    return parts.join(" > ");
+  }
+  // ---------- 每一筆的同一個按鈕或連結 ----------
+  // 不靠用字清單：先去掉每一筆不同的部分（項目名稱、檔名、大小、數字），剩下的固定文字、標籤與圖示都要相同；
+  // 沒有文字時連自己的 class 也要相同。寧可說找不到，也不按不確定的。
+  // 只保存固定文字、class，以及標籤與圖示的雜湊，不保存這一筆的名稱、編號與網址。
+  const flat = (s) => String(s || "").replace(/\s+/g, " ").trim();   // clean 會截斷，這裡要完整的文字
+  const squash = (s) => flat(s).toLowerCase();
+  const FILE_NAME = /[^\s/\\]+\.[a-z][a-z0-9]{1,4}(?=$|[^a-z0-9])/gi;
+  const rawText = (el) => {
+    const icon = el.querySelector("svg title,img[alt],[aria-label],[title]");
+    return [el.innerText, BUTTON_TYPES.has(typeOf(el)) ? el.value : "", el.getAttribute("aria-label"), el.title,
+      icon && (icon.textContent || icon.getAttribute("alt") || icon.getAttribute("aria-label") || icon.title)]
+      .map(flat).find(Boolean) || "";
+  };
+  const isFile = (el) => {
+    const link = el.closest("a[href]");
+    const path = link && /^(https?|blob|file):/.test(link.href) ? link.pathname : "";
+    return !!(link && link.hasAttribute("download")) || rawText(el).search(FILE_NAME) >= 0 ||
+      (/\.[a-z][a-z0-9]{1,4}$/i.test(path) && !/\.(html?|php|aspx?|jspx?|do|action|cgi)$/i.test(path));
+  };
+  const cut = (text, strip) => {
+    let out = squash(text);
+    for (const part of strip) {
+      const at = out.indexOf(part);
+      if (part.length < 2 || at < 0) continue;
+      // 留記號：名稱本身可能就是檔名。很長的名稱在別處被截斷過，後面剩下的也是名稱。
+      out = part.length >= 60 ? out.slice(0, at) + "\u0001" + (out.slice(at).match(/\.[a-z][a-z0-9]{1,4}(?=$|[^a-z0-9])[^.]*$/)?.[0] || "")
+        : out.split(part).join("\u0001");
+    }
+    return out;
+  };
+  // 「正式版：r1.pdf」「正式版（r1.pdf）」中間沒有空白，標點前面的字不是檔名；「講義（一）.pdf」的括號才是檔名的一部分。
+  const beforeName = (token) => {
+    let start = 0;
+    const open = [];
+    for (let i = 0; i < token.length; i++) {
+      if (/[：:，,、；;。|｜「」『』【】《》〈〉→•·—–>＞=＝]/.test(token[i])) { start = i + 1; open.length = 0; }
+      else if (/[（([]/.test(token[i])) open.push(i + 1);
+      else if (/[）)\]]/.test(token[i])) { open.pop(); if (token[i + 1] !== ".") start = i + 1; }
+    }
+    return token.slice(0, Math.max(start, ...open)) + " ";
+  };
+  const fixedText = (text) => flat(text.replace(FILE_NAME, beforeName)
+    .replace(/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, " ").replace(/[\d_\u0001]+/g, " ")
+    .replace(/[()（）[\]【】「」『』《》〈〉:：;；、，,。.\-–—/／#$%~|｜→•·>＞=＝]+/g, " "));
+  const digest = (text) => {                 // 只用來比對相同與否，流程檔裡看不到原文
+    let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
+    }
+    return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+  };
+  const FILE_END = /\.([a-z][a-z0-9]{1,4})$/;
+  const decoded = (text) => { try { return decodeURIComponent(text); } catch (e) { return text; } };
+  let headings = null;
+  // 檔名中間有空白時，光看文字分不出哪些字是檔名。頁面別處寫著完整檔名（下載名稱、網址、標題）才當成檔名去掉。
+  const fileNames = (el) => {
+    const link = el.closest("a[href]");
+    headings = headings || [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")];
+    return [link && link.getAttribute("download"), link && decoded(link.pathname).split("/").pop(),
+      ...headings.filter((x) => !x.contains(el) && !el.contains(x)).map((x) => x.textContent)]
+      .map(squash).filter((x) => FILE_END.test(x));
+  };
+  const fixedOf = (el, text, strip) => {
+    let out = squash(text);
+    if (out.search(FILE_NAME) >= 0) for (const name of fileNames(el)) out = out.split(name).join("\u0001");
+    return fixedText(cut(out, strip));
+  };
+  // class 裡的檔案類型（icon-pdf、fa-file-word）和檔案一樣可以不同；狀態與長編號也去掉。
+  const KINDS = { doc: "word", xls: "excel", ppt: "powerpoint", zip: "archive" };
+  const classNames = (node, ext) => (node.getAttribute("class") || "").split(/\s+/)
+    .filter((c) => c && !/^(active|selected|visited|disabled|hover|focus)$/i.test(c))
+    .map((c) => c.replace(/\d{4,}/g, "#").split(/([-_])/).filter((w) => {
+      const word = w.toLowerCase();
+      return !ext || !(word.length > 2 && (ext.startsWith(word) || word.startsWith(ext)) || word === KINDS[ext.slice(0, 3)]);
+    }).join(""))
+    .filter((c) => /[^-_]/.test(c)).sort();
+  const drawing = (svg) => [...svg.querySelectorAll("*")].filter((x) => !/^(title|desc|metadata|style)$/i.test(x.tagName))
+    .map((x) => x.tagName + ["d", "points", "x", "y", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "width", "height",
+      "transform", "href", "xlink:href"].map((k) => x.getAttribute(k) || "").join(",")).join(";");
+  // 文字以外看得出用途的東西：標籤、圖示、欄位種類。
+  const signsOf = (el, text, ext, strip) => {
+    const out = new Set();
+    const inside = tagOf(el) === "table" ? [] : [...el.querySelectorAll("*")].filter((x) => !x.parentElement.closest("svg"));
+    const label = (value) => {
+      const fixed = fixedOf(el, value || "", strip);
+      if (fixed && fixed !== text) out.add(`label ${fixed}`);
+    };
+    for (const node of [el, ...inside]) {
+      for (const name of ["aria-label", "title", "alt", "placeholder"]) label(node.getAttribute(name));
+      const image = node.style && node.style.backgroundImage;
+      if (image && image.includes("url(")) out.add(`image ${image} ${node.style.backgroundPosition}`);
+    }
+    label((el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent || "").join(" "));
+    if (text && !ext) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
+      for (const part of ["::before", "::after"]) {
+        const style = getComputedStyle(el, part);
+        if (style.position !== "absolute" && !/^(none|normal|""|)$/.test(style.content)) out.add(`glyph ${part} ${style.content}`);
+      }
+    }
+    for (const node of inside) {
+      const tag = tagOf(node);
+      if (tag === "svg") {
+        label(node.querySelector("title")?.textContent);
+        out.add(`svg ${classNames(node, ext)} ${drawing(node)}`);
+      } else if (tag === "img") {
+        out.add(`img ${classNames(node, ext)} ${node.getAttribute("src") || ""}`);
+      } else if (!flat(node.textContent) && !node.childElementCount) {
+        const names = classNames(node, ext);
+        if (!names.length) continue;
+        const style = getComputedStyle(node);    // 按下時的水波紋之類的裝飾不算圖示
+        if (style.position !== "absolute" || style.pointerEvents !== "none") out.add(`icon ${names}`);
+      }
+    }
+    if (el.matches("input,select,textarea")) {
+      out.add(`field ${tagOf(el)} ${typeOf(el)}`);
+      label(el.getAttribute("name"));
+    }
+    return [...out].map(digest).sort();
+  };
+  const features = (el, strip) => {
+    const raw = rawText(el);
+    const text = fixedOf(el, raw, strip);
+    const file = isFile(el);
+    const link = el.closest("a[href]");
+    const ext = file ? [raw.match(FILE_NAME)?.pop(), link && link.getAttribute("download"), link && link.pathname]
+      .map((x) => FILE_END.exec(squash(x))?.[1]).find(Boolean) || "" : "";
+    // 標籤與圖示比較花時間，文字相同的才會用到。
+    let signs = null, classes = null;
+    return { tag: tagOf(el), text, words: text ? text.split(" ") : [], file,
+      get signs() { return signs || (signs = signsOf(el, text, ext, strip)); },
+      get classes() { return classes || (classes = classNames(el, ext)); } };
+  };
+  const headingOf = (el, root, strip) => {
+    for (let node = el.parentElement; node && root.contains(node); node = node.parentElement) {
+      const above = [...node.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,dt,[role=heading]")]
+        .filter((x) => !x.contains(el) && (x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (above.length) return fixedText(cut(above[above.length - 1].textContent, strip));
+    }
+    return "";
+  };
+  const nameOf = (el, strip) => cut([rawText(el), el.getAttribute("download") || ""].join(" "), strip);
+  // 同一種的候選：want 是示範時的特徵。learned 表示已由兩筆示範歸納，只要求共同的字。
+  const candidatesOf = (root, want, strip) => {
+    const all = Array.from(root.querySelectorAll(`${SELECTOR},${want.tag}`)).filter(isVisible);
+    const got = new Map(all.map((el) => [el, features(el, strip)]));
+    const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+    const has = (all, some) => some.every((x) => all.includes(x));
+    const signs = want.signs || [];
+    const ok = want.learned ? (g) =>
+      (want.file === null || g.file === want.file) && (want.text === null || g.text === want.text) &&
+        !!(want.text || want.words.length || want.file || signs.length || want.classes.length) &&
+        has(g.words, want.words) && has(g.signs, signs) && has(g.classes, want.classes)
+      : (g) => g.file === want.file && g.text === want.text && same(g.signs, signs) &&
+        (!!want.text || same(g.classes, want.classes));
+    const hits = all.filter((el) => ok(got.get(el)));
+    // 包在一起的（連結裡的按鈕）只算一個，留下和示範同一種標籤的，否則留外層。
+    return hits.filter((el) => !hits.some((o) => o !== el && (o.contains(el) || el.contains(o)) &&
+      ((tagOf(o) === want.tag) !== (tagOf(el) === want.tag) ? tagOf(o) === want.tag : o.contains(el))));
+  };
+  // 名稱中只有它有的字：去掉和其他候選相同的開頭與結尾。沒有可用的字就回空字串。
+  const keyword = (el, others, strip) => {
+    const words = (x) => nameOf(x, strip).replace(/\.[a-z][a-z0-9]{1,4}(?=$|[^a-z0-9])/gi, " ")
+      .match(/[\u3400-\u9fff]+|[a-z]+/g) || [];
+    const rest = others.map((o) => nameOf(o, strip));
+    for (let word of words(el)) {
+      if (rest.some((r) => r.includes(word))) continue;
+      for (const other of others.flatMap(words)) {
+        let i = 0, j = 0;
+        while (i < word.length && word[i] === other[i]) i += 1;
+        while (j < word.length - i && word[word.length - 1 - j] === other[other.length - 1 - j]) j += 1;
+        const part = word.slice(i, word.length - j);
+        if (/^[\u3400-\u9fff]{2,}$/.test(part) && !rest.some((r) => r.includes(part))) word = part;
+      }
+      if (word.length >= 2) return word;
+    }
+    return "";
+  };
+  const choicesOf = (root, el, hits, strip) => {
+    if (hits.length < 2 || !hits.includes(el)) return [];
+    const others = hits.filter((x) => x !== el);
+    const out = [];
+    const word = keyword(el, others, strip);
+    if (word) out.push({ by: "name", text: word });
+    const heading = headingOf(el, root, strip);
+    if (heading && others.every((o) => headingOf(o, root, strip) !== heading)) out.push({ by: "heading", text: heading });
+    out.push({ by: "nth", index: hits.indexOf(el) });
+    return out;
+  };
+  const chosen = (root, hits, choose, strip) => {
+    if (!choose || !choose.length) return hits;
+    for (const rule of choose) {                 // 後面的是試做時補示範的，前面的找不到才用
+      const out = rule.by === "all" ? hits : rule.by === "nth" ? hits.slice(rule.index, rule.index + 1)
+        : rule.by === "heading" ? hits.filter((x) => headingOf(x, root, strip) === rule.text)
+        : hits.filter((x) => nameOf(x, strip).includes(squash(rule.text)));
+      if (out.length) return out;
+    }
+    return [];
+  };
+  const pathFor = (root, target, wide, strip, peers = []) => {
+    const want = features(target, strip);
+    const hits = candidatesOf(root, want, strip);
+    let choices = choicesOf(root, target, hits, strip);
+    let count = hits.length;
+    // 示範的這一列只有一個，別列卻有好幾個：現在就要決定怎麼選，否則別列會不知道要哪一個。
+    for (const [row, rowStrip] of choices.length ? [] : peers) {
+      const more = candidatesOf(row, want, rowStrip);
+      if (more.length < 2) continue;
+      count = Math.max(count, more.length);
+      const mine = nameOf(target, strip);
+      const same = more.find((x) => { const w = keyword(x, more.filter((o) => o !== x), rowStrip); return w && mine.includes(w); });
+      const word = same && keyword(same, more.filter((o) => o !== same), rowStrip);
+      choices = [...(word ? [{ by: "name", text: word }] : []), { by: "nth", index: 0 }];
+      break;
+    }
+    return { parts: relPath(root, target), wide: !!wide, want, choose: choices.slice(0, 1), choices, count };
+  };
+  const stripList = (list) => (list || []).map(squash).filter((x) => x.length >= 2);
+  // 項目自己的文字每一列都不同，才算「這一筆專屬」；每列都叫「下載」的不算。
+  const rowStrips = (entries) => {
+    const texts = entries.map((x) => squash(rawText(x.el)));
+    const times = new Map();
+    for (const t of texts) times.set(t, (times.get(t) || 0) + 1);
+    return texts.map((t) => (times.get(t) === 1 ? stripList([t]) : []));
+  };
+  const rowPath = (entries, index, target, wide) => {
+    const strips = rowStrips(entries);
+    const rootOf = (x) => x.rowNode || x.el;
+    const peers = entries.map((x, i) => [rootOf(x), strips[i]]).filter((_, i) => i !== index).slice(0, 200);
+    return pathFor(rootOf(entries[index]), target, wide, strips[index], peers);
+  };
+  if (mode === "detailPath") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    return target && pathFor(document.body, target, false, stripList(arg.strip));
+  }
+  // 回 {el} 或 {count}：0 個是找不到，2 個以上是分不出要哪一個。絕不改用同位置的另一個。
+  const resolvePath = (root, path, strip) => {
+    const { want } = path;
+    if (!want) return { el: follow(root, path.parts) };
+    const all = candidatesOf(root, want, strip);
+    const hits = chosen(root, all, path.choose, strip);
+    if (hits.length && (path.choose || []).some((c) => c.by === "all")) return { all: hits };
+    if (hits.length === 1) return { el: hits[0] };
+    if (hits.length) return { count: hits.length };
+    return { count: 0 };
+  };
+  if (mode === "recordPath") {
+    const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    if (!anchor) return null;
+    const target = arg.target.closest(SELECTOR) || arg.target;
+    const entries = similarOf(anchor, metrics(), !!arg.wide).items;
+    const index = entries.findIndex(x => (x.rowNode || x.el).contains(target));
+    if (index < 0) return null;
+    const { el } = entries[index];
+    return { index, path: target === el ? null : rowPath(entries, index, target, arg.wide) };
+  }
+  if (mode === "resolveItem") {
+    const el = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    const entries = !arg.detail && el ? similarOf(el, metrics(), !!arg.path.wide).items : [];
+    const index = entries.findIndex(x => x.el === el);
+    const root = arg.detail ? document.body : index >= 0 && (entries[index].rowNode || entries[index].el);
+    if (!root) return null;
+    const strip = arg.detail ? stripList(arg.strip) : rowStrips(entries)[index];
+    const found = resolvePath(root, arg.path, strip);
+    const hits = found.all || (found.el ? [found.el] : []);
+    if (!hits.length) return { count: found.count || 0 };
+    const state = { next: arg.next, seen: new Set() };
+    const forLabels = buildForLabels();
+    const items = hits.map((hit) => {
+      const item = describe(hit, { forLabels });
+      item.ref = assign(hit, state);
+      return item;
+    });
+    return { items, next: state.next, metrics: metrics() };
+  }
   if (mode === "similar") {
     const target = arg.element || (arg.ref ? document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`) : null);
     if (!target) return null;
@@ -845,7 +1136,7 @@
       keys.push(key);
       items.push(item);
     }
-    if (found.isTable && hasDupOrEmpty) {
+    if (found.isTable && (hasDupOrEmpty || arg.fields)) {
       for (let i = 0; i < found.items.length; i++) {
         const r = found.items[i].rowNode;
         if (r && r.cells) {
@@ -860,6 +1151,15 @@
       items[i].ref = assign(found.items[i].el, state);
     }
     const out = { items, columns: found.columns, next: state.next, metrics: m };
+    if (arg.clicked) {
+      const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.clicked)}"]`);
+      const index = found.items.findIndex(x => (x.rowNode || x.el).contains(clicked));
+      if (index < 0) return null;
+      const { el, rowNode } = found.items[index];
+      out.index = index;
+      out.path = clicked === el ? null : rowPath(found.items, index, clicked, arg.wide);
+      out.fields = rowNode && rowNode.cells ? Array.from(rowNode.cells, c => trimLabel(fastText(c))) : [];
+    }
     return arg.asJson ? JSON.stringify(out) : out;
   }
   if (mode === "slot") {                     // 表格同一欄第 row 個看得見的列

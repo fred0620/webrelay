@@ -2,6 +2,23 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.4.2 逐筆示範與下載（[PR #36](https://github.com/fred0620/webrelay/pull/36)，待驗收）
+
+本輪驗收修正 d50c517，327704a 帶入 main。列內和明細頁先比對用途、格式及結構，明細試做可再指一次。慢速下載等待可停止，補齊常見文件開啟權限。Linux Chrome 分組 912 通過、1 項 Windows 換版略過，bench 12 項全過。帶入 main 前 Linux Edge 逐筆測試 31 項全過。本輪未驗證 Windows 桌面、實站及超大檔案落盤。升級 Playwright 時需複驗非同步下載等待。
+
+**最新（Claude 修正 e395c45 的複驗問題，等待再複驗）：** 固定文字改成整段相同，不再只比檔案連結的第一個字；標籤與圖示（`signsOf`，存成雜湊）也要相同，沒有文字時連自己的 class 都要相同；位置回退已移除。檔名有空白時由 `fileNames` 從頁面找完整檔名。`_teach_again` 保留兩筆共同的特徵。`want` 多了 `signs`，之前在這個分支存的流程要重新示範。Windows Edge 的 `test_relative_item_steps[same]` 曾失敗一次，原因未查明。
+
+bff28e9 複驗後再修：冒號、括號等標點前面的字不再算進檔名（`beforeName`）；`aria-labelledby` 與樣式畫出來的圖示（偽元素文字）也列入比對。bff28e9 在 Windows Chrome、Edge 的 `test_item_steps.py` 各 100 項通過，這次新增的部分只在 Linux Chrome 測過。
+
+**前一輪（e395c45）：** 上面 d50c517 的用途字清單已移除，改成通用比對，見 `docs/design.md` 的 0.4.2 一節與規格 §3.3 第 2a 點。程式在 `_web_scan.js`（`features`、`candidatesOf`、`choicesOf`、`resolvePath`）、`web.py`（`detail_path`、`resolve_items`）與 `build.py`（`_settle_choice`、`_teach_again`）。明細頁會記住 iframe，並等內容出現且穩定。測試在 `tests/test_item_steps.py`。
+
+從 #34、#35 合併後的 main（2088fcb）開出 `fix/item-steps-and-downloads`。實作 §3.3 第 2、3、5 點及 §5.4。操作前記下相對列位置，正式執行重新取每一筆。示範後再試兩筆，比較網址及檔案內容。儲存及人工步驟不自動重播。
+
+- [Windows 下載實驗](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884250348) 在實作前完成。原生清單無法兼顧步驟檔名、動態資料夾及 (2) 編號，專用視窗採用工具自己的開啟按鈕，瀏覽器歷史可能指向暫存檔。[附加個人視窗的副本](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884465871) 負責人已同意保留兩份。
+- f0e29ff 在 Linux Chrome 分組跑完全部 861 項，860 通過，Windows 換版測試略過。早一輪 2,000 列找不到元素的掃描次數 4 超過 3，分組及單獨重跑 3 次通過，未改門檻。bench 12 項全過，五份文件一般頁 4.5 秒、背景更新頁 4.1 秒、新分頁 4.4 秒。Linux Edge 相關測試 21 項全過。
+- [Windows Chrome、Edge 各 18 項通過](https://github.com/fred0620/webrelay/actions/runs/50609577271)（c16eb16，headless）。後加的正式執行比對、開啟 API、清單外按鈕和儲存攔截只在 Linux 驗證。實際桌面、檔案總管選取、公司政策、實站及 SAP 未測，見 [Windows 手測清單](windows-test-checklist.md)。截圖在 tests/ui/screens/downloads-*.png。
+- #33 已合併到 main（8fd4be0）。本分支未加入 5c2。
+
 ## 0.4.1 修正（`fix/overlay-clicks`，已合併，負責人在 Windows 試過基本上修好）
 
 負責人在 Windows 執行人工步驟時，網頁和「我做完了」都點不到。錄影顯示標記層蓋住整個螢幕，上一步的框也還在。

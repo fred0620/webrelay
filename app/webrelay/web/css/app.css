@@ -451,3 +451,13 @@ html[data-view="marks"] .ss-toast { box-shadow: none; }
 .browser-panel { display: grid; gap: 10px; min-width: 0; }
 .browser-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .browser-note { font-size: 12px; color: var(--ss-text); overflow-wrap: anywhere; }
+
+.download { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 12px; min-width: 0; }
+.download__info { min-width: 100px; flex: 1; }
+.download__name { overflow-wrap: anywhere; }
+.download small { color: var(--ss-text); }
+.dialog--download { gap: 5px; padding: 0 6px; }
+.dialog--download .download { flex: 1; flex-wrap: nowrap; }
+.dialog--download .download__info { min-width: 0; }
+.dialog--download .download__name { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.dialog--download button { flex: none; }

@@ -3,7 +3,7 @@
 
 import { h, S, useState, useEffect, useRef } from "../h.js";
 import { clock, ROW_STATUS } from "../format.js";
-import { openOutput } from "../api.js";
+import { openDownload, openOutput } from "../api.js";
 import { Btn, Badge, MiniTable } from "./ui.js";
 import { Icon } from "./icon.js";
 
@@ -140,8 +140,21 @@ function Lightbox({ src, box, label = "出錯當下的畫面", onClose }) {
       h(Icon, { name: "close", size: 14 })));
 }
 
+export function Download({ file, compact }) {
+  const [error, setError] = useState("");
+  const open = (folder) => openDownload(file.id, folder).catch(err => setError(err.message));
+  return h("div", { className: "download", role: "status" },
+    h("div", { className: "download__info" },
+      h("div", { className: "download__name", title: file.name }, "已下載：" + file.name),
+      file.manual && !compact ? h("small", null, "你自己下載的") : null),
+    file.can_open ? h(Btn, { size: "small", onClick: () => open(false) }, "開啟檔案") : null,
+    h(Btn, { size: "small", onClick: () => open(true) }, "開啟資料夾"),
+    error ? h("span", { role: "alert" }, error) : null);
+}
+
 function DoneBody({ message }) {
-  const outputs = (message.payload && message.payload.outputs) || [];
+  const files = message.payload?.files || [];
+  const outputs = (message.payload?.outputs || []).filter(name => !files.some(f => f.name === name));
   const rows = (message.payload && Array.isArray(message.payload.rows)) ? message.payload.rows : [];
   const showRows = rows.length > 1 || rows.some((r) => r.status && r.status !== "done");
   const [error, setError] = useState("");
@@ -163,6 +176,7 @@ function DoneBody({ message }) {
         h("span", { className: "row-result__label" }, `第 ${r.row ?? i + 1} 筆`),
         h(Badge, { tone }, label));
     })) : null,
+    files.map(file => h(Download, { key: file.id, file })),
     outputs.length ? h("ul", { className: "file-list", "aria-label": "產出的檔案" }, outputs.map((name) =>
       h("li", { key: name, className: "file" }, h(Icon, { name: "file", size: 13 }), h("span", { className: "file__name" }, name)))) : null,
     outputs.length ? h("div", { className: "msg-card__actions" },
