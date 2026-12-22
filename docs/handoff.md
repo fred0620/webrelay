@@ -11,6 +11,15 @@
 - 挑測試的 `RULES` 依據是每個測試檔的實測覆蓋率。漏挑由 `--all` 補上，所以 `--all` 仍是關卡。
 - `test_locate_missing_element_2000_rows_scan_cap_and_low_cpu` 仍偶爾掃描 4 次（上限 3 次），單獨跑也會發生，原因未查明。
 - 沒有在 macOS、Windows、Edge 上跑過。
+- 2026-12-22 併入含 #37、#40 的 `main`，補上新測試檔的規則後重跑：1,124 通過、1 略過、0 失敗，574 秒。同時跑別的瀏覽器工作時，量時間的測試會失敗，請單獨跑。
+
+## 預設瀏覽器改成 Chrome（`fix/default-chrome`，尚未合併）
+
+- 原因：負責人的公司電腦上 Edge 會卡住、Chrome 正常。該電腦的 Edge 政策 `RemoteDebuggingAllowed` 是 false，Chrome 未設定；這很可能是主因，尚未直接證實。
+- 做法：`installed_browsers()` 與 `launch_attempts()` 都改成 Chrome 在前，沒裝才用 Edge。已存過的瀏覽器設定不變，要在首頁「變更」改選。
+- 測試：Linux Chrome 全套 998 通過、1 略過（Windows 換版）。
+- 還沒做：啟動前檢查政策。手動選 Edge 時仍會卡住。未在 Windows、公司電腦驗證。
+- 發布前要做：在 `CHANGELOG.md` 寫這項改變；要併入哪一版由負責人決定。
 
 ## 0.4.2 逐筆示範與下載（[PR #36](https://github.com/fred0620/webrelay/pull/36)，已合併，尚未發布）
 
@@ -50,6 +59,16 @@
 - 修法不依賴這個推測：每次顯示前重新確認穿透；用 `SetWindowRgn` 裁到只剩框線；沒有標記就收起來。任一項做不到就不顯示標記層。
 - `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
 - 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
+
+## 0.5.0 5c2 前半（`feat/item-sets`，待驗收）
+
+分工改為：Claude 開發、subagent 做 code review、Antigravity 做最後驗收。
+
+- 候選組合與計分在 `app/webrelay/drivers/_web_items.js`，權重都在檔案開頭。要說的話與預選在 `rules/item_sets.py`。12 個測試頁與正確答案在 `tests/item_pages.py`，比對實際收集到的項目。
+- 組別、示範項目、規則 20（`engine/repeats.py`）、網頁紀錄（`_web_snapshot.js`、`model/snapshots.py`）見 `docs/contracts.md` 的 5c2 一節。
+- `infer_row` 給兩個以上範例時改用新排序，不同組的兩個項目不會再被當成「組」。
+- [PR #37](https://github.com/fred0620/webrelay/pull/37) 兩輪 code review 共 27 點，已修 25 點並補測試。沒改的兩點寫在規格 §2.1：樣式表隱藏的範本列照舊收集；辨認欄含組別時，虛擬清單的列內操作會明確報錯。Antigravity 最後驗收又找到 4 點（交錯重複誤停、空標題、廣告誤併、快照文字裡的網址參數），已修；複驗再找到快照文字的兩類變體，改成像網址的文字整段不存，用窮舉切法測試（`_web_snapshot.js` 的 `cleaned`）。Windows 的 Chrome、Edge 已跑過三個相關測試檔。等複驗。
+- **還沒做**：接到舊的建立流程畫面（`build.py`、`run.py`、`web.py`、`_web_scan.js`；PR #36 已合併，#37 驗收後就能做）；規格 §2.2 的進階調整與改版後重新排序；只有內層元素 class 不同的圖示。新的回呼還沒有畫面會用，5d 才接。
 
 ## 0.5.0 目前進度（5b、5c 已合併，下一步 5c2）
 

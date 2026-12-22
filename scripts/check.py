@@ -29,7 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STAMP = ROOT / ".pytest_cache" / "check-passed.json"   # 已在 .gitignore
 
-COLLECT = {"tests/test_web_collect.py", "tests/test_collect_levels.py", "tests/test_batch_run.py"}   # 0.5 起的批次流程
+COLLECT = {"tests/test_web_collect.py", "tests/test_collect_levels.py", "tests/test_batch_run.py",
+           "tests/test_item_sets.py", "tests/test_snapshots.py"}   # 0.5 起的批次流程
 GUIDE = {"tests/test_item_steps.py", "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}         # 一步一步的流程
 DRIVER = {"tests/test_web_driver_browser.py"}
 BENCH = {"tests/test_bench.py"}
@@ -44,15 +45,19 @@ RULES: list[tuple[str, set[str]]] = [
     ("app/webrelay/drivers/login_import.py", DRIVER),
     ("app/webrelay/drivers/web_collect.py", COLLECT | BENCH),
     ("app/webrelay/drivers/_web_collect.js", COLLECT | BENCH),
+    ("app/webrelay/drivers/_web_snapshot.js", COLLECT),
+    ("app/webrelay/drivers/_web_items.js", COLLECT),
     ("app/webrelay/drivers/*", COLLECT | GUIDE | DRIVER | BENCH),
     ("app/webrelay/downloads.py", COLLECT | GUIDE | DRIVER | BENCH),
     ("app/webrelay/filenames.py", COLLECT | GUIDE | DRIVER | BENCH),
     ("app/webrelay/engine/batch_run.py", COLLECT),
     ("app/webrelay/engine/level_log.py", COLLECT),
+    ("app/webrelay/engine/repeats.py", COLLECT),
     ("app/webrelay/engine/actions.py", GUIDE | DRIVER | BENCH),
     ("app/webrelay/engine/*", GUIDE | BENCH),
     ("app/webrelay/rules/*", COLLECT | BENCH),
     ("app/webrelay/model/folders.py", COLLECT),
+    ("app/webrelay/model/snapshots.py", COLLECT),
     ("app/webrelay/model/*", GUIDE | BENCH),
     ("app/webrelay/outputs/batch.py", COLLECT),
     ("app/webrelay/outputs/_values.py", COLLECT | GUIDE | BENCH),
@@ -77,6 +82,7 @@ RULES: list[tuple[str, set[str]]] = [
     ("tests/ui/conftest.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("tests/ui/uihelpers.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("tests/release/*", set()),
+    ("tests/item_pages.py", {"tests/test_item_sets.py"}),
 ]
 # 改了也不影響測試結果
 IGNORED = ["docs/*", "*.md", "app/user-guide.html", "app/update-guide.html", "tests/ui/screens/*", ".github/*", ".gitlab-ci.yml",

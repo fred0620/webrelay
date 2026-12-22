@@ -163,6 +163,16 @@
 - `trial_inner` 預設 2，`confirm_above` 預設 500。超出時 `on_confirm_count` 收到已發現的筆數，可回覆「繼續到 2000 筆」、「全部做完」或「停止」。未回覆時暫停，設定保存在本次計畫。
 - `output.tables` 可取用各層清單或明細表，以及該層可見的上層欄位。
 
+#### 5c2 項目組合、組別與網頁紀錄
+
+- `ItemsSpec.group: GroupSpec | None`（`css`、`name: FieldSpec`、`before`）：每一筆多一個文字欄位 `組別`（`GROUP_FIELD`）。`ItemsSpec.reads()` 回傳收集時要讀的全部欄位。`ItemsSpec.examples: ExamplesSpec | None`（`wanted`、`unwanted`、`chosen`）。讀不到組名、而條件或辨認欄用到組別時，該筆是 `undecided`。兩者都只能用在 `from: page`。
+- `BatchDriver.rank_items(yes, no=None, *, frame=None) -> list[ItemSet]`：傳入元素的選擇器，回傳所有可能的組合，最可能的在前面。`count` 是照實際挑選規則算出的筆數，`unclear` 是分不出來、不會處理的筆數。`ItemSet.items(wanted, unwanted)` 與 `ItemSet.pick()` 產生存進流程的內容（`wanted`、`unwanted` 是顯示的文字）。`probability` 只供排序，不顯示。
+- `rules.offer(sets) -> Offer`（`question`、`choices: list[(文字, ItemSet)]`、`preselected`）：決定要不要預選，最多三個選項。
+- `BatchDriver.opened_address()`：這一筆開啟後的網址，和清單同一頁時回 `None`。`BatchDriver.page_snapshot(frame=None)`：`{text, page, shape}`，`text` 是要存的 JSON，`page` 不含 `?` 與 `#` 之後的內容，`shape` 用來判斷結構有沒有變。
+- `ItemResult.prints`（`page`、`files`、`read`）：只存摘要，供規則 20 比對。
+- `BatchRunner(on_same_content=…)`：連續三筆內容一樣時收到要顯示的話，回 `True` 繼續；沒有提供時停止並寫下原因，可疑的幾筆改回 `pending`、不寫歷史，續跑時整筆重做（`LevelLog.forget` 讓內層清單重新收集）。`BatchRunner(on_snapshot=…)`：收到第一頁時呼叫 `(snapshot, trial)`，失敗不影響執行。
+- `FlowFolderStore.save_snapshot(flow_id, snapshot, trial)`、`clear_snapshots(flow_id)`：存在流程資料夾的 `snapshots/`，每頁最多五份、每份最多 2 MB。不進分享與匯入，流程刪除時直接刪掉、不進回收區。
+
 ### 2. HTTP API（`docs/specs/0.5.0.md` §6）
 
 | 方法 | 路徑 | 請求 | 回應 |

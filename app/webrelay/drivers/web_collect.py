@@ -33,17 +33,20 @@ from ..contracts.batch import (
     InferredList,
     Item,
     ItemsSpec,
-    ListSnapshot,
+    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet, Level,
     OpenAction, QueryScope,
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..rules.clean import parse_typed_number
-from ..rules.conditions import build_key_text
+from ..rules.conditions import build_key_text, evaluate_pick
 from ..rules.dates import parse_date
 from ..rules.steps import needs_query_confirmation
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
+SNAPSHOT_JS = (Path(__file__).with_name("_web_snapshot.js")).read_text(encoding="utf-8")
+SNAPSHOT_BYTES = 2 * 1024 * 1024
+ITEMS_JS = (Path(__file__).with_name("_web_items.js")).read_text(encoding="utf-8")
 BATCH_LIMIT = 500
 PAGE_TIMEOUT = 30.0
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
@@ -107,10 +110,50 @@ def _eval_json(scope: Any, expr: str, arg: Any = None) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+WHOLE_ROW = "整列文字"
+_COLLECT_BATCH = "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)"
+
+
+def _typed_fields(raw_fields, rows, *, grouped=False):
+    """推論欄位型別，並建議辨認欄：連結優先，其次是不重複值最多的欄；分組而會重複時加上組別。"""
+    fields: dict[str, FieldSpec] = {}
+    for name, spec in raw_fields.items():
+        attr = spec.get("attr")
+        values = [str(r.get(name, "")) for r in rows]
+        kind = "text" if attr in ("href", "src") else _guess_field_type(values)
+        fields[name] = FieldSpec(css=str(spec.get("css", "")), attr=attr, type=kind)
+    if not fields:
+        return fields, []
+
+    def distinct(names):
+        return len({tuple(r.get(n, "") for n in names) for r in rows if any(r.get(n, "") for n in names)})
+    # 連結最穩定；href="#" 這種每一列都一樣的分不出來。一欄不夠再加一欄，最後才用整列的文字。
+    singles = sorted(fields, key=lambda k: fields[k].attr != "href")
+    groups = [GROUP_FIELD] if grouped else []
+    tries = [[k] for k in singles] + [[*groups, k] for k in singles if groups] + \
+        [[a, b] for a in singles for b in singles if a != b] + [[*groups, *singles]]
+    if WHOLE_ROW in (rows[0] if rows else {}):
+        tries += [[WHOLE_ROW], [*groups, WHOLE_ROW]]
+    best, most = tries[0], -1
+    for key in tries:
+        found = distinct(key)
+        if found > most:
+            best, most = key, found
+        if found == len(rows):
+            break
+    if WHOLE_ROW in best:
+        fields[WHOLE_ROW] = FieldSpec(css="")
+    key = best
+    return fields, key
+
+
 class WebCollectDriver:
     """包住現有 WebDriver 的批次收集驅動，不改動既有 0.3 行為。"""
 
+    _group_of: dict = {}
+
     def __init__(self, web_driver: Any, *, attached_prefer_click: bool = True):
+        self._window: list[tuple[tuple[str, ...], str]] = []
         self._web = web_driver
         self._stop = None
         self._attached_prefer_click = attached_prefer_click
@@ -200,8 +243,8 @@ class WebCollectDriver:
         if not key or key not in self._locations:
             raise DriverError("清單上找不到這一筆")
         page_no, url, scroll = self._locations[key]
-        fields = {k: {"css": spec.fields[k].css, "attr": spec.fields[k].attr}
-                  for k in (spec.key or spec.fields)}
+        reads = spec.reads()
+        fields = {k: reads[k] for k in (spec.key or reads)}
 
         def find():
             for batch in self._collect_page_batches(scope, spec, page_no):
@@ -588,27 +631,21 @@ class WebCollectDriver:
         page = self._active_page(False)
         scope = self._target_frame(page, frame)
         self._inject(scope)
+        if len(examples) > 1:
+            # 兩個範例可能在不同的組；只看共同的上層會把「組」當成項目。
+            whole = next((x for x in self.rank_items(examples, frame=frame) if (x.reach, x.kind) == ("page", "all")), None)
+            if whole is not None:
+                sample = _eval_json(scope, _COLLECT_BATCH, [whole.row, whole.items().reads(), 0, 20])
+                return InferredList(row=whole.row, fields=whole.fields, frame=frame, count=whole.count,
+                                    sample_rows=list(sample.get("rows") or []), key_suggestion=whole.key,
+                                    group=whole.group)
         data = _eval_json(scope, "sels => window.__webrelayCollect.inferRow(sels)", examples)
         if data.get("closedShadow"):
             raise DriverError("這個元件在封閉的 Shadow DOM 裡面，目前無法自動讀取")
         if data.get("error"):
             raise DriverError("找不到剛剛點選的元素，請再點一次")
         sample_rows: list[dict[str, str]] = list(data.get("sampleRows") or [])
-        fields: dict[str, FieldSpec] = {}
-        for name, raw_spec in (data.get("fields") or {}).items():
-            f_attr = raw_spec.get("attr")
-            col_vals = [str(r.get(name, "")) for r in sample_rows]
-            f_type = "text" if f_attr in ("href", "src") else _guess_field_type(col_vals)
-            fields[name] = FieldSpec(css=str(raw_spec.get("css", "")), attr=f_attr, type=f_type)
-        # 建議 key：優先選連結欄，其次是唯一值最多的文字欄
-        href_keys = [k for k, v in fields.items() if v.attr == "href"]
-        if href_keys:
-            key_sug = [href_keys[0]]
-        elif fields:
-            best = max(fields, key=lambda k: len({r.get(k, "") for r in sample_rows if r.get(k, "")}))
-            key_sug = [best]
-        else:
-            key_sug = []
+        fields, key_sug = _typed_fields(data.get("fields") or {}, sample_rows)
         return InferredList(
             row=str(data.get("row", "")),
             fields=fields,
@@ -618,9 +655,44 @@ class WebCollectDriver:
             key_suggestion=key_sug,
         )
 
+    def rank_items(self, yes: list[str], no: list[str] | None = None, *, frame: str | None = None) -> list[ItemSet]:
+        """§2.1：點選的項目可能是哪幾種組合，最可能的在前面。計分在 _web_items.js。"""
+        scope = self._target_frame(self._active_page(False), frame)
+        self._inject(scope)
+        if not scope.evaluate("() => Boolean(window.__webrelayItems)"):
+            scope.evaluate(ITEMS_JS)
+        data = _eval_json(scope, "([yes, no]) => window.__webrelayItems.rank(yes, no)", [list(yes), list(no or [])])
+        if data.get("error"):
+            raise DriverError("找不到剛剛點選的元素，請再點一次")
+        out, collected = [], {}
+        for raw in data["sets"]:
+            group = GroupSpec.from_dict(raw["group"]) if raw["group"] else None
+            spec = ItemsSpec(row=raw["row"], group=group,
+                             fields={k: FieldSpec(css=v["css"], attr=v.get("attr")) for k, v in raw["fields"].items()})
+            reads = {**spec.reads(), WHOLE_ROW: {"css": ""}}
+            seen = json.dumps([spec.row, reads], sort_keys=True)
+            if seen not in collected:
+                collected[seen] = _eval_json(scope, _COLLECT_BATCH, [spec.row, reads, 0, 1_000_000]).get("rows") or []
+            rows = collected[seen]
+            fields, key = _typed_fields(raw["fields"], rows, grouped=group is not None)
+            option = ItemSet(
+                row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
+                group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
+                unit=raw["unit"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
+            # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
+            level = Level(name="", items=option.items(), pick=option.pick())
+            option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
+            option.unclear = max(0, raw["count"] - option.count)
+            if option.count >= 2 or option.unclear:
+                out.append(option)
+        total = sum(option.probability for option in out)
+        for option in out:
+            option.probability /= total
+        return out
+
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
-        fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
+        fields_payload = spec.reads()
         offset = 0
         while True:
             data = _eval_json(
@@ -629,6 +701,8 @@ class WebCollectDriver:
                 [spec.row or "", fields_payload, offset, BATCH_LIMIT],
             )
             rows = list(data.get("rows") or [])
+            if not offset:
+                self._carry_groups(rows, spec, int(data.get("unheaded", 0)))
             total = int(data.get("total", 0))
             if not rows and offset == 0:
                 yield CollectedBatch(rows=[], page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
@@ -640,6 +714,27 @@ class WebCollectDriver:
             if offset >= total:
                 return
 
+    def _carry_groups(self, rows: list[dict[str, str]], spec: ItemsSpec, blank: int) -> None:
+        """虛擬清單往下捲後，組名那一列已不在網頁裡。用和上一個畫面重疊的那幾列，接續原來的組名。
+
+        `blank` 是開頭有幾列在網頁上找不到標題；有標題但沒有字的是另一組，不能沿用前一組。
+        只比對連續的位置，不靠單一連結或名稱認：同一份文件可能列在兩組裡。接不上就留白，之後列為無法判斷。
+        """
+        if spec.group is None or not spec.group.before or not (spec.more and spec.more.scroll):
+            return
+        now = [tuple(v for k, v in row.items() if k != GROUP_FIELD) for row in rows]
+        if blank:
+            old = self._window
+            for size in range(min(len(old), len(now)), 1, -1):      # 至少重疊兩列才算接得上
+                if [x for x, _ in old[-size:]] == now[:size]:
+                    # 標題都在後面，所以開頭這幾列是同一組
+                    names = {group for _, group in old[-size:][:blank]}
+                    if len(names) == 1:
+                        for row in rows[:blank]:
+                            row[GROUP_FIELD] = next(iter(names))
+                    break
+        self._window = [(x, row[GROUP_FIELD]) for x, row in zip(now, rows)]
+
     def _row_key(self, row: dict[str, str], spec: ItemsSpec) -> str:
         if spec.key:
             return build_key_text([row.get(k, "") for k in spec.key])
@@ -650,6 +745,7 @@ class WebCollectDriver:
         self._spec = spec
         self._keys = []
         self._locations = {}
+        self._window = []
         scope = self._target_frame(self.page, spec.frame)
         self._first_url = scope.url
         for batch in self._collect_batches(spec, on_timeout=on_timeout):
@@ -681,7 +777,7 @@ class WebCollectDriver:
             total_emitted = 0
             stagnant = 0
             moved_without_new = 0
-            fields_payload = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()}
+            fields_payload = spec.reads()
             while total_emitted < max_items:
                 new_rows: list[dict[str, str]] = []
                 last_url = None
@@ -730,6 +826,8 @@ class WebCollectDriver:
                             [spec.row or "", fields_payload, off, BATCH_LIMIT],
                         )
                         probe_rows = probe.get("rows") or []
+                        if not off:
+                            self._carry_groups(probe_rows, spec, int(probe.get("unheaded", 0)))
                         probe_total = int(probe.get("total", 0))
                         for r in probe_rows:
                             rk = self._row_key(r, spec)
@@ -869,6 +967,20 @@ class WebCollectDriver:
             self._detail_page = list_page
             return "none" if action.then == "none" else "same"
         return "none"
+
+    def opened_address(self) -> str | None:
+        page = self._detail_page or self._web.page       # 用網址樣板逐筆開啟時沒有明細分頁
+        if page is None or page.is_closed() or page.url == self._return_url or not page.url.startswith("http"):
+            return None
+        return page.url
+
+    def page_snapshot(self, frame: str | None = None) -> dict[str, str]:
+        """§2.2：清單頁的結構，不含輸入值、密碼欄、隱藏欄位與網址參數。"""
+        scope = self._target_frame(self._active_page(False), frame)
+        self._inject(scope)
+        if not scope.evaluate("() => Boolean(window.__webrelaySnapshot)"):
+            scope.evaluate(SNAPSHOT_JS)
+        return scope.evaluate("size => window.__webrelaySnapshot(size)", SNAPSHOT_BYTES)
 
     def close_item(self, then: str) -> None:
         if then == "tab":
