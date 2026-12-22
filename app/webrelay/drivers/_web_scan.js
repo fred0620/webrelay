@@ -1135,7 +1135,7 @@
   };
   const poolOf = (root, tag) => {            // 這一列（或這一格）裡能按的；示範的不是按鈕時，看同一種標籤
     const all = [...root.querySelectorAll(tag || ACTIONS)];
-    return (all.length && root.matches(tag || ACTIONS) ? [root] : all).filter((el) => !all.some((o) => o !== el && o.contains(el)));
+    return (root.matches(tag || ACTIONS) ? [root] : all).filter((el) => !all.some((o) => o !== el && o.contains(el)));
   };
   const before = (root, el) => leavesOf(root).filter((x) => !el.contains(x.node) &&
     (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
@@ -1198,13 +1198,22 @@
     const where = link ? link.getAttribute("href").trim() : "";
     const call = (code) => ((code || "").match(/[\w$]+(?=\s*\()/)?.[0] || "");
     let names = [call(where.startsWith("javascript:") ? where.slice(11) : ""), call(el.getAttribute("onclick"))], web = false;
-    if (link && where && !/^(#|javascript:)/i.test(where)) {
+    if (link && where && !/^(#(?!!?\/)|javascript:)/i.test(where)) {
       try {
         const url = new URL(link.href);
         web = /^https?:$/.test(url.protocol);
         if (web) {
-          names = names.concat(url.pathname.split(";")[0].split("/"));      // 有連字號的是文章名稱（cancel-policy），整段比對就不會誤認
-          for (const [k, v] of url.searchParams) names.push(k, /^(action|act|do|op|cmd|mode|method|task|func)$/i.test(k) ? v : "");
+          const params = (list) => { for (const [k, v] of list) names.push(k, /^(action|act|do|op|cmd|mode|method|task|func)$/i.test(k) ? v : ""); };
+          const read = (path, query) => {
+            for (const part of path.split("/")) {
+              const [name, ...rest] = part.split(";");                      // /doc;lang=zh/2：分號後面是這一段的參數
+              names.push(name);                                             // 有連字號的是文章名稱（cancel-policy），整段比對就不會誤認
+              params(new URLSearchParams(rest.join("&")));
+            }
+            params(new URLSearchParams(query));
+          };
+          read(url.pathname, url.search);
+          if (/^#!?\//.test(url.hash)) read(...url.hash.slice(1).split(/\?(.*)/s));      // 單頁網站把網址寫在 # 後面
         }
       } catch { /* 不是網址 */ }
     }
@@ -1216,7 +1225,6 @@
     if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
     const other = (el) => {
       const link = linkOf(el), verb = verbOf(el);
-      if (link.does.some((w) => !(act.does || []).includes(w))) return true;
       // 「取消訂單作業須知」連到一般的網址、裡面沒有動作：是名稱
       if (act.named && (isDoing(el) || (verb && !(act.verbs || []).includes(verb) && !(act.web && link.web)))) return true;
       return (act.file && !fileLike(el)) || (act.saves && !saves(el));
@@ -1232,6 +1240,8 @@
   };
   const pickAct = (row, act, ctx) => {
     const el = pickOne(row, act, ctx);
+    // 不管用哪種方式認出來的，連結裡有示範時沒有的動作就不按：按鈕還是寫「檢視」，也可能已經連到刪除
+    if (el && act?.does && linkOf(el).does.some((w) => !act.does.includes(w))) return null;
     if (!el || !act || !act.kind) return el;
     const kind = kindOf(el, row, ctx);         // 示範時每一列都是 PDF，這一列卻寫 Excel：不拿
     return kind && kind !== act.kind ? null : el;
@@ -1257,7 +1267,9 @@
     return hits.includes(slot) ? slot : null;
   };
   const actSpec = (all, clicked, more = [], asName = false) => {
-    const act = chooseAct(all, clicked, more, asName);
+    const found = chooseAct(all, clicked, more, asName);
+    const pressed = [clicked, ...more].map((el) => el.closest(ACTIONS) || el);
+    const act = found && { ...found, does: [...new Set(pressed.flatMap((el) => linkOf(el).does))] };
     // 檔案種類只看按鈕（「PDF：下載」）。項目名稱不看：選了整排，下週的投影片也要；只要 PDF 有另外的選項
     if (!act || act.by !== "label" || act.hint) return act;
     const ctx = contextOf(all);
@@ -1351,7 +1363,6 @@
     const steady = base.classes.filter((c) => !CHANGING.test(c));
     base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
     base.named = !doing;
-    base.does = [...new Set([linkOf(target), ...more.map(linkOf)].flatMap((x) => x.does))];
     base.web = linkOf(target).web;
     base.verbs = [target, ...more.map((el) => el.closest(ACTIONS) || el)].map(verbOf).filter(Boolean);
     const here = some.map(place).filter(Boolean);

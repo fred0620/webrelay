@@ -3,6 +3,8 @@
 D＝示範的按鈕，X／Y＝別的按鈕，數字是第幾列。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("playwright.sync_api", reason="需要 playwright")
@@ -319,3 +321,54 @@ def test_another_action_can_be_added_when_every_row_differs(make):  # noqa: F811
              ["其他", "再點一個也要的", "這一排共 2 個", "對", "全部自動做"])
     b.build()
     assert b.run() == ["D0", "D1"]
+
+
+def views(change=None, text="檢視", path="/doc/{i}/view"):
+    return ul(lambda i, n: f"<b>訂單{n}</b> <a class=btn href='{change if change and i == 2 else path.format(i=i)}'>{text}</a>")
+
+
+
+def whole_rows(change=None):
+    return "<div class=docs>" + "".join(
+        f"<a class=doc href='{change if change and i == 2 else f'/doc/{i}/view'}'><b>{n}</b> <span>檔案</span></a>" for i, n in enumerate(NAMES)) + "</div>"
+
+
+@pytest.mark.parametrize("before, after, css", [
+    (views(), views("/doc/2/delete"), LI),                                             # 字沒變，連結變成刪除
+    (views(path="#/doc/{i}/view"), views("#/doc/2/delete"), LI),
+    (views(path="javascript:show({i})"), views("javascript:deleteDoc(2)"), LI),
+    (whole_rows(), whole_rows("/doc/2/delete"), "a.doc:first-child"),                  # 整列就是連結
+    (linked(), linked(lambda i, n: ("刪除丙方", "/app#/doc/2/delete") if i == 2 else None), LI),   # 網址寫在 # 後面
+    (linked(), linked(lambda i, n: ("清檔丙", "/app#!/doc?action=delete&id=2") if i == 2 else None), LI),
+    (linked(), linked(lambda i, n: ("刪除丙方", "/doc;lang=zh/2/delete") if i == 2 else None), LI),
+    (linked(), linked(lambda i, n: ("清檔丙", "/doc/2;action=delete") if i == 2 else None), LI),
+])
+def test_a_delete_link_is_never_pressed(make, web, query_site, before, after, css):  # noqa: F811
+    """真的按下去，看記錄：第 3 列不會收到點擊，而且會說。"""
+    make(before, [], [])
+    choice = offer(web.item_choices([web.locate(Cues(css=css)).element.ref]))
+    saved = json.loads(json.dumps((choice.preselected or choice.choices[0][1]).saved()))
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + after
+    web.page.reload()
+    web.page.evaluate("""() => { window.log = []; document.addEventListener("click", (e) => {
+        e.preventDefault(); window.log.push([...document.querySelectorAll("a")].indexOf(e.target.closest("a"))); }, true); }""")
+    for item in web.items_in_set(saved):
+        web.click(item.ref)
+    assert web.page.evaluate("window.log") == [0, 1, 3, 4]
+    assert web.items_left["missing"] == 1
+
+
+@pytest.mark.parametrize("page, css", [
+    (views(path="/doc/{i}/delete", text="刪除"), LI), (views(path="/doc/{i}/edit", text="編輯"), LI), (views(path="#/doc/{i}"), LI),
+])
+def test_the_demonstrated_action_is_still_pressed(make, web, page, css):  # noqa: F811
+    make(page, [], [])
+    choice = offer(web.item_choices([web.locate(Cues(css=css)).element.ref]))
+    assert len(web.items_in_set((choice.preselected or choice.choices[0][1]).saved())) == 5
+
+
+def test_a_row_that_is_a_link_gets_the_choices(make, web):  # noqa: F811
+    """整列就是一個連結（卡片）：一樣列得出組合，不退回舊做法。"""
+    make(whole_rows(), [], [])
+    choice = offer(web.item_choices([web.locate(Cues(css="a.doc:first-child b")).element.ref]))
+    assert choice.preselected and choice.preselected.count == 5
