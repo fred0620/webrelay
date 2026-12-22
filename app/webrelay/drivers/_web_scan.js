@@ -1157,16 +1157,19 @@
   };
   // 名稱的位置上寫著「上傳」「還原」：這一列還沒有東西，那是別的按鈕。
   // CHANGES 會改資料，後面接著名稱（「刪除丙方」）也算；LOOKS 只是看或拿，要整個字都是才算。
-  const CHANGES = "重新上傳|補上傳|上傳|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|退回|核准|駁回|驳回|作廢|作废|廢止|停用|" +
+  const CHANGES = "重新上傳|補上傳|上傳|補登|補正|補件|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|退回|核准|駁回|驳回|作廢|作废|廢止|停用|" +
     "upload|delete|remove|undo|restore|recall|cancel|edit|modify|approve|reject|withdraw|revoke|void|discard|archive|disable";
-  const LOOKS = "新增|新建|建立|加入|補件|登入|送出|提交|申請|同意|簽核|審核|批准|否決|歸檔|封存|轉派|指派|列印|打印|匯出|导出|下載|下载|檢視|查看|瀏覽|預覽|開啟|複製|啟用|" +
+  const LOOKS = "新增|新建|建立|加入|登入|送出|提交|申請|同意|簽核|審核|批准|否決|歸檔|封存|轉派|指派|列印|打印|匯出|导出|下載|下载|檢視|查看|瀏覽|預覽|開啟|複製|啟用|" +
     "確認|完成|結案|處理|再次購買|add|create|new|attach|login|log in|sign in|submit|accept|decline|assign|print|export|download|view|open|preview|copy|enable|confirm|close|reorder|details?";
   const DOING = new RegExp(`^(${CHANGES}|${LOOKS})\\s*(檔案|档案|文件|附件|資料|訂單|此筆|a |the )*\\s*(files?|documents?|attachments?|items?|orders?)?$`, "i");
   const FIRST_WORD = new RegExp(`^(${CHANGES})(?![a-z])`, "i");
   const LAST_WORD = /(刪除|删除|移除|撤回|撤銷|撤销|作廢|作废|還原|还原)$/;
+  // 「＋ 上傳」「請上傳」「點此上傳」都是上傳
+  const sayOf = (text) => squash(text || "").replace(/^[^a-z\d\u3400-\u9fff]+/i, "").replace(/^(請點此|點此|點我|請|click to |please )\s*/i, "").trim();
+  const isDoing = (el) => DOING.test(sayOf(rawText(el)));
   const verbOf = (el) => {                   // 名稱裡帶著的動作：「刪除丙方」、「Delete Acme」
     for (const text of [rawText(el), el.getAttribute("aria-label"), el.getAttribute("title")]) {
-      const word = squash(text || "").trim();
+      const word = sayOf(text);
       const hit = word.match(FIRST_WORD) || word.match(LAST_WORD);
       if (hit) return hit[0].toLowerCase();
     }
@@ -1186,26 +1189,38 @@
   };
   const fileLike = (el) => FILE_END.test(squash(rawText(el)).match(FILE_NAME)?.pop() || "");
   const saves = (el) => !!el.closest("[download]");
-  // 按下去會到哪裡，不含這一筆自己的編號與名稱：/doc/3 → /doc/#，/doc/3/delete → /doc/#/delete。
-  // 不看文字，沒聽過的動作也分得出來。
-  const goesTo = (el) => {
+  // 連結裡寫著的動作：/doc/3/delete、?action=purge、deleteDoc(3)。文字看不出來時靠它。
+  // 只看動作字，網址其他地方不同（小考和講義、多一個參數）都不算。
+  const LINK_DOES = /^(delete|del|remove|rm|purge|destroy|erase|upload|edit|modify|cancel|revoke|reject|approve|void|withdraw|restore|undo|recall|discard|archive|disable|deactivate)$/;
+  const wordsIn = (name) => name.replace(/\.[a-z]+$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ");
+  const linkOf = (el) => {                   // {does: 動作字, web: 是不是一般的網址}
     const link = el.closest("a[href]");
-    const call = (code) => (code || "").match(/[\w$.]+(?=\s*\()/)?.[0] || "";
     const where = link ? link.getAttribute("href").trim() : "";
-    if (!link || /^(#|javascript:)/i.test(where)) return `call ${call(where) || call(el.getAttribute("onclick"))}`;
-    let url;
-    try { url = new URL(link.href); } catch { return ""; }
-    if (!/^https?:$/.test(url.protocol)) return url.protocol;
-    const parts = url.pathname.split("/").map((x) => (!x || /^[a-z_]{2,}(\.(php|aspx?|jsp|do))?$/i.test(x) ? x.toLowerCase() : "#"));
-    const said = [...url.searchParams].map(([k, v]) => (/^(action|act|do|op|cmd|mode|method|task|func|type)$/i.test(k) ? `${k}=${v}` : k)).sort();
-    return `${url.host}${parts.join("/")}?${[...new Set(said)].join("&")}`;
+    const call = (code) => ((code || "").match(/[\w$]+(?=\s*\()/)?.[0] || "");
+    let names = [call(where.startsWith("javascript:") ? where.slice(11) : ""), call(el.getAttribute("onclick"))], web = false;
+    if (link && where && !/^(#|javascript:)/i.test(where)) {
+      try {
+        const url = new URL(link.href);
+        web = /^https?:$/.test(url.protocol);
+        if (web) {
+          names = names.concat(url.pathname.split(";")[0].split("/"));      // 有連字號的是文章名稱（cancel-policy），整段比對就不會誤認
+          for (const [k, v] of url.searchParams) names.push(k, /^(action|act|do|op|cmd|mode|method|task|func)$/i.test(k) ? v : "");
+        }
+      } catch { /* 不是網址 */ }
+    }
+    return { web, does: [...new Set(names.flatMap(wordsIn).filter((w) => LINK_DOES.test(w)))] };
   };
   // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
   const slotOf = (row, act, ctx) => {
     const root = cellOf(row, act.col);
     if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
-    const other = (el) => (act.named && (DOING.test(squash(rawText(el))) || (verbOf(el) && !(act.verbs || []).includes(verbOf(el))))) || (act.file && !fileLike(el)) || (act.saves && !saves(el)) ||
-      (act.link && goesTo(el) !== act.link);
+    const other = (el) => {
+      const link = linkOf(el), verb = verbOf(el);
+      if (link.does.some((w) => !(act.does || []).includes(w))) return true;
+      // 「取消訂單作業須知」連到一般的網址、裡面沒有動作：是名稱
+      if (act.named && (isDoing(el) || (verb && !(act.verbs || []).includes(verb) && !(act.web && link.web)))) return true;
+      return (act.file && !fileLike(el)) || (act.saves && !saves(el));
+    };
     const pool = poolOf(root, act.pool).filter((el) => !act.not.includes(keyOf(el, row, ctx)));
     if (pool.length !== act.count) return null;
     const el = follow(root, act.parts);
@@ -1241,21 +1256,19 @@
     const slot = hits.length ? slotOf(row, act, ctx) : null;
     return hits.includes(slot) ? slot : null;
   };
-  const actSpec = (all, clicked, more = []) => {
-    const act = chooseAct(all, clicked, more);
-    if (!act || act.by === "row" || act.by === "cell" || act.hint) return act;
+  const actSpec = (all, clicked, more = [], asName = false) => {
+    const act = chooseAct(all, clicked, more, asName);
+    // 檔案種類只看按鈕（「PDF：下載」）。項目名稱不看：選了整排，下週的投影片也要；只要 PDF 有另外的選項
+    if (!act || act.by !== "label" || act.hint) return act;
     const ctx = contextOf(all);
-    const kinds = new Set(), links = new Set();
+    const kinds = new Set();
     for (const row of all.slice(0, 400)) {
       const el = pickOne(row, act, ctx);
-      if (el) { kinds.add(kindOf(el, row, ctx)); links.add(goesTo(el)); }
+      if (el) kinds.add(kindOf(el, row, ctx));
     }
-    const out = { ...act };
-    if (kinds.size === 1 && !kinds.has("")) out.kind = [...kinds][0];
-    if (act.by === "name" && links.size === 1 && !/^(call )?$/.test([...links][0])) out.link = [...links][0];   // 每一列都到同一種地方才算數
-    return out;
+    return kinds.size === 1 && !kinds.has("") ? { ...act, kind: [...kinds][0] } : act;
   };
-  const chooseAct = (all, clicked, more) => {
+  const chooseAct = (all, clicked, more, asName) => {
     const target = clicked.closest(ACTIONS) || clicked;
     const rows = all.filter((r) => r.contains(target) || !all.some((o) => o !== r && r.contains(o)));
     const row = rows.filter((r) => r.contains(target)).pop();                // 巢狀時是最裡面那一列
@@ -1315,10 +1328,15 @@
       !target.contains(x.node) && (x.node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING));
     // 示範的就是「核准」這種動作，或是名稱後面一顆寫著短字的按鈕：每一列都不同也只認這一種
     const raw = squash(rawText(target));
-    const doing = DOING.test(key) || DOING.test(raw) || (titled && target.matches("button,input,[role=button]") && !fileLike(target) &&
-      (/^[\u3400-\u9fff]{1,4}$/.test(raw) || /^[a-z]+$/i.test(raw)));
-    if (key !== NAME && !numbered && !also.length && (doing || (titled && (at.size * 2 <= said.length || main))) &&
-      !(main && plain(main[0]) === plain(key))) return asLabel();
+    const doing = DOING.test(key) || isDoing(target);
+    // 名稱後面一顆寫著短字的按鈕，每一列都不同：可能是沒聽過的動作（會簽、催辦），也可能是客戶名稱。
+    // 別列多半是動作就當動作；看不出來時兩種都列，讓使用者選
+    const others = some.map(place).filter((el) => el && el !== target);
+    const actions = others.filter(isDoing).length * 2 >= others.length && others.length > 0;
+    const short = titled && target.matches("button,input,[role=button]") && !fileLike(target) && (/^[\u3400-\u9fff]{1,4}$/.test(raw) || /^[a-z]+$/i.test(raw));
+    const maybe = short && !doing && !actions;
+    if (key !== NAME && !numbered && !also.length && (doing || (titled && actions) || (maybe && !asName) || (titled && (at.size * 2 <= said.length || main))) &&
+      !(main && plain(main[0]) === plain(key))) return { ...asLabel(), ...(maybe && at.size * 2 > said.length && !main ? { maybe: true } : {}) };
     const words = key === NAME || numbered ? [] : also.length && (often >= 2 || doing) ? [key, ...also]
       : main ? [...new Set([main[0], key])]                                 // 多數寫「下載」，示範的這一筆寫「已下載」
       : at.size * 2 <= said.length && repeated.includes(key) ? repeated : [];
@@ -1332,12 +1350,14 @@
     // 這個 class 在示範的列裡是不是只有它有：是的話，前面多了徽章也認得出來
     const steady = base.classes.filter((c) => !CHANGING.test(c));
     base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
-    base.named = !DOING.test(raw);
+    base.named = !doing;
+    base.does = [...new Set([linkOf(target), ...more.map(linkOf)].flatMap((x) => x.does))];
+    base.web = linkOf(target).web;
     base.verbs = [target, ...more.map((el) => el.closest(ACTIONS) || el)].map(verbOf).filter(Boolean);
     const here = some.map(place).filter(Boolean);
     const most = (test) => test(target) && here.filter(test).length * 5 >= here.length * 3;
-    base.file = most(fileLike) && here.every((el) => fileLike(el) || DOING.test(squash(rawText(el))));
-    base.saves = most(saves) && here.every((el) => saves(el) || DOING.test(squash(rawText(el))));
+    base.file = most(fileLike) && here.every((el) => fileLike(el) || isDoing(el));
+    base.saves = most(saves) && here.every((el) => saves(el) || isDoing(el));
     if (words.includes(key)) return { by: "words", ...base, texts: words, not, count };
     return { by: "name", ...base, not, count };
   };
@@ -1379,14 +1399,17 @@
     const order = new Map();
     const idOf = (el) => { if (!order.has(el)) order.set(el, order.size); return order.get(el); };
     const m = metrics();
-    return arg.sets.map((set) => {
-      const act = actSpec(setRows(set), clicked, more);
-      if (!act) return null;
+    const summary = (set, act) => {
       const { items, missing } = setEntries({ ...set, act }, m);
       const texts = items.slice(0, 5).map((x) => flat(rawText(x.el)));
       const plain = texts.every(Boolean) && new Set(texts).size === texts.length;
       return { act, count: items.length, missing: missing.length, same: items.map((x) => idOf(x.el)).join(","),
         sample: plain ? texts : items.slice(0, 5).map((x) => flat(x.rowNode.innerText || texts[0]).slice(0, 80)) };
+    };
+    return arg.sets.map((set) => {
+      const act = actSpec(setRows(set), clicked, more);
+      if (!act) return [];
+      return act.maybe ? [summary(set, act), summary(set, actSpec(setRows(set), clicked, more, true))] : [summary(set, act)];
     });
   }
   if (mode === "setCount") {

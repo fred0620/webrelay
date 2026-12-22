@@ -10,7 +10,6 @@ pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 from test_item_choices import make  # noqa: F401
 from test_item_steps import web  # noqa: F401
 from test_web_collect import query_site  # noqa: F401
-from webrelay.contracts.driver import NotFound
 from webrelay.contracts.model import Cues
 from webrelay.rules import describe, offer
 
@@ -90,8 +89,6 @@ PAGES["操作欄每列不同，示範的是少數"] = (
     ul(lambda i, n: f"<b>Order {'ABCDE'[i]}</b> " + a("Delete" if i in (0, 3) else "Edit", f"D{i}", "btn")), LI, ["D0", "D3"])
 PAGES["操作欄每列都不同"] = (
     ul(lambda i, n: f"<b>訂單{n}</b> " + a(["核准", "退回", "刪除", "撤回", "駁回"][i], f"D{i}", "btn")), LI, ["D0"])
-PAGES["操作欄每列都不同，沒有聽過的字"] = (
-    ul(lambda i, n: f"<b>訂單{n}</b> " + a(["會簽", "加簽", "催辦", "抽單", "結轉"][i], f"D{i}", "btn", "role=button")), LI, ["D0"])
 PAGES["操作欄每列都不同，沒有名稱"] = (
     ul(lambda i, n: f"<b>100{i}</b> " + a(["Approve", "Reject", "Delete", "Recall", "Void"][i], f"D{i}", "btn")), LI, ["D0"])
 PAGES["標題像動作但不是"] = (
@@ -254,12 +251,15 @@ def linked(change=lambda i, n: None, path="/doc/{i}"):
 
 
 @pytest.mark.parametrize("path, other, left", [
-    ("/doc/{i}", "/doc/2/purge", 1), ("/doc/{i}", "/purge/2", 1), ("/view?id={i}", "/view?id=2&confirm=1", 1),
-    ("/do?action=view&id={i}", "/do?action=purge&id=2", 1), ("javascript:show({i})", "javascript:purge(2)", 1),
-    ("/doc/{i}", "/doc/9981", 0), ("/files/{n}.pdf", "/files/new-name.docx", 0), ("/view?id={i}", "/view?id=77", 0),
+    ("/doc/{i}", "/doc/2/purge", 1), ("/doc/{i}", "/deleteDoc.do?id=2", 1), ("/view?id={i}", "/view?id=2&action=remove", 1),
+    ("javascript:show({i})", "javascript:doDelete(2)", 1),
+    # 網址不同但不是別的動作：新項目、另一種教材、多一個參數、文章名稱裡剛好有 cancel
+    ("/doc/{i}", "/doc/9981", 0), ("/files/{n}.pdf", "/files/new-name.docx", 0), ("/view?id={i}", "/view?id=2&page=2&new=1", 0),
+    ("/mod/resource/view?id={i}", "/mod/quiz/view?id=2", 0), ("/posts/q{i}-report", "/posts/cancel-policy", 0),
+    ("/view.do;jsessionid=8F2A?id={i}", "/view.do?id=2", 0),
 ])
-def test_a_link_that_goes_somewhere_else_is_left_out(make, web, query_site, path, other, left):  # noqa: F811
-    """文字看不出是別的動作（沒聽過的字）時，看連結通往哪裡。編號和檔名不同不算。"""
+def test_only_an_action_in_the_link_is_left_out(make, web, query_site, path, other, left):  # noqa: F811
+    """文字看不出是別的動作時，看連結裡有沒有動作字。"""
     make(linked(path=path), [], [])
     chosen = offer(web.item_choices([web.locate(Cues(css="li:first-child a")).element.ref])).preselected
     query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + linked(lambda i, n: ("清檔丙", other) if i == 2 else None, path)
@@ -268,19 +268,54 @@ def test_a_link_that_goes_somewhere_else_is_left_out(make, web, query_site, path
     assert web.items_left["missing"] == left
 
 
+@pytest.mark.parametrize("words", [
+    ["採購作業辦法", "取消訂單作業須知", "核准函範本", "停用帳號清單", "發票作廢"],
+    ["Travel policy", "Edit guidelines", "Archive 2025", "Cancel policy", "Expense policy"],
+])
+def test_titles_that_start_with_an_action(make, web, words):  # noqa: F811
+    make(linked(lambda i, n: (words[i], f"/doc/{i}")), [], [])
+    assert len(web.items_in_set(offer(web.item_choices([web.locate(Cues(css="li:first-child a")).element.ref])).preselected.saved())) == 5
+
+
+def customers(words, third=None):
+    return table(lambda i, n: f"<td>PO-{'ABCDE'[i]}</td><td><button>{third if third and i == 2 else words[i]}</button></td><td></td>")
+
+
+@pytest.mark.parametrize("words", [NAMES, ["Acme", "Globex", "Initech", "Umbrella", "Hooli"], ["會簽", "加簽", "催辦", "抽單", "結轉"]])
+def test_short_buttons_may_be_names_or_actions(make, web, words):  # noqa: F811
+    """看不出是客戶名稱還是動作：兩種都列，不預選。再點一個以後就是名稱。"""
+    make(customers(words), [], [])
+    refs = [web.locate(Cues(css=f"tbody tr:nth-of-type({i}) button")).element.ref for i in (1, 2)]
+    choice = offer(web.item_choices(refs[:1]))
+    assert choice.preselected is None and sorted(x.count for _, x in choice.choices) == [1, 5]
+    assert max(x.count for _, x in offer(web.item_choices(refs)).choices) == 5
+
+
+@pytest.mark.parametrize("third", ["＋ 上傳", "+ Upload", "請上傳", "補登"])
+def test_an_upload_button_with_a_sign(make, web, query_site, third):  # noqa: F811
+    words = [n + "報價合約" for n in NAMES]
+    make(customers(words), [], [])
+    chosen = offer(web.item_choices([web.locate(Cues(css="tbody tr:first-child button")).element.ref])).choices[0][1]
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + customers(words, third)
+    web.page.reload()
+    assert len(web.items_in_set(chosen.saved())) == 4 and web.items_left["missing"] == 1
+
+
+def test_whole_list_includes_a_new_file_type(make, web, query_site):  # noqa: F811
+    """選了整排：這週都是 PDF，下週多一份投影片也要。"""
+    def page(third):
+        return ul(lambda i, n: a(icon("file-" + (third if i == 2 else "pdf")) + f" 第{n}講義", f"D{i}"))
+
+    make(page("pdf"), [], [])
+    chosen = offer(web.item_choices([web.locate(Cues(css=LI)).element.ref])).preselected
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + page("powerpoint")
+    web.page.reload()
+    assert len(web.items_in_set(chosen.saved())) == 5
+
+
 def test_another_action_can_be_added_when_every_row_differs(make):  # noqa: F811
     words = ["核准", "退回", "刪除", "撤回", "駁回"]
     b = make(ul(lambda i, n: f"<b>訂單{n}</b> " + a(words[i], f"D{i}", "btn")), [LI, "li:nth-of-type(2) a"],
              ["其他", "再點一個也要的", "這一排共 2 個", "對", "全部自動做"])
     b.build()
     assert b.run() == ["D0", "D1"]
-
-
-def test_all_links_changed_means_a_redesign(make, web, query_site):  # noqa: F811
-    """每一列都到新的地方，是網站改版：請使用者重新指，不是說沒有項目。"""
-    make(linked(), [], [])
-    chosen = offer(web.item_choices([web.locate(Cues(css="li:first-child a")).element.ref])).preselected
-    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + linked(path="/v2/papers/{i}")
-    web.page.reload()
-    with pytest.raises(NotFound):
-        web.items_in_set(chosen.saved())
