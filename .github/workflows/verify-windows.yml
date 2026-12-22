@@ -14,7 +14,7 @@ jobs:
         channel: [chrome, msedge]
     env:
       WEBRELAY_VERIFY_CHANNEL: ${{ matrix.channel }}
-      PYTHONPATH: tests
+      PYTHONPATH: "tests;app"
     steps:
       - uses: actions/checkout@v4
         with:
