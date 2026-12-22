@@ -349,6 +349,7 @@ def test_never_presses_another_button_in_the_row(make, name, html, click, expect
     b.build()
     line = "有 1 列認不出要按哪一個，沒有列進來。"
     assert (line in b.asked[-2][0]) == said
+    assert "第 1 個" not in b.asked[-2][0]       # 每一列都叫「下載」時，用那一列的名稱稱呼
     b.said.clear()
     assert b.run() == expected
     assert (line in b.said) == said

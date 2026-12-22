@@ -1142,6 +1142,7 @@
     const not = [...new Set(others.map((el) => [el, squash(rawText(el))]).filter(([el, t]) => t && said(el, t)).map(([, t]) => t))];
     return { by: "name", tag: tagOf(target), classes: [...stableClasses(target)], parts: relPath(root, target), col, not: not.slice(0, 20) };
   };
+  const SKIP_TEXT = /^(script|style|noscript|template|title)$/i;
   const setRows = (set) => window.__webrelayCollect.queryAllDeep(set.row).filter(window.__webrelayCollect.isDataRow);
   const setEntries = (set, m) => {
     const rows = setRows(set);
@@ -1265,6 +1266,17 @@
           for (let c = 0; c < r.cells.length; c++) cells.push(trimLabel(fastText(r.cells[c])));
           items[i].row = cells;
         }
+      }
+    }
+    if (arg.set && hasDupOrEmpty) {          // 每一列都叫「下載」：把那一列的各段文字給上層挑一段來稱呼
+      for (let i = 0; i < found.items.length; i++) {
+        const words = [];
+        const walker = document.createTreeWalker(found.items[i].rowNode, NodeFilter.SHOW_TEXT);
+        while (words.length < 8 && walker.nextNode()) {
+          const word = clean(walker.currentNode.data);
+          if (word && !SKIP_TEXT.test(walker.currentNode.parentElement.tagName)) words.push(word);
+        }
+        items[i].row = words;
       }
     }
     // Batch DOM writes AFTER all reads to avoid layout thrashing

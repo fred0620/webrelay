@@ -1226,6 +1226,8 @@ class WebDriver:
         elements = self._items_to_elements(saved["items"].get("frame"), data, by_frame=True)
         shown = [k for k, v in saved["items"]["fields"].items() if v.get("attr") not in ("href", "src")]
         rows = [[" ".join(values[item["at"]].get(k, "").split())[:80] for k in shown] for item in data["items"]]
+        width = min((len(item.get("row") or []) for item in data["items"]), default=0)
+        rows = [[*(item.get("row") or [])[:width], *row] for item, row in zip(data["items"], rows)]
         keys = [str(item.get("key") or "") for item in data["items"]]
         groups = [values[item["at"]].get(GROUP_FIELD, "") for item in data["items"]]
         labels = logic.item_labels(keys, rows)
