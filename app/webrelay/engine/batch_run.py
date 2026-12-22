@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from .repeats import LIMIT as SAME_LIMIT, Repeats, digest, file_digest
+from .repeats import LIMIT as SAME_LIMIT, SUSPECT, Repeats, digest, file_digest
 from ..contracts.batch import (
     BatchDriver, CollectedBatch, Condition, When, walk_actions,
     BatchFlow,
@@ -596,6 +596,8 @@ class BatchRunner:
         if not repeats.suspicious:
             return None
         message = f"連續 {SAME_LIMIT} 筆的內容都一樣（{note}）。步驟可能沒有跟著換到下一筆，請檢查後再繼續。"
+        if any(getattr(r, "files", None) for r, _ in repeats.held):
+            message += f"停下來的話，這幾筆的檔案會移到「{SUSPECT}」。"
         if self._on_same_content and self._on_same_content(message):
             self._repeat_ok.add(level)
             repeats.release()
@@ -616,23 +618,42 @@ class BatchRunner:
             for key, status in queue:
                 self._history_record(self._flow.id, key, status)
 
-    def _redo(self, repeats, message, save):
+    def _redo(self, repeats, message, save, output_dir):
         """停下來時，內容可疑的這幾筆改成待重做，不寫歷史；續跑時整筆重來，不沿用檔案與內層清單。"""
-        def reset(result):
+        moved = {}
+
+        def aside(name):
+            # 內容可疑的檔案不能留在正確的檔名上；移到旁邊，不刪除
+            if name not in moved:
+                source = output_dir / name
+                folder = (output_dir / SUSPECT / name).parent
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    target = unique_path(folder, source.name)
+                    os.replace(source, target)
+                    moved[name] = target.relative_to(output_dir).as_posix()
+                except OSError:             # 使用者可能正開著這個檔案
+                    self._warnings.append("有檔案內容可疑但移不開，請自行確認")
+                    moved[name] = name
+            return moved[name]
+
+        def reset(result, recorded):
+            if recorded and result.status == "ok":
+                self._queue.append((history_key(result.levels, result.path or [result.key]), "failed"))
             result.status, result.reason = "pending", message
+            result.files = [aside(f) for f in result.files]
             for rows in result.children.values():
                 for row in rows:
-                    reset(row)
+                    reset(row, recorded and bool(row.levels))
                     if row.levels:
                         save(replace(row, downloads={}, children={}, prints={}))
 
-        held = [result for result, _ in repeats.held]
-        repeats.held = []
-        for result in held:
-            reset(result)
+        held, repeats.held = repeats.held, []
+        for result, record in held:
+            reset(result, record is None)       # 沿用上次結果的，歷史已經寫過，要蓋掉
             self._journal.forget(result.levels, result.path)
             save(replace(result, downloads={}, children={}, prints={}))
-        return held
+        return [result for result, _ in held]
 
     def _confirm(self, count):
         if not self._threshold or count <= self._threshold:
@@ -775,7 +796,7 @@ class BatchRunner:
                 results.append(result)
                 parent.files.extend(result.files)
                 if message:
-                    self._redo(repeats, message, self._journal.save)
+                    self._redo(repeats, message, self._journal.save, output_dir)
                     raise _Paused(message)
                 failures = failures + 1 if executed and result.status == "failed" else 0
                 if failures >= self._flow.run.stop_after_failures:
@@ -1483,7 +1504,7 @@ class BatchRunner:
             if message:
                 save = self._journal.save if self._multi else lambda result: _append_jsonl(items_path, result)
                 again = [r.status for r, _ in repeats.held]
-                redo = self._redo(repeats, message, save)
+                redo = self._redo(repeats, message, save, output_dir)
                 summary.ok -= again.count("ok")
                 summary.partial -= again.count("partial")
                 if again.count("ok"):

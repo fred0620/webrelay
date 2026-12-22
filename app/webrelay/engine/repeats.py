@@ -9,6 +9,7 @@ import json
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+SUSPECT = "_待確認"    # 內容可疑的檔案移到輸出資料夾的這裡
 LIMIT = 3       # 連續這麼多筆一樣就停下來問
 
 

@@ -153,7 +153,7 @@ class WebCollectDriver:
     _group_of: dict = {}
 
     def __init__(self, web_driver: Any, *, attached_prefer_click: bool = True):
-        self._group_of: dict[tuple[str, ...], str] = {}
+        self._window: list[tuple[tuple[str, ...], str]] = []
         self._web = web_driver
         self._stop = None
         self._attached_prefer_click = attached_prefer_click
@@ -678,7 +678,7 @@ class WebCollectDriver:
             option = ItemSet(
                 row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
                 group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
-                unit=raw["unit"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
+                unit=raw["unit"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
             # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
             level = Level(name="", items=option.items(), pick=option.pick())
             option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
@@ -701,7 +701,8 @@ class WebCollectDriver:
                 [spec.row or "", fields_payload, offset, BATCH_LIMIT],
             )
             rows = list(data.get("rows") or [])
-            self._carry_groups(rows, spec)
+            if not offset:
+                self._carry_groups(rows, spec)
             total = int(data.get("total", 0))
             if not rows and offset == 0:
                 yield CollectedBatch(rows=[], page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
@@ -714,21 +715,25 @@ class WebCollectDriver:
                 return
 
     def _carry_groups(self, rows: list[dict[str, str]], spec: ItemsSpec) -> None:
-        """虛擬清單往下捲後，組名那一列已不在網頁裡。用看過的項目認出是哪一組，後面連著的就是同一組。
+        """虛擬清單往下捲後，組名那一列已不在網頁裡。用和上一個畫面重疊的那幾列，接續原來的組名。
 
-        只靠連結認，因為不同組可能有同名的項目。認不出來就留白，之後列為無法判斷。
+        只比對連續的位置，不靠單一連結或名稱認：同一份文件可能列在兩組裡。接不上就留白，之後列為無法判斷。
         """
-        if spec.group is None or not (spec.more and spec.more.scroll):
+        if spec.group is None or not spec.group.before or not (spec.more and spec.more.scroll):
             return
-        links = [k for k, v in spec.fields.items() if v.attr == "href"]
-        last = ""
-        for row in rows:
-            link = tuple(row.get(k, "") for k in links if row.get(k) and not row[k].endswith("#"))
-            if not row[GROUP_FIELD]:
-                row[GROUP_FIELD] = self._group_of.get(link, "") if link in self._group_of else last
-            last = row[GROUP_FIELD]
-            if last and link:
-                self._group_of[link] = last
+        now = [tuple(v for k, v in row.items() if k != GROUP_FIELD) for row in rows]
+        blank = next((i for i, row in enumerate(rows) if row[GROUP_FIELD]), len(rows))
+        if blank:
+            old = self._window
+            for size in range(min(len(old), len(now)), 1, -1):      # 至少重疊兩列才算接得上
+                if [x for x, _ in old[-size:]] == now[:size]:
+                    # 組名都在後面，所以開頭留白的這幾列是同一組
+                    names = {group for _, group in old[-size:][:blank]}
+                    if len(names) == 1:
+                        for row in rows[:blank]:
+                            row[GROUP_FIELD] = next(iter(names))
+                    break
+        self._window = [(x, row[GROUP_FIELD]) for x, row in zip(now, rows)]
 
     def _row_key(self, row: dict[str, str], spec: ItemsSpec) -> str:
         if spec.key:
@@ -740,7 +745,7 @@ class WebCollectDriver:
         self._spec = spec
         self._keys = []
         self._locations = {}
-        self._group_of = {}
+        self._window = []
         scope = self._target_frame(self.page, spec.frame)
         self._first_url = scope.url
         for batch in self._collect_batches(spec, on_timeout=on_timeout):
@@ -821,7 +826,8 @@ class WebCollectDriver:
                             [spec.row or "", fields_payload, off, BATCH_LIMIT],
                         )
                         probe_rows = probe.get("rows") or []
-                        self._carry_groups(probe_rows, spec)
+                        if not off:
+                            self._carry_groups(probe_rows, spec)
                         probe_total = int(probe.get("total", 0))
                         for r in probe_rows:
                             rk = self._row_key(r, spec)

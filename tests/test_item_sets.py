@@ -10,7 +10,7 @@ pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 
 from item_pages import ALL_WEEKS, PAGES, WEEK_NAMES, WEEKS
 from test_web_collect import collector, demo_url  # noqa: F401
-from webrelay.contracts.batch import BatchFlow, Item
+from webrelay.contracts.batch import BatchFlow, FieldSpec, GroupSpec, Item
 from webrelay.engine.batch_run import BatchRunner
 from webrelay.rules import dump_yaml, evaluate_pick, offer, validate
 
@@ -272,24 +272,77 @@ def test_rows_without_a_group_name_are_not_dropped_silently(collector):
     assert len(picked.selected) == 2 and not picked.undecided
 
 
-def test_virtual_list_keeps_the_group_after_its_heading_is_gone(collector):
+def _virtual(collector, rows, size=16):
+    """只畫出看得到的那一段。rows：("h", 組名) 或 ("p", 名稱, 連結)。"""
     collector.page.set_content("""<div id=box style="height:200px;overflow:auto;position:relative"><div id=pad></div></div>""")
-    collector.page.evaluate("""() => {
-        const all = [];
-        for (const [g, n] of [["甲", 5], ["乙", 30], ["丙", 30]]) {
-          all.push(`<h2 style="height:20px;margin:0">${g}</h2>`);
-          for (let i = 0; i < n; i += 1) all.push(`<p class=item style="height:20px;margin:0"><a href="/${g}${i}">${g}${i}</a></p>`);
-        }
+    collector.page.evaluate("""([rows, size]) => {
+        const all = rows.map(([t, name, href]) => t === "h" ? `<h2 style="height:20px;margin:0">${name}</h2>`
+          : `<p class=item style="height:20px;margin:0"><a href="${href}">${name}</a></p>`);
         const draw = () => {
           const from = Math.max(0, Math.floor(box.scrollTop / 20) - 2);
           pad.style.cssText = `height:${all.length * 20 - from * 20}px;padding-top:${from * 20}px`;
-          pad.innerHTML = all.slice(from, from + 16).join("");
+          pad.innerHTML = all.slice(from, from + size).join("");
         };
         box.addEventListener("scroll", draw); draw();
-    }""")
+    }""", [rows, size])
+
+
+def _rows(**groups):
+    return [r for g, n in groups.items() for r in [("h", g), *(("p", f"{g}{i}", f"/{g}{i}") for i in range(n))]]
+
+
+def test_virtual_list_keeps_the_group_after_its_heading_is_gone(collector):
+    _virtual(collector, _rows(甲=5, 乙=30, 丙=30))
     picked, rows = _picked(collector, _grouped_flow("more: {scroll: true}"))
     assert len(rows) == 65 and all(r["組別"] == r["名稱"][0] for r in rows)
     assert len(picked.selected) == 30 and not picked.undecided
+
+
+@pytest.mark.parametrize("at", [14, 16, 22, 29])
+def test_same_link_in_two_groups_does_not_move_the_group(collector, at):
+    """同一份講義列在兩組：後面的項目不能跟著變成前一組。"""
+    rows = _rows(甲=30, 乙=30, 丙=30)
+    rows[5] = ("p", "共用", "/shared")
+    rows[32 + at] = ("p", "共用", "/shared")
+    _virtual(collector, rows)
+    _, got = _picked(collector, _grouped_flow("more: {scroll: true}"))
+    assert len(got) == 89                       # 共用的那筆辨認欄相同，只算一次
+    assert all(r["組別"] == r["名稱"][0] for r in got if r["名稱"] != "共用")
+
+
+def test_box_without_a_heading_stays_blank(collector):
+    collector.page.set_content("".join(f"<section class=g>{h}<p class=item><a href=/{n}>{n}</a></p></section>"
+                                       for n, h in (("甲0", "<h2>甲</h2>"), ("沒標題", ""), ("丙0", "<h2>丙</h2>"))))
+    flow = _grouped_flow("more: {scroll: true}", where="pick: {mode: all}")
+    flow.items.group = GroupSpec(css="section.g", name=FieldSpec(css="h2"))
+    _, rows = _picked(collector, flow)
+    assert [r["組別"] for r in rows] == ["甲", "", "丙"]
+
+
+@pytest.mark.parametrize("match, name, status", [("any", "續1", "selected"), ("any", "別的", "undecided"),
+                                                   ("all", "續1", "undecided"), ("all", "別的", "excluded")])
+def test_blank_group_follows_the_match_rule(match, name, status):
+    flow = _grouped_flow(where=f"pick: {{mode: rules, match: {match}, where: [{{field: 組別, op: is, value: 乙}}, "
+                               f"{{field: 名稱, op: is, value: {name}}}]}}")
+    picked = evaluate_pick([Item(0, {"名稱": "續1", "連結": "https://x/1", "組別": ""})], flow)
+    assert len(getattr(picked, status)) == 1
+
+
+def test_similar_but_different_rows_are_asked(collector):
+    """商品裡夾著廣告，只共用一個版面 class：不能自己決定全部都要。"""
+    html = "<div>" + "".join(f"<div class='col {'banner' if i in (2, 6) else 'product'}'><a href=/{i}>品{i}</a></div>" for i in range(9)) + "</div>"
+    asked = offer(_all_match(collector, html, ".product a"))
+    assert asked.preselected is None and {o.count for _, o in asked.choices} >= {7, 9}
+
+
+def test_a_question_called_group_is_fine_without_groups():
+    data = {"webrelay": 1, "id": "k3v9q2m7x4pd", "system": "web", "start": {"url": "https://example.com/list"},
+            "inputs": {"組別": {"label": "哪一組？"}},
+            "items": {"from": "page", "row": "li", "fields": {"名稱": {"css": "a"}}, "key": ["名稱"]},
+            "each": [{"read": {"內容": {"css": "p"}}}]}
+    assert isinstance(validate(dump_yaml(data)), BatchFlow)
+    data["items"]["group"] = {"css": "div", "name": {"css": "h2"}}
+    assert isinstance(validate(dump_yaml(data)), list)
 
 
 def test_inner_list_may_have_its_own_groups():

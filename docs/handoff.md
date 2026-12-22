@@ -18,7 +18,7 @@
 - 候選組合與計分在 `app/webrelay/drivers/_web_items.js`，權重都在檔案開頭。要說的話與預選在 `rules/item_sets.py`。12 個測試頁與正確答案在 `tests/item_pages.py`，比對實際收集到的項目。
 - 組別、示範項目、規則 20（`engine/repeats.py`）、網頁紀錄（`_web_snapshot.js`、`model/snapshots.py`）見 `docs/contracts.md` 的 5c2 一節。
 - `infer_row` 給兩個以上範例時改用新排序，不同組的兩個項目不會再被當成「組」。
-- [PR #37](https://github.com/fred0620/webrelay/pull/37) 第一輪 code review 找到 20 點，已修 19 點並補測試；第 14 點（樣式表隱藏的範本列）維持原樣，原因寫在規格 §2.1。
+- [PR #37](https://github.com/fred0620/webrelay/pull/37) 兩輪 code review 共 27 點，已修 25 點並補測試。沒改的兩點寫在規格 §2.1：樣式表隱藏的範本列照舊收集；辨認欄含組別時，虛擬清單的列內操作會明確報錯。第二輪之後的修正還沒有另外複驗，請 Antigravity 驗收時特別看 `_carry_groups` 與 `_redo`。
 - **還沒做**：接到舊的建立流程畫面（`build.py`、`run.py`、`web.py`、`_web_scan.js` 要等 PR #36 合併）；規格 §2.2 的進階調整與改版後重新排序；只有內層元素 class 不同的圖示。新的回呼還沒有畫面會用，5d 才接。
 
 ## 0.5.0 目前進度（5b、5c 已合併，下一步 5c2）

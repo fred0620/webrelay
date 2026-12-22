@@ -223,6 +223,8 @@ def test_outer_step_not_following_is_caught_and_redone(tmp_path):
     for i, company in enumerate(fixed.results):
         got = [(tmp_path / "out" / f).read_text() for f in company.files]
         assert got == [f"{i}-Q1", f"{i}-Q2", f"{i}-Q3"]
+    files = [p.relative_to(tmp_path / "out") for p in (tmp_path / "out").rglob("*.pdf")]
+    assert len([f for f in files if f.parts[0] == "_待確認"]) == 6 and len(files) == 21      # 錯的移開，沒有刪掉
     assert len(history) == 20                       # 5 家＋15 份，各記一次
     assert _run_nested(tmp_path, _nested(lambda i: i), resume=True).ok == 5
 
@@ -261,6 +263,45 @@ each:
     result = BatchRunner(Home()).run(flow, run_id="u", runs_dir=tmp_path / "runs", output_dir=tmp_path / "out",
                                      input_rows=[{"代碼": str(i)} for i in range(6)])
     assert result.status == "stopped" and result.ok == 0
+
+
+def test_wrong_files_do_not_keep_the_right_name(tmp_path):
+    flow = _flow("- download: {css: a}")
+
+    class Named(Driver):
+        def download_item(self, action, folder, filename, *, item=None, **kw):
+            path = folder / f"文件{item.index}.pdf"
+            path.write_text(self.pages[item.index][2])
+            return path
+
+    def run(texts, **kw):
+        return BatchRunner(Named([("", "", t) for t in texts])).run(flow, run_id="w", runs_dir=tmp_path / "runs",
+                                                                    output_dir=tmp_path / "out", **kw)
+    first = run(["錯"] * 4)
+    assert first.status == "stopped" and "_待確認" in first.stop_reason
+    assert first.results[0].files == ["_待確認/文件0.pdf"]
+    assert not list((tmp_path / "out").glob("*.pdf"))
+    assert run(list("對些內容"), resume=True).ok == 4
+    assert [(tmp_path / "out" / f"文件{i}.pdf").read_text() for i in range(4)] == list("對些內容")
+
+
+def test_history_written_before_is_taken_back(tmp_path):
+    """前兩筆一樣、第三筆失敗；只重跑失敗的，第三筆也一樣：三筆都要重做，歷史也不能留著做完。"""
+    history = {}
+    options = {"history_record": lambda _id, key, status: history.update({key: status})}
+
+    class Third(Driver):
+        def read_fields(self, fields, **kw):
+            return super().read_fields(fields, **kw) if self.at < 2 or self.pages[2][1] else {}
+    good = ("https://x/a", "甲", "")
+    BatchRunner(Third([good, good, ("https://x/a", "", "")]), **options).run(
+        _flow(), run_id="h1", runs_dir=tmp_path / "runs", output_dir=tmp_path / "out")
+    assert sorted(history.values()) == ["failed", "ok", "ok"]
+    again = BatchRunner(Third([good] * 3), **options).run(
+        _flow(), run_id="h2", runs_dir=tmp_path / "runs", output_dir=tmp_path / "out",
+        rerun_failed_from=tmp_path / "runs/h1/items.jsonl")
+    assert again.status == "stopped" and again.ok == 0
+    assert set(history.values()) == {"failed"}
 
 
 def test_items_without_evidence_break_the_streak():

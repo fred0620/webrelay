@@ -61,6 +61,6 @@ def offer(sets: list[ItemSet]) -> Offer:
         return Offer("這裡找不到同一種的項目。改點清單裡別的地方試試看")
     first = sets[0]
     second = sets[1].probability if len(sets) > 1 else 0.0
-    if not first.unclear and first.probability >= SURE and first.probability - second >= LEAD:
+    if not first.unclear and not first.mixed and first.probability >= SURE and first.probability - second >= LEAD:
         return Offer(f"找到{choices[0][0]}。", choices, first)
     return Offer("有幾種可能，你要哪一種？", choices)

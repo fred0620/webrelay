@@ -53,10 +53,14 @@
   const alike = (a, b) => {
     if (a.tagName !== b.tagName || (a.getAttribute("role") || "") !== (b.getAttribute("role") || "")) return false;
     const x = classesOf(a), y = classesOf(b);
-    // 以 class 少的那個為準：「row pdf」和「row doc」是同一種列，只是種類不同
-    if (x.length && y.length) return x.filter((c) => y.includes(c)).length / Math.min(x.length, y.length) >= .5;
+    if (x.length || y.length) return overlap(x, y) >= .5 || cousins(a, b, x, y);
     return a.children.length === b.children.length || overlap(shape(a), shape(b)) >= .5;
   };
+  // 「row pdf」和「row doc」：共用一個 class、裡面長得一樣，可能只是種類不同，也可能不相干，要問
+  function cousins(a, b, x, y) {
+    const shared = x.filter((c) => y.includes(c)).length;
+    return shared > 0 && shared / Math.min(x.length, y.length) >= .5 && shape(a).join() === shape(b).join();
+  }
   const chain = (el) => {                    // 往上三層的標籤：分開巢狀清單的內外層
     const out = [];
     for (let n = el.parentElement; n && out.length < 3; n = n.parentElement) out.push(n.tagName);
@@ -298,6 +302,7 @@
         all.push({
           row, where, fields: { ...fields, ...extra }, count: chosen.length,
           group: grouped ? grouped.spec : null, groupName: reach.name || null,
+          mixed: chosen.some((r) => classesOf(r).length + classesOf(unit).length > 0 && overlap(classesOf(r), classesOf(unit)) < .5),
           reach: reach.reach, kind: kind.kind, value: kind.value || null, grouped: !!grouped, unit: tag.toLowerCase(), depth,
           sample: idx.slice(0, 5).map((i) => (actions[i] && ownText[i]) || texts[i]).map((t) => t.slice(0, 80)),
           key: keep.flatMap((k, i) => (k ? [actions[i] || rows[i]] : [])),
