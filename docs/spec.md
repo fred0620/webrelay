@@ -128,7 +128,7 @@ WebRelay 是一條貼在 SAP 或網頁旁邊的引導：一步一步問你，把
 
 ## 8. 網頁驅動與示範網站要做到
 
-- Playwright（同步 API）開**有畫面**的瀏覽器：依序試 Edge（`channel="msedge"`）、Chrome、環境變數 `WEBRELAY_BROWSER`；不下載瀏覽器。
+- Playwright（同步 API）開**有畫面**的瀏覽器：有指定環境變數 `WEBRELAY_BROWSER` 時用它，否則預設 Chrome，沒裝才用 Edge（`channel="msedge"`；有些公司的政策禁止程式控制 Edge）；不下載瀏覽器。
 - 每次 `open`／`reset` 用新的 browser context；下載存到 `workspace/output`。
 - 掃描：可操作元素（input、select、textarea、button、a、role=button/tab/menuitem、table），取 id、data-testid、label（label[for]、aria-label、placeholder、前面的文字）、role、文字、CSS 路徑、可見性與位置。
 - 錄製：注入只在本次 context 有效的腳本，聽 click／change，透過 `expose_binding` 回報（CSP 嚴格的網站也要能用）。

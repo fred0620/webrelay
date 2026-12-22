@@ -142,3 +142,22 @@ def test_all_restored_pages_closed_but_later_user_tab_survives(monkeypatch):
     context.pages = [first, user]
     host.fresh_page()
     user.close.assert_not_called()
+
+
+@pytest.mark.parametrize("present, expected", [
+    (["chrome", "msedge"], "chrome"), (["msedge"], "msedge"), ([], "chrome")])
+def test_default_browser_prefers_chrome(monkeypatch, tmp_path, present, expected):
+    from webrelay.drivers import browser
+
+    commands = {"google-chrome": "chrome", "microsoft-edge": "msedge"}
+    monkeypatch.setattr(browser.sys, "platform", "linux")
+    monkeypatch.setattr(browser.shutil, "which", lambda name: commands[name] in present or None)
+    assert browser.installed_browsers() == present
+    assert BrowserHost(root=tmp_path).settings()["browser"]["channel"] == expected
+
+
+def test_saved_edge_choice_is_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr("webrelay.drivers.browser.installed_browsers", lambda: ["chrome", "msedge"])
+    path = tmp_path / "settings.json"
+    path.write_text('{"browser": {"mode": "dedicated", "channel": "msedge"}}', encoding="utf-8")
+    assert BrowserHost(root=tmp_path).load(path).settings()["browser"]["channel"] == "msedge"

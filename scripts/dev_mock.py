@@ -377,8 +377,8 @@ class Mock:
                 self.delay = delay
             if point_delay is not None:
                 self.point_delay = point_delay
-            self.browser_settings = {"browser": {"mode": "dedicated", "channel": "msedge"},
-                                     "installed": ["msedge", "chrome"], "connected": False,
+            self.browser_settings = {"browser": {"mode": "dedicated", "channel": "chrome"},
+                                     "installed": ["chrome", "msedge"], "connected": False,
                                      "recent_hosts": [], "first": True}
             self.tabs = []
             self.flows = demo_flows()
