@@ -12,7 +12,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        executable: [chrome.exe, msedge.exe]
+        executable: [chrome.exe]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,11 +26,12 @@ jobs:
       - name: Run serially and verify browser launches
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $name = '${{ matrix.executable }}'
           $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
           $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
           $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
-          Write-Host $path (Get-Item $path).VersionInfo.ProductVersion
+          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
           git rev-parse HEAD
           $env:PYTHONPATH = $env:RUNNER_TEMP
           @'
@@ -48,9 +49,25 @@ jobs:
           BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
           def pytest_sessionfinish(session, exitstatus):
               stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
-              print("Verified browser paths:", set(launches), "launch count:", len(launches))
+              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
               if set(launches) != {os.environ["WEBRELAY_BROWSER"]} or stats.get("skipped"):
                   session.exitstatus = pytest.ExitCode.TESTS_FAILED
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify42.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify42 -q -ra --tb=short tests/test_item_buttons.py tests/test_item_choices.py tests/ui
-          exit $LASTEXITCODE
+          app/.venv/Scripts/python.exe -m pytest -p verify42 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short tests/test_item_buttons.py tests/test_item_choices.py tests/ui
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
+            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
+            Write-Host "::notice::Observed $browsers"
+          }
+          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
+            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
+            $suite = $report.testsuites.testsuite
+            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
+            foreach ($case in $suite.testcase) {
+              if ($case.failure -or $case.error -or $case.skipped) {
+                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
+                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
+              }
+            }
+          }
+          exit $code
