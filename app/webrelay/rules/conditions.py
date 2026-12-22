@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from ..contracts.batch import Level, Condition, Item
+from ..contracts.batch import GROUP_FIELD, Level, Condition, Item
 from .clean import apply_clean, normalize_text, parse_typed_number
 from .dates import last_month_range, parse_date, parse_within, this_month_range, within_range
 from .regex_safe import safe_search
@@ -276,6 +276,14 @@ def evaluate_pick(items: list[Item], flow: Level, *,
             result.undecided.append(entry)
             continue
 
+        # 讀不到組名時，不能當成「不是這一組」就默默略過
+        no_group = flow.items.group is not None and not normalize_text(item.raw.get(GROUP_FIELD))
+        if no_group and GROUP_FIELD in key_fields:
+            entry.status = "undecided"
+            entry.reason = "讀不到這一筆是哪一組，無法判斷"
+            result.undecided.append(entry)
+            continue
+
         if k_text:
             if k_text in seen_keys:
                 result.duplicate_count += 1
@@ -293,13 +301,16 @@ def evaluate_pick(items: list[Item], flow: Level, *,
                 f_fmt = f_spec.format if f_spec else None
                 val = entry.cleaned.get(cond.field)
                 verdict = eval_condition(cond, val, field_type=f_type, date_format=f_fmt, today=today)
+                if no_group and cond.field == GROUP_FIELD and cond.op not in ("empty", "not_empty"):
+                    verdict = None
                 cond_results.append(verdict)
                 if verdict is None:
                     bad_fields.append(cond.field)
             combined = combine_results(cond_results, flow.pick.match)
             if combined is None:
                 entry.status = "undecided"
-                entry.reason = f"欄位「{'、'.join(bad_fields)}」無法判斷"
+                entry.reason = "讀不到這一筆是哪一組，無法判斷" if no_group and bad_fields == [GROUP_FIELD] \
+                    else f"欄位「{'、'.join(bad_fields)}」無法判斷"
                 result.undecided.append(entry)
                 continue
             if combined is False:

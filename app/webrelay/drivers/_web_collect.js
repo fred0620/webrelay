@@ -68,7 +68,8 @@
 
   function stableContainerSelector(el) {
     if (!el || el === document.body || el === document.documentElement) return "";
-    if (el.id && !isGeneratedToken(el.id)) return "#" + cssEscapeIdent(el.id);
+    const id = el.getAttribute("id");         // 表單裡有 name="id" 的欄位時，form.id 會變成那個欄位
+    if (id && !isGeneratedToken(id)) return "#" + cssEscapeIdent(id);
     for (const attr of el.attributes || []) {
       if (attr.name === "data-testid" || attr.name === "data-list" || attr.name === "data-table") {
         if (attr.value && !isGeneratedToken(attr.value)) {
@@ -365,6 +366,31 @@
     return false;
   }
 
+  // 這一列屬於哪一組。group.css 空白代表列本身；before 代表組名在前面的同層標題。
+  // cache 記住已經往前找過的標題，幾千列時不必每一列從頭找。
+  function groupHeading(row, group, cache) {
+    const box = group.css ? (row.parentElement && row.parentElement.closest(group.css)) : row;
+    if (!box) return null;
+    let target = null;
+    if (group.before) {
+      const passed = [];
+      for (let el = box; el; el = el.previousElementSibling) {
+        if (cache.has(el)) { target = cache.get(el); break; }
+        if (el !== box && el.matches(group.name.css)) { target = el; break; }
+        passed.push(el);
+      }
+      for (const el of passed) cache.set(el, target);
+    } else {
+      target = group.name.css ? box.querySelector(group.name.css) : box;
+    }
+    return target;
+  }
+
+  function groupName(row, group, cache = new Map()) {
+    const target = groupHeading(row, group, cache);
+    return target ? resolveAttr(target, group.name.attr || null).replace(/\s+/g, " ").trim() : "";
+  }
+
   function collectBatch(rowSelector, fieldsSpec, offset, limit) {
     const allDom = queryAllDeep(rowSelector);
     const dataRows = allDom.filter(isDataRow);
@@ -375,11 +401,18 @@
     const matrix = useMatrix ? expandTableRowsWithRowspan(dataRows.slice(0, end)) : null;
     const fieldEntries = Object.entries(fieldsSpec || {});
     const rows = [];
+    const headings = new Map();
+    let unheaded = 0;                 // 開頭有幾列在網頁上找不到標題；有標題但沒有字的不算
 
     for (let i = start; i < end; i++) {
       const row = dataRows[i];
       const rec = {};
       for (const [name, spec] of fieldEntries) {
+        if (spec.group) {
+          rec[name] = groupName(row, spec.group, headings);
+          if (unheaded === i - start && !groupHeading(row, spec.group, headings)) unheaded += 1;
+          continue;
+        }
         const css = spec.css || "";
         const attr = spec.attr || null;
         if (useMatrix && matrix[i] && css) {
@@ -420,6 +453,7 @@
     return JSON.stringify({
       rows,
       total,
+      unheaded,
       offset: start,
       pageUrl: location.href,
       title: document.title || "",
@@ -629,5 +663,8 @@
     querySnapshot,
     clickNextControl,
     queryAllDeep,
+    // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
+    isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
+    guessFields, resolveAttr, groupName, collectBatch,
   };
 })();

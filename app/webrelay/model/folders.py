@@ -24,11 +24,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..contracts.batch import BatchFlow, Problem
+from ..contracts.batch import BatchFlow, Level, Problem, walk_actions
 from ..contracts.errors import UserError
 from ..filenames import BAD_CHARS, RESERVED, clean_filename
 from ..logs import log
 from ..rules import dump_yaml, key_hash, parse_yaml_with_lines, validate
+from .snapshots import PageSnapshots
 
 BASE32_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 MAX_GROUP_DEPTH = 2
@@ -144,9 +145,14 @@ def _collect_fixed_values(flow: BatchFlow | None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if flow.items.url:
         out.append({"label": "網址樣板", "value": flow.items.url})
-    for cond in flow.pick.where:
-        if cond.value is not None and cond.value != "":
-            out.append({"label": f"條件：{cond.field}（{cond.op}）", "value": cond.value})
+    for level in [flow, *(a for a in walk_actions(flow.each, nested=True) if isinstance(a, Level))]:
+        for cond in level.pick.where:
+            if cond.value is not None and cond.value != "":
+                out.append({"label": f"條件：{cond.field}（{cond.op}）", "value": cond.value})
+        examples = level.items.examples
+        for label, texts in (("示範的項目", examples.wanted), ("不要的項目", examples.unwanted)) if examples else ():
+            if texts:
+                out.append({"label": label, "value": "、".join(texts)})
     return out
 
 
@@ -535,6 +541,7 @@ class FlowFolderStore:
     def delete(self, flow_id: str) -> Path:
         """把流程資料夾搬到 workspace/trash/，絕對不刪 workspace/output/。"""
         entry = self.get(flow_id)
+        PageSnapshots(entry.folder).clear()         # 網頁紀錄不進回收區，真的刪掉
         self.trash_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")  # noqa: DTZ005
         dest = self.trash_dir / f"{entry.name}_{stamp}"
@@ -550,6 +557,14 @@ class FlowFolderStore:
         self._cache.pop(str(entry.folder / "draft.yaml"), None)
         log.info("移至回收區 id=%s", flow_id)
         return dest
+
+    def save_snapshot(self, flow_id: str, snapshot: dict[str, str], trial: bool) -> None:
+        """試跑每次都存；正式執行只在結構和上次不同時存。"""
+        PageSnapshots(self.get(flow_id).folder).save(snapshot, only_if_changed=not trial)
+
+    def clear_snapshots(self, flow_id: str) -> None:
+        """清除網頁紀錄，流程本身不動。"""
+        PageSnapshots(self.get(flow_id).folder).clear()
 
     def output_dir_for(self, group: str, flow_name: str, now: datetime | None = None) -> Path:
         """`output/<group>/<flow name>/<YYYY-MM-DD_HHMMSS>/`，同名時加 ` (2)`。"""
