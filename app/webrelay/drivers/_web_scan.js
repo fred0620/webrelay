@@ -903,10 +903,12 @@
   };
   // class 裡的檔案類型（icon-pdf、fa-file-word）和檔案一樣可以不同；狀態與長編號也去掉。
   const KINDS = { doc: "word", xls: "excel", ppt: "powerpoint", zip: "archive" };
+  const FILE_WORDS = /^(pdf|docx?|word|xlsx?|excel|pptx?|powerpoint|csv|txt|text|zip|archive|image|img|jpe?g|png|video|audio|alt)$/;
   const classNames = (node, ext) => (node.getAttribute("class") || "").split(/\s+/)
     .filter((c) => c && !/^(active|selected|visited|disabled|hover|focus)$/i.test(c))
     .map((c) => c.replace(/\d{4,}/g, "#").split(/([-_])/).filter((w) => {
       const word = w.toLowerCase();
+      if (ext === "*") return !FILE_WORDS.test(word);
       return !ext || !(word.length > 2 && (ext.startsWith(word) || word.startsWith(ext)) || word === KINDS[ext.slice(0, 3)]);
     }).join(""))
     .filter((c) => /[^-_]/.test(c)).sort();
@@ -928,7 +930,7 @@
     }
     label((el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
       .map((id) => document.getElementById(id)?.textContent || "").join(" "));
-    if (text && !ext) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
+    if (text && (!ext || ext === "*")) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
       for (const part of ["::before", "::after"]) {
         const style = getComputedStyle(el, part);
         if (style.position !== "absolute" && !/^(none|normal|""|)$/.test(style.content)) out.add(`glyph ${part} ${style.content}`);
@@ -1092,73 +1094,170 @@
     return grids.get(body).get(row) || [];
   };
   const cellOf = (row, col) => (col === null || col === undefined ? row : columnsOf(row)[col]);
-  const alikeClass = (el, classes) => {
-    const mine = stableClasses(el);
-    const common = classes.filter((c) => mine.has(c)).length;
-    return common * 2 >= mine.size + classes.length - common;
+  // 原則：先去掉這一列自己的名稱（「刪除 甲方」→「刪除」），再看整份清單，分出按鈕字和項目名稱。
+  // 按鈕字認字；名稱認它在列裡的位置與這一列的組成。有一點不確定就不按，並回報。
+  const SKIP_TEXT = /^(script|style|noscript|template|title)$/i;
+  const leavesOf = (root) => {
+    const out = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const text = flat(node.data);
+      if (text && !SKIP_TEXT.test(node.parentElement.tagName)) out.push({ node, text: squash(text), shown: clean(text) });
+    }
+    return out;
   };
-  const onlyOne = (hits, root, act) => {
-    if (hits.length === 1) return hits[0];
-    const place = hits.length > 1 && !act.exact ? follow(root, act.parts) : null;
-    return hits.includes(place) ? place : null;
+  const contexts = new Map();
+  const contextOf = (rows) => {              // 每一列的各段文字，以及每段文字出現在幾列
+    if (!contexts.has(rows)) {
+      const leaves = new Map(rows.map((r) => [r, leavesOf(r)]));
+      const times = new Map();
+      for (const list of leaves.values()) for (const t of new Set(list.map((x) => x.text))) times.set(t, (times.get(t) || 0) + 1);
+      contexts.set(rows, { leaves, times, keys: new Map(), strips: new Map() });
+    }
+    return contexts.get(rows);
   };
-  const pickAct = (row, act) => {
+  const stripOf = (el, row, ctx) => {        // 這一列別處寫著、而且只有這一列有的字：這一筆的名稱
+    if (!ctx.strips.has(row)) ctx.strips.set(row, (ctx.leaves.get(row) || []).filter((x) => x.text.length >= 2 && ctx.times.get(x.text) < 2));
+    return ctx.strips.get(row).filter((x) => !el.contains(x.node)).map((x) => x.text).sort((x, y) => y.length - x.length);
+  };
+  const NAME = "\u0002", ICON = "\u0003";
+  const looseSigns = (el, text, row, ctx) => signsOf(el, text, "*", stripOf(el, row, ctx));
+  // 這個按鈕是做什麼的。只剩這一筆的名稱時是 NAME；沒有字時用圖示。
+  const keyOf = (el, row, ctx) => {
+    if (!ctx.keys.has(el)) {
+      const raw = squash(rawText(el));
+      const text = raw && fixedOf(el, raw, stripOf(el, row, ctx));
+      ctx.keys.set(el, text || (raw && /[a-z\u3400-\u9fff]/i.test(raw) ? NAME
+        : ICON + [...looseSigns(el, "", row, ctx), ...classNames(el, "*")].join(" ")));
+    }
+    return ctx.keys.get(el);
+  };
+  const poolOf = (root, tag) => {            // 這一列（或這一格）裡能按的；示範的不是按鈕時，看同一種標籤
+    const all = [...root.querySelectorAll(tag || ACTIONS)];
+    return (all.length && root.matches(tag || ACTIONS) ? [root] : all).filter((el) => !all.some((o) => o !== el && o.contains(el)));
+  };
+  const before = (root, el) => leavesOf(root).filter((x) => !el.contains(x.node) &&
+    (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
+  const CHANGING = /^(active|selected|current|read|unread|visited|new|open|opened|closed|first|last|odd|even|disabled)$/i;
+  const classesFit = (el, classes) => {
+    const mine = [...stableClasses(el)];
+    const x = mine.filter((c) => !CHANGING.test(c)), y = classes.filter((c) => !CHANGING.test(c));
+    if ((mine.length && !x.length) || (classes.length && !y.length)) return true;      // 只剩「未讀」這類狀態
+    const common = x.filter((c) => y.includes(c)).length;
+    return common * 2 >= x.length + y.length - common;
+  };
+  // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
+  const slotOf = (row, act, ctx) => {
+    const root = cellOf(row, act.col);
+    if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
+    const pool = poolOf(root, act.pool).filter((el) => !act.not.includes(keyOf(el, row, ctx)));
+    if (pool.length !== act.count) return null;
+    const el = follow(root, act.parts);
+    if (el && el.tagName === act.tag && pool.includes(el) && classesFit(el, act.classes) && before(root, el) === act.before) return el;
+    // 前面多了徽章之類的字：靠 class 認，而且只能有一個
+    const named = act.only
+      ? pool.filter((x) => x.tagName === act.tag && stableClasses(x).size && classesFit(x, act.classes)) : [];
+    return named.length === 1 && act.count === 1 ? named[0] : null;
+  };
+  const pickAct = (row, act, ctx) => {
     if (!act || act.by === "row") return row;
     const root = cellOf(row, act.col);
     if (!root) return null;
-    if (act.by === "cell") return root;
-    if (act.by === "label") {                // 每一列都叫「下載」的：文字、標籤、圖示都要一樣
-      const hits = candidatesOf(root, act.want, []);
-      return hits.length === act.total ? hits[act.nth] : null;
+    if (act.by === "cell") return root.colSpan === act.span ? root : null;
+    if (act.by === "name") return slotOf(row, act, ctx);
+    const hits = poolOf(root, act.pool).filter((el) => act.texts.includes(keyOf(el, row, ctx)));
+    if (act.by === "label") {
+      const ok = act.texts[0].startsWith(ICON) ? hits
+        : hits.filter((el) => { const x = looseSigns(el, act.texts[0], row, ctx); return x.length === act.signs.length && x.every((v) => act.signs.includes(v)); });
+      return ok.length === act.total ? ok[act.nth] : null;
     }
-    return onlyOne([...root.querySelectorAll(act.tag)].filter((el) => alikeClass(el, act.classes) && !act.not.includes(squash(rawText(el)))), root, act);
+    if (hits.length === 1) return hits[0];
+    const slot = hits.length ? slotOf(row, act, ctx) : null;
+    return hits.includes(slot) ? slot : null;
   };
-  const actSpec = (rows, clicked) => {
+  const actSpec = (all, clicked, more = []) => {
     const target = clicked.closest(ACTIONS) || clicked;
-    const row = rows.find((r) => r.contains(target));
+    const rows = all.filter((r) => r.contains(target) || !all.some((o) => o !== r && r.contains(o)));
+    const row = rows.filter((r) => r.contains(target)).pop();                // 巢狀時是最裡面那一列
     if (!row) return null;
     if (row === target) return { by: "row" };
+    const ctx = contextOf(all);
     const cell = target.closest("td, th");
     const inTable = row.cells && cell && cell.parentElement === row;
     const col = inTable ? columnsOf(row).indexOf(cell) : null;
-    if (inTable && cell === target) return { by: "cell", col };
+    const span = inTable ? cell.colSpan : 1;
+    if (inTable && cell === target) return { by: "cell", col, span };
     const root = cellOf(row, col);
-    const peers = rows.filter((r) => r !== row).slice(0, 200);
-    const text = squash(rawText(target));
-    const others = [...row.querySelectorAll(ACTIONS)].filter((el) => el !== target && !el.contains(target) && !target.contains(el));
-    const said = (el, value) => peers.some((r) => [...r.querySelectorAll(tagOf(el))].some((x) => squash(rawText(x)) === value));
-    const want = features(target, []);
-    const plain = { tag: want.tag, text: want.text, words: want.words, file: want.file, signs: want.signs, classes: want.classes };
-    const same = [...root.querySelectorAll(tagOf(target))].filter((el) => alikeClass(el, [...stableClasses(target)]));
-    // 旁邊有長得一樣的按鈕、文字又帶著檔名（「下載 r1.pdf」「刪除 r1.pdf」）時，比去掉檔名後的字
-    const mixed = same.length > 1 && want.text && same.every((el) => el === target || features(el, []).text !== want.text) &&
-      peers.filter((r) => { const c = cellOf(r, col); return c && candidatesOf(c, plain, []).length; }).length * 2 >= peers.length;
-    if (!text || said(target, text) || mixed) {
-      const hits = candidatesOf(root, plain, []);
-      const nth = hits.indexOf(target);
-      return nth < 0 ? null : { by: "label", want: plain, col, nth, total: hits.length };
+    const pool = target.matches(ACTIONS) ? null : tagOf(target);
+    const mine = poolOf(root, pool);
+    if (!mine.includes(target)) return null;
+    const some = [row, ...rows.filter((r) => r !== row && !r.contains(row)).slice(0, 400)];
+    const share = (test) => some.filter((r) => { const c = cellOf(r, col); return c && poolOf(c, pool).some((el) => test(keyOf(el, r, ctx))); }).length;
+    const key = keyOf(target, row, ctx);
+    const base = { pool, col, span, tag: target.tagName, classes: [...stableClasses(target)], parts: relPath(root, target), before: before(root, target) };
+    const often = share((k) => k === key);
+    // 使用者另外點的、也要的：同一種按鈕的另一種說法（下載、已下載）
+    const also = more.map((el) => el.closest(ACTIONS) || el).map((el) => [el, rows.filter((r) => r.contains(el)).pop()])
+      .filter(([, r]) => r).map(([el, r]) => keyOf(el, r, ctx)).filter((k) => k !== key && k !== NAME);
+    // 「合約 1、合約 2、說明」是有編號的名稱，不是按鈕字；「甲方　附件 1」才是帶數字的按鈕字
+    const says = some.flatMap((r) => { const c = cellOf(r, col); return c ? poolOf(c, pool).filter((el) => keyOf(el, r, ctx) === key)
+      .map((el) => stripOf(el, r, ctx).reduce((text, name) => text.split(name).join(""), squash(rawText(el)))) : []; });
+    const numbered = new Set(says).size * 2 > says.length && !key.startsWith(ICON) &&
+      (mine.length === 1 || !stripOf(target, row, ctx).length);
+    if (key !== NAME && !numbered && often >= 2 && often * 2 >= some.length && !also.length) {
+      const signs = key.startsWith(ICON) ? [] : looseSigns(target, key, row, ctx);
+      const hits = mine.filter((el) => keyOf(el, row, ctx) === key &&
+        (key.startsWith(ICON) || looseSigns(el, key, row, ctx).join() === signs.join()));
+      return { by: "label", pool, col, texts: [key], signs, nth: hits.indexOf(target), total: hits.length };
     }
-    // 每一列的文字都不同，是項目的名稱：認標籤與 class，有好幾個時要在同一個位置。旁邊每列都有的按鈕不算。
-    const not = [...new Set(others.map((el) => [el, squash(rawText(el))]).filter(([el, t]) => t && said(el, t)).map(([, t]) => t))];
-    return { by: "name", tag: tagOf(target), classes: [...stableClasses(target)], parts: relPath(root, target), col, not: not.slice(0, 20) };
+    // 同一個位置上，各列寫的是什麼：多半不重複是名稱；就那幾種說法（下載、已下載）是按鈕字
+    const place = (r) => { const c = cellOf(r, col); const el = c && follow(c, base.parts); return el && el.tagName === base.tag ? el : null; };
+    const said = some.map((r) => [r, place(r)]).filter(([, el]) => el).map(([r, el]) => keyOf(el, r, ctx));
+    const times = (list) => list.reduce((m, k) => m.set(k, (m.get(k) || 0) + 1), new Map());
+    const at = times(said);
+    const main = [...at].find(([k, n]) => k !== NAME && n >= 2 && n * 2 >= said.length);
+    const repeated = [...at].filter(([k, n]) => n >= 2 && k !== NAME).map(([k]) => k);
+    const words = key === NAME || numbered ? [] : also.length && often >= 2 ? [key, ...also]
+      : main ? [...new Set([main[0], key])]                                 // 多數寫「下載」，示範的這一筆寫「已下載」
+      : at.size * 2 <= said.length && repeated.includes(key) ? repeated : [];
+    // 別的位置上重複出現的字，都是別的按鈕
+    const elsewhere = times(some.flatMap((r) => {
+      const c = cellOf(r, col), here = place(r);
+      return c ? [...new Set(poolOf(c, pool).filter((el) => el !== here).map((el) => keyOf(el, r, ctx)))] : [];
+    }));
+    const not = [...elsewhere].filter(([k, n]) => n >= 2 && k !== NAME && k !== key && !words.includes(k)).map(([k]) => k).slice(0, 30);
+    const count = mine.filter((el) => !not.includes(keyOf(el, row, ctx))).length;
+    // 這個 class 在示範的列裡是不是只有它有：是的話，前面多了徽章也認得出來
+    const steady = base.classes.filter((c) => !CHANGING.test(c));
+    base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
+    if (words.includes(key)) return { by: "words", ...base, texts: words, not, count };
+    return { by: "name", ...base, not, count };
   };
-  const SKIP_TEXT = /^(script|style|noscript|template|title)$/i;
   const setRows = (set) => window.__webrelayCollect.queryAllDeep(set.row).filter(window.__webrelayCollect.isDataRow);
   const setEntries = (set, m) => {
     const rows = setRows(set);
+    const ctx = contextOf(rows);
     const parents = new Map();
+    const owner = new Map();
     const out = { items: [], columns: [], isTable: false, missing: [], hidden: [] };
     const seen = (el) => el.checkVisibility({ visibilityProperty: true });
     for (const at of set.rows || rows.keys()) {
       const row = rows[at];
       if (!row) continue;
       if (!seen(row) && ![...row.children].some(seen)) { out.hidden.push(at); continue; }
-      const el = pickAct(row, set.act);
+      const el = pickAct(row, set.act, ctx);
       const r = el && seen(el) && el.getBoundingClientRect();
       if (!r || r.width <= 0 || r.height <= 0) { out.missing.push(at); continue; }
       const box = row.parentElement;
       if (box && !parents.has(box)) parents.set(box, [cssPath(box), childNthMap(box)]);
       const [prefix, nth] = parents.get(box) || [null, new Map()];
+      // 巢狀的清單會讓裡外兩列都對到同一個按鈕：只算最裡面那一列
+      if (owner.has(el)) {
+        if (!owner.get(el).contains(row)) continue;
+        out.items.splice(out.items.findIndex((x) => x.el === el), 1);
+      }
+      owner.set(el, row);
       const inView = r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight;
       out.items.push({ el, rowNode: row, at, visible: true, rect: inView ? [r.x, r.y, r.width, r.height] : null,
         css: cssPathWithContainer(el, row, prefix, nth.get(row) || null) });
@@ -1169,11 +1268,12 @@
   if (mode === "setRows") return setRows(arg.set).length;
   if (mode === "setSummary") {               // 每一種組合真的會按到哪些：個數、前幾個的文字、是不是同一批
     const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    const more = (arg.also || []).map((ref) => document.querySelector(`[data-webrelay-ref="${CSS.escape(ref)}"]`)).filter(Boolean);
     const order = new Map();
     const idOf = (el) => { if (!order.has(el)) order.set(el, order.size); return order.get(el); };
     const m = metrics();
     return arg.sets.map((set) => {
-      const act = actSpec(setRows(set), clicked);
+      const act = actSpec(setRows(set), clicked, more);
       if (!act) return null;
       const { items, missing } = setEntries({ ...set, act }, m);
       const texts = items.slice(0, 5).map((x) => flat(rawText(x.el)));
@@ -1270,13 +1370,7 @@
     }
     if (arg.set && hasDupOrEmpty) {          // 每一列都叫「下載」：把那一列的各段文字給上層挑一段來稱呼
       for (let i = 0; i < found.items.length; i++) {
-        const words = [];
-        const walker = document.createTreeWalker(found.items[i].rowNode, NodeFilter.SHOW_TEXT);
-        while (words.length < 8 && walker.nextNode()) {
-          const word = clean(walker.currentNode.data);
-          if (word && !SKIP_TEXT.test(walker.currentNode.parentElement.tagName)) words.push(word);
-        }
-        items[i].row = words;
+        items[i].row = leavesOf(found.items[i].rowNode).slice(0, 8).map((x) => x.shown);
       }
     }
     // Batch DOM writes AFTER all reads to avoid layout thrashing

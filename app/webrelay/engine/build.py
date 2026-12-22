@@ -92,13 +92,14 @@ class BuildMixin:
         if step.action == "loop" and (step.args or {}).get("set"):
             try:
                 chosen = self._choose_set(el)
+                anchor = self.driver.list_anchor(el)
             except DriverError as exc:
                 self.say(T.SET_LOST.format(reason=human_detail(exc)))
                 chosen = None
             if not isinstance(chosen, tuple):       # 沒有選到清單就維持原樣，不能說已經更新
                 self.say(T.REPOINT_CANCELLED, step=step.id)
                 return
-            el = self.driver.list_anchor(el)
+            el = anchor
             step.args = {**step.args, "set": chosen[1]}
         name = self.name_element(el, step=step.id)
         if step.action == "loop" and step.loop == "elements":
@@ -850,6 +851,8 @@ class BuildMixin:
                     el = found
             try:
                 chosen = self._choose_set(el)
+                if isinstance(chosen, tuple):
+                    self.driver.list_anchor(chosen[0])      # 回清單時要認得出來，認不出就重新點
             except DriverError as exc:          # 問答期間網頁變了，例如登入過期
                 self.set_marks([])
                 self.say(T.SET_LOST.format(reason=human_detail(exc)))

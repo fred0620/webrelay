@@ -1153,7 +1153,7 @@ class WebDriver:
             return [f'[data-webrelay-ref="{ref}"]' for ref in refs or []]
         try:
             found = rank_items_in(frame, css(wanted), css(unwanted), selector)[:8]
-            shown = frame.evaluate(SCAN_JS, {"mode": "setSummary", "ref": wanted[0],
+            shown = frame.evaluate(SCAN_JS, {"mode": "setSummary", "ref": wanted[0], "also": wanted[1:],
                                              "sets": [self._set_of(frame, option.saved())[0] for option in found]})
         except PlaywrightError as exc:
             raise DriverError("找同一種的項目時發生錯誤") from exc
@@ -1227,7 +1227,10 @@ class WebDriver:
         shown = [k for k, v in saved["items"]["fields"].items() if v.get("attr") not in ("href", "src")]
         rows = [[" ".join(values[item["at"]].get(k, "").split())[:80] for k in shown] for item in data["items"]]
         width = min((len(item.get("row") or []) for item in data["items"]), default=0)
-        rows = [[*(item.get("row") or [])[:width], *row] for item, row in zip(data["items"], rows)]
+        # 表格先看欄位（合併儲存格的欄位也補得到）；清單先看一段一段的文字，不然會連按鈕的字一起唸出來
+        table = ((spec or {}).get("act") or {}).get("col") is not None
+        rows = [[*row, *words] if table else [*words, *row]
+                for row, words in zip(rows, ((item.get("row") or [])[:width] for item in data["items"]))]
         keys = [str(item.get("key") or "") for item in data["items"]]
         groups = [values[item["at"]].get(GROUP_FIELD, "") for item in data["items"]]
         labels = logic.item_labels(keys, rows)
