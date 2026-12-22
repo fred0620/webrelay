@@ -862,9 +862,20 @@
     }
     return out;
   };
-  const fixedText = (text) => flat(text.replace(FILE_NAME, " ")
+  // 「正式版：r1.pdf」「正式版（r1.pdf）」中間沒有空白，標點前面的字不是檔名；「講義（一）.pdf」的括號才是檔名的一部分。
+  const beforeName = (token) => {
+    let start = 0;
+    const open = [];
+    for (let i = 0; i < token.length; i++) {
+      if (/[：:，,、；;。|｜「」『』【】《》〈〉→•·—–>＞=＝]/.test(token[i])) { start = i + 1; open.length = 0; }
+      else if (/[（([]/.test(token[i])) open.push(i + 1);
+      else if (/[）)\]]/.test(token[i])) { open.pop(); if (token[i + 1] !== ".") start = i + 1; }
+    }
+    return token.slice(0, Math.max(start, ...open)) + " ";
+  };
+  const fixedText = (text) => flat(text.replace(FILE_NAME, beforeName)
     .replace(/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, " ").replace(/[\d_\u0001]+/g, " ")
-    .replace(/[()（）[\]【】:：、，,。.\-–—/／#$%~|]+/g, " "));
+    .replace(/[()（）[\]【】「」『』《》〈〉:：;；、，,。.\-–—/／#$%~|｜→•·>＞=＝]+/g, " "));
   const digest = (text) => {                 // 只用來比對相同與否，流程檔裡看不到原文
     let a = 0xdeadbeef, b = 0x41c6ce57;
     for (let i = 0; i < text.length; i++) {
@@ -914,6 +925,14 @@
       for (const name of ["aria-label", "title", "alt", "placeholder"]) label(node.getAttribute(name));
       const image = node.style && node.style.backgroundImage;
       if (image && image.includes("url(")) out.add(`image ${image} ${node.style.backgroundPosition}`);
+    }
+    label((el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent || "").join(" "));
+    if (text && !ext) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
+      for (const part of ["::before", "::after"]) {
+        const style = getComputedStyle(el, part);
+        if (style.position !== "absolute" && !/^(none|normal|""|)$/.test(style.content)) out.add(`glyph ${part} ${style.content}`);
+      }
     }
     for (const node of inside) {
       const tag = tagOf(node);

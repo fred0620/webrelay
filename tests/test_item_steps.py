@@ -659,6 +659,7 @@ def _details(web, site, pages, demo_css="#t", frame=None):
     ["課程1 說明.pdf", "課程2 說明.pdf", "課程3.zip"],
     ["lec_1.pdf", "My Notes on Consensus.pdf", "第 3 章 補充.docx"],
     ["My Notes on Consensus.pdf", "lec_1.pdf", "第 3 章 補充.docx"],
+    ["講義(1).pdf", "作業（二）.docx", "第3章：補充.pdf"],
 ])
 @pytest.mark.parametrize("word", ["下載", "取件", ""])
 def test_detail_file_names_and_types_do_not_matter(web, query_site, names, word):
@@ -788,10 +789,12 @@ def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expec
     assert not errors and done == ["%PDF-" + n for names in expected for n in names]
 
 
-def test_run_stops_when_an_item_only_has_another_file(web, query_site, tmp_path):
+@pytest.mark.parametrize("shown", ["下載 {n} r{i}.pdf", "下載 {n}：r{i}.pdf", "下載 {n}（r{i}.pdf）", "下載 {n}(r{i}.pdf)",
+                                   "下載 【{n}】r{i}.pdf", "下載 （{n}）r{i}.pdf", "{n}、r{i}.pdf"])
+def test_run_stops_when_an_item_only_has_another_file(web, query_site, tmp_path, shown):
     """前三筆都有正式版，第四筆只有草稿：不可以下載草稿當成正式版。"""
     pages = {1: ["正式版"], 2: ["正式版"], 3: ["正式版"], 4: ["草稿"]}
-    done, errors, asked = _build_and_run(web, query_site, tmp_path, pages, "下載 {n} r{i}.pdf")
+    done, errors, asked = _build_and_run(web, query_site, tmp_path, pages, shown)
     assert done == ["%PDF-正式版1", "%PDF-正式版2", "%PDF-正式版3"]
     assert errors and "沒有示範的元素" in errors[0] and not asked
 
@@ -852,6 +855,10 @@ SVG = '<svg width="12" height="12"><path d="M 0 0 {}"/></svg>'
     ('<button aria-label="download">操作</button>', '<button aria-label="preview">操作</button>'),
     ('<button title="download">操作</button>', '<button title="preview">操作</button>'),
     ('<button aria-label="download">操作</button>', '<button>操作</button>'),
+    ('<style>.go:before{content:"↓"}.look:before{content:"○"}</style><button class="tool go">操作</button>',
+     '<button class="tool look">操作</button>'),
+    ('<b id="x1" hidden>下載</b><button aria-labelledby="x1">操作</button>',
+     '<b id="x2" hidden>預覽</b><button aria-labelledby="x2">操作</button>'),
     (f'<button>{SVG.format("H 5")}</button>', f'<button>{SVG.format("H 10")}</button>'),
     (f'<button>{SVG.format("H 5")}操作</button>', f'<button>{SVG.format("H 10")}操作</button>'),
     ('<button><svg width="9" height="9"><use href="#download"/></svg></button>',
