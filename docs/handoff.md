@@ -2,6 +2,17 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 測試加速（`feat/faster-tests`，待負責人合併）
+
+新增 `scripts/check.py`，用法與時機見 `AGENTS.md` 第 5 節。沒有刪測試，也沒有改門檻。
+
+- 原本一個一個跑 1,317 秒，其中 CPU 只用了約 394 秒，其餘在等網頁，所以改成平行跑。同一台 2 核心 Linux 上 `--all` 為 379 秒，1,002 通過、1 略過（Windows 換版）。
+- 平行只能用 `--dist load`，`worksteal` 會讓同一個行程開兩個 Playwright 而失敗。
+- 挑測試的 `RULES` 依據是每個測試檔的實測覆蓋率。漏挑由 `--all` 補上，所以 `--all` 仍是關卡。
+- `test_locate_missing_element_2000_rows_scan_cap_and_low_cpu` 仍偶爾掃描 4 次（上限 3 次），單獨跑也會發生，原因未查明。
+- 沒有在 macOS、Windows、Edge 上跑過。
+- 2026-12-22 併入含 #37、#40 的 `main`，補上新測試檔的規則後重跑：1,124 通過、1 略過、0 失敗，574 秒。同時跑別的瀏覽器工作時，量時間的測試會失敗，請單獨跑。
+
 ## 預設瀏覽器改成 Chrome（`fix/default-chrome`，尚未合併）
 
 - 原因：負責人的公司電腦上 Edge 會卡住、Chrome 正常。該電腦的 Edge 政策 `RemoteDebuggingAllowed` 是 false，Chrome 未設定；這很可能是主因，尚未直接證實。
@@ -214,8 +225,8 @@ v0.3 的工作清單（下一節）已全部完成，留作紀錄。
 
 ```bash
 uv sync --project app --group ui
-uv run --project app --group ui pytest tests -q          # 全部測試（需要 Chrome 或 Edge）
-uv run --project app --group ui python scripts/ui_check.py
+uv run --project app --group ui python scripts/check.py        # 開發中：只跑改動會影響的
+uv run --project app --group ui python scripts/check.py --all  # 全部測試（需要 Chrome 或 Edge）
 python scripts/dev_mock.py                               # 只改前端時用假資料
 bash run.sh                                              # 用使用者的方式啟動
 uv run --project app python scripts/build_release.py     # 打包

@@ -141,6 +141,7 @@ def test_iframe_and_shadow_dom(collector, demo_url):
         collector.infer_row(["#closed-host"])
 
 
+@pytest.mark.serial
 def test_collect_2000_rows_under_300ms(collector, demo_url):
     collector.open_url(f"{demo_url}/demo/12-long.html")
     inferred = collector.infer_row(["#item-0003"])
@@ -338,6 +339,7 @@ def test_page_timeout_and_item_metadata(collector, demo_url, monkeypatch):
 
 
 @pytest.mark.parametrize("click", [False, True, "stream", "navigate"])
+@pytest.mark.serial
 def test_cancel_slow_download(collector, demo_url, tmp_path, click):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from webrelay.engine.batch_run import BatchRunner
@@ -847,6 +849,7 @@ def test_inline_query_values(collector, demo_url, tmp_path, fragment, wait, equa
 
 
 @pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.serial
 def test_late_result_tab(collector, demo_url, tmp_path, stop):
     collector.open_url(demo_url + "/demo/02-list.html")
     collector.page.route("**/22-form.js", lambda r: r.fulfill(content_type="application/javascript", body="""
@@ -979,6 +982,7 @@ def test_async_query_no_data(collector, demo_url, tmp_path, frame, initial):
     assert valid.values["公司"] == "公司B"
 
 
+@pytest.mark.serial
 def test_async_query_stop(collector, demo_url, tmp_path):
     flow = _async_query(collector, demo_url, _READ_NAME)
     event = threading.Event()

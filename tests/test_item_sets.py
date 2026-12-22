@@ -66,6 +66,7 @@ def test_a42_first_choice_and_alternatives(collector, page):
     assert [(s.row, s.count) for s in again] == [(s.row, s.count) for s in sets]
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("words", [["開啟"], ["下載", "檢視"], []])
 def test_a42_big_page_is_fast(collector, words):
     if words:

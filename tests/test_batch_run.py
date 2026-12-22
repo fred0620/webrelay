@@ -155,6 +155,7 @@ def test_a13_resume_from_30_of_60_and_cleans_tmp(tmp_path):
     assert len(fetched) == 31 and fetched[0] == "https://example.com/30.pdf"
 
 
+@pytest.mark.serial
 def test_429_retry_stop_under_1s_and_sse_throttle(tmp_path):
     sleeps: list[float] = []
     rows = [{"id": f"R{i}", "url": f"https://example.com/r{i}.pdf"} for i in range(1, 20)]

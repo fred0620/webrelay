@@ -174,6 +174,7 @@ def test_a15_share_and_import_security(env):
         store.import_zip(many_buf.getvalue())
 
 
+@pytest.mark.serial
 def test_scan_500_flows_under_300ms_and_broken_or_draft_listed(env):
     store, _history, _tmp = env
     for i in range(500):

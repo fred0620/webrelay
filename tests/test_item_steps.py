@@ -485,6 +485,7 @@ def test_office_extensions(tmp_path):
         assert registry.register(path)["can_open"]
 
 
+@pytest.mark.serial
 def test_slow_manual_download(web):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
