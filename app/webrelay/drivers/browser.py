@@ -17,7 +17,8 @@ from ..contracts.driver import DriverError
 
 
 def installed_browsers() -> list[str]:
-    names = {"msedge": "Microsoft Edge", "chrome": "Google Chrome"}
+    """已安裝的瀏覽器，第一個是預設。Chrome 在前：有些公司的政策禁止程式控制 Edge。"""
+    names = {"chrome": "Google Chrome", "msedge": "Microsoft Edge"}
     found = []
     for channel, name in names.items():
         if sys.platform == "darwin":
@@ -69,7 +70,7 @@ class BrowserHost:
 
     def settings(self):
         installed = installed_browsers()
-        channel = self.channel or next(iter(installed), "msedge")
+        channel = self.channel or next(iter(installed), "chrome")
         return {"browser": {"mode": self.mode, "channel": channel}, "recent_hosts": self.recent,
                 "installed": installed, "connected": self.context is not None,
                 "first": not (self.root / ("edge" if channel == "msedge" else "chrome")).exists()}
