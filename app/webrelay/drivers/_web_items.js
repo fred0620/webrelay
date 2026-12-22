@@ -53,14 +53,17 @@
   const alike = (a, b) => {
     if (a.tagName !== b.tagName || (a.getAttribute("role") || "") !== (b.getAttribute("role") || "")) return false;
     const x = classesOf(a), y = classesOf(b);
-    if (x.length || y.length) return overlap(x, y) >= .5 || cousins(a, b, x, y);
-    return a.children.length === b.children.length || overlap(shape(a), shape(b)) >= .5;
-  };
-  // 「row pdf」和「row doc」：共用一個 class、裡面長得一樣，可能只是種類不同，也可能不相干，要問
-  function cousins(a, b, x, y) {
+    if (!x.length && !y.length) return a.children.length === b.children.length || overlap(shape(a), shape(b)) >= .5;
+    if (!differ(a, b)) return overlap(x, y) >= .5;
     const shared = x.filter((c) => y.includes(c)).length;
-    return shared > 0 && shared / Math.min(x.length, y.length) >= .5 && shape(a).join() === shape(b).join();
-  }
+    return shared / Math.min(x.length, y.length) >= .5 && shape(a).join() === shape(b).join();
+  };
+  // 兩邊各有對方沒有的 class：「row pdf」和「row doc」可能只是種類不同，「col product」和「col banner」則不相干。
+  // 從網頁分不出來，所以裡面長得一樣才放在一起，而且不替使用者決定。
+  const differ = (a, b) => {
+    const x = classesOf(a), y = classesOf(b);
+    return x.some((c) => !y.includes(c)) && y.some((c) => !x.includes(c));
+  };
   const chain = (el) => {                    // 往上三層的標籤：分開巢狀清單的內外層
     const out = [];
     for (let n = el.parentElement; n && out.length < 3; n = n.parentElement) out.push(n.tagName);
@@ -302,7 +305,7 @@
         all.push({
           row, where, fields: { ...fields, ...extra }, count: chosen.length,
           group: grouped ? grouped.spec : null, groupName: reach.name || null,
-          mixed: chosen.some((r) => classesOf(r).length + classesOf(unit).length > 0 && overlap(classesOf(r), classesOf(unit)) < .5),
+          mixed: chosen.some((r) => differ(r, unit)),
           reach: reach.reach, kind: kind.kind, value: kind.value || null, grouped: !!grouped, unit: tag.toLowerCase(), depth,
           sample: idx.slice(0, 5).map((i) => (actions[i] && ownText[i]) || texts[i]).map((t) => t.slice(0, 80)),
           key: keep.flatMap((k, i) => (k ? [actions[i] || rows[i]] : [])),

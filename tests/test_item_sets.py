@@ -310,6 +310,20 @@ def test_same_link_in_two_groups_does_not_move_the_group(collector, at):
     assert all(r["組別"] == r["名稱"][0] for r in got if r["名稱"] != "共用")
 
 
+@pytest.mark.parametrize("groups", [dict(甲=17, 乙=15), dict(甲=5, 乙=40, 丙=30), dict(甲=3, 乙=4, 丙=30)])
+def test_empty_heading_is_still_a_border(collector, groups):
+    """第二組有標題但沒有字：讀不到組名，不能沿用前一組。"""
+    rows = _rows(**groups)
+    rows[1 + groups["甲"]] = ("h", "")
+    _virtual(collector, rows)
+    flow = _grouped_flow("more: {scroll: true}")
+    flow.pick.where[0].value = "甲"
+    picked, got = _picked(collector, flow)
+    assert len(got) == sum(groups.values())
+    assert all(r["組別"] == ("" if r["名稱"][0] == "乙" else r["名稱"][0]) for r in got)
+    assert len(picked.selected) == groups["甲"] and len(picked.undecided) == groups["乙"]
+
+
 def test_box_without_a_heading_stays_blank(collector):
     collector.page.set_content("".join(f"<section class=g>{h}<p class=item><a href=/{n}>{n}</a></p></section>"
                                        for n, h in (("甲0", "<h2>甲</h2>"), ("沒標題", ""), ("丙0", "<h2>丙</h2>"))))
@@ -333,6 +347,18 @@ def test_similar_but_different_rows_are_asked(collector):
     html = "<div>" + "".join(f"<div class='col {'banner' if i in (2, 6) else 'product'}'><a href=/{i}>品{i}</a></div>" for i in range(9)) + "</div>"
     asked = offer(_all_match(collector, html, ".product a"))
     assert asked.preselected is None and {o.count for _, o in asked.choices} >= {7, 9}
+
+
+@pytest.mark.parametrize("shared", ["col", "col tile", "col tile box"])
+@pytest.mark.parametrize("ad", ["<button>廣告</button>", "<a href=/2>廣告</a>"])
+def test_ads_between_products_are_never_preselected(collector, shared, ad):
+    html = "<div>" + "".join(f"<div class='{shared} {kind}'>{inner}</div>" for kind, inner in (
+        ("product", "<a href=/1>品1</a>"), ("banner", ad), ("product", "<a href=/3>品3</a>"))) + "</div>"
+    asked = offer(_all_match(collector, html, ".product a"))
+    assert 2 in {o.count for _, o in asked.choices}
+    assert asked.preselected is None or asked.preselected.count == 2
+    if "button" in ad and shared != "col tile box":
+        assert 3 not in {o.count for _, o in asked.choices}
 
 
 def test_a_question_called_group_is_fine_without_groups():

@@ -702,7 +702,7 @@ class WebCollectDriver:
             )
             rows = list(data.get("rows") or [])
             if not offset:
-                self._carry_groups(rows, spec)
+                self._carry_groups(rows, spec, int(data.get("unheaded", 0)))
             total = int(data.get("total", 0))
             if not rows and offset == 0:
                 yield CollectedBatch(rows=[], page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
@@ -714,20 +714,20 @@ class WebCollectDriver:
             if offset >= total:
                 return
 
-    def _carry_groups(self, rows: list[dict[str, str]], spec: ItemsSpec) -> None:
+    def _carry_groups(self, rows: list[dict[str, str]], spec: ItemsSpec, blank: int) -> None:
         """虛擬清單往下捲後，組名那一列已不在網頁裡。用和上一個畫面重疊的那幾列，接續原來的組名。
 
+        `blank` 是開頭有幾列在網頁上找不到標題；有標題但沒有字的是另一組，不能沿用前一組。
         只比對連續的位置，不靠單一連結或名稱認：同一份文件可能列在兩組裡。接不上就留白，之後列為無法判斷。
         """
         if spec.group is None or not spec.group.before or not (spec.more and spec.more.scroll):
             return
         now = [tuple(v for k, v in row.items() if k != GROUP_FIELD) for row in rows]
-        blank = next((i for i, row in enumerate(rows) if row[GROUP_FIELD]), len(rows))
         if blank:
             old = self._window
             for size in range(min(len(old), len(now)), 1, -1):      # 至少重疊兩列才算接得上
                 if [x for x, _ in old[-size:]] == now[:size]:
-                    # 組名都在後面，所以開頭留白的這幾列是同一組
+                    # 標題都在後面，所以開頭這幾列是同一組
                     names = {group for _, group in old[-size:][:blank]}
                     if len(names) == 1:
                         for row in rows[:blank]:
@@ -827,7 +827,7 @@ class WebCollectDriver:
                         )
                         probe_rows = probe.get("rows") or []
                         if not off:
-                            self._carry_groups(probe_rows, spec)
+                            self._carry_groups(probe_rows, spec, int(probe.get("unheaded", 0)))
                         probe_total = int(probe.get("total", 0))
                         for r in probe_rows:
                             rk = self._row_key(r, spec)

@@ -34,6 +34,7 @@ class Repeats:
 
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}
+        self._last: dict[str, str] = {}
         self.held: list[tuple[object, Callable[[], None] | None]] = []
 
     def see(self, name: str, prints: dict[str, str], result: object = None,
@@ -42,8 +43,9 @@ class Repeats:
         keys = [(k, prints[k]) for k in ("files", "page") if prints.get(k)]
         others = [entry for k in keys for entry in self._seen.get(k, ())]
         twin = next((other for other, old in others if old == prints), None)
-        if twin is None:
-            self.release()
+        if prints != self._last:
+            self.release()              # 連續是和上一筆比；更早以前見過的只寫備註
+        self._last = prints
         self.held.append((result, record))
         if not keys:
             self.release()              # 沒有證據（失敗、只讀清單）：不算，也打斷連續

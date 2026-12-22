@@ -285,6 +285,19 @@ def test_wrong_files_do_not_keep_the_right_name(tmp_path):
     assert [(tmp_path / "out" / f"文件{i}.pdf").read_text() for i in range(4)] == list("對些內容")
 
 
+@pytest.mark.parametrize("files, status, ok", [("ABAB", "done", 4), ("AABB", "done", 4), ("ABBAA", "done", 5),
+                                                ("ABBB", "stopped", 1), ("ABAAA", "stopped", 2)])
+def test_only_neighbours_count_as_in_a_row(tmp_path, files, status, ok):
+    """以前見過只寫備註；要和上一筆一樣才算連續。"""
+    history = []
+    result = _run(tmp_path, [("", "", c) for c in files], _flow("- download: {css: a}"),
+                  history_record=lambda _id, key, state: history.append(state))
+    assert (result.status, result.ok) == (status, ok) and history == ["ok"] * ok
+    noted = [bool(r.notes) for r in result.results]
+    assert noted == [c in files[:i] for i, c in enumerate(files)][:len(noted)]
+    assert (tmp_path / "out/_待確認").exists() == (status == "stopped")
+
+
 def test_history_written_before_is_taken_back(tmp_path):
     """前兩筆一樣、第三筆失敗；只重跑失敗的，第三筆也一樣：三筆都要重做，歷史也不能留著做完。"""
     history = {}

@@ -132,6 +132,17 @@ def test_a44_nothing_private_in_the_snapshot(collector, demo_url, tmp_path, capl
     assert "第一則公告" in blob and "/view/1" in blob and "item_123456" not in blob and '"password"' not in blob
 
 
+@pytest.mark.parametrize("text", [
+    "/view?token=tok123", "https://user:tok123@example.com/view", "請看 example.com/a/b?tok123 謝謝", "/view#tok123",
+    "/view?<wbr>token=tok123", "/view?<b>token=tok123</b>", "?a=1&amp;token=tok123", "https://x.example/cb#access_token=tok123",
+])
+def test_address_shown_as_text_keeps_no_parameters(collector, demo_url, text):  # noqa: F811
+    collector.open_url(f"{demo_url}/demo/02-list.html")
+    collector.page.evaluate("html => { document.body.innerHTML = html; }", f"<a href='/view?token=tok123'>{text}</a><p>第 1/2 頁？ A#1</p>")
+    saved = collector.page_snapshot()["text"]
+    assert "tok123" not in saved and "第 1/2 頁？ A#1" in saved
+
+
 def test_shape_changes_with_structure_not_with_rows(collector, demo_url):  # noqa: F811
     collector.open_url(f"{demo_url}/demo/02-list.html")
 

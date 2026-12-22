@@ -16,6 +16,10 @@
     } catch (_e) { return ""; }
   };
 
+  // 網頁常把網址直接寫成文字。帳密、? 與 # 後面、和「名稱=值」都拿掉。
+  const plain = (s) => s.replace(/\/\/[^\s/@]*@/g, "//").replace(/(\S*\/[^\s?#]*)[?#]\S*/g, "$1")
+    .replace(/[^\s=]*=\S*/g, "").replace(/\s+/g, " ").trim();
+
   /** 先由上往下一層一層收，節點數超過上限時留下的是上層結構，不是網頁最前面那一塊。 */
   const take = (limit) => {
     const root = {};
@@ -38,7 +42,7 @@
       const typed = secret || FORM.has(el.tagName) || el.isContentEditable || /^(textbox|searchbox|combobox|spinbutton)$/.test(role || "");
       if (el.tagName === "INPUT") node.i = el.type;
       if (!typed) {
-        const own = flat(Array.from(el.childNodes, (n) => (n.nodeType === 3 ? n.data : " ")).join(" "));
+        const own = plain(Array.from(el.childNodes, (n) => (n.nodeType === 3 ? n.data : " ")).join(" "));
         if (own && el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: false })) node.x = own.slice(0, TEXT);
       }
       if (FORM.has(el.tagName)) continue;
