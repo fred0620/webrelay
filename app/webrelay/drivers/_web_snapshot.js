@@ -16,48 +16,36 @@
     } catch (_e) { return ""; }
   };
 
-  // 網頁常把網址直接寫成文字，中間還可能夾著 <wbr>、<b>。先把連在一起的文字接回來，
-  // 整段判斷哪裡是參數與帳密，再對應回各個文字節點；逐節點判斷會漏掉被切開的那一半。
-  const INLINE = /^(A|ABBR|B|BDI|BDO|BIG|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|Q|S|SAMP|SLOT|SMALL|SPAN|STRONG|SUB|SUP|TIME|TT|U|VAR|WBR)$/;
-  const WORD = "[\\S\\uFEFF]";                // 不可見的 U+FEFF 不算空白
-  const PRIVATE = new RegExp([
-    `[?#]${WORD}+`,                          // 查詢參數與片段，不管有沒有斜線或等號
-    `=[^\\S\\uFEFF]*${WORD}+`,                // 名稱=值，值可能在下一行
-    `%(?:3[BDF]|23)${WORD}*`,                // 編碼過的 ; = ? #
-    `(?:(?![:/@])${WORD})+:(?:(?![/@])${WORD})*@`,                  // 帳號:密碼@
-  ].join("|"), "gi");
+  // 網頁常把網址直接寫成文字，參數可能是登入代碼。不去算參數從哪裡到哪裡（換個切法就會漏），
+  // 同一段連在一起的文字只要看起來帶有參數或帳密，整段都不存，只留「…」。
+  const INLINE = /^(A|ABBR|B|BDI|BDO|BIG|BR|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|Q|S|SAMP|SLOT|SMALL|SPAN|STRONG|SUB|SUP|TIME|TT|U|VAR|WBR)$/;
+  const UNSEEN = /[\s\p{C}\p{Default_Ignorable_Code_Point}]/gu;
+  const NUMBER = /(^|[\s\u3000-\u9fff])#\d+(?![\w-])/g;    // 「工單 #123」不是網址
+  const isPrivate = (raw) => {
+    const text = raw.replace(NUMBER, "$1").replace(UNSEEN, "");
+    return /[?#=]|%[0-9a-f]{2}|[/:][^@]*@/i.test(text);
+  };
 
   const cleaned = () => {
     const out = new Map();
-    let run = "", parts = [];
+    let run = [];
     const flush = () => {
-      if (!/[?#=%@]/.test(run)) {
-        for (const [node] of parts) out.set(node, node.data);
-      } else {
-        const keep = new Uint8Array(run.length).fill(1);
-        for (const m of run.matchAll(PRIVATE)) keep.fill(0, m.index, m.index + m[0].length);
-        for (const [node, start] of parts) {
-          let text = "";
-          for (let i = 0; i < node.data.length; i += 1) if (keep[start + i]) text += node.data[i];
-          out.set(node, text);
-        }
-      }
-      run = ""; parts = [];
+      const hide = isPrivate(run.map((n) => n.data).join(""));
+      for (const n of run) out.set(n, !hide ? n.data : n.data.trim() ? "…" : "");
+      run = [];
     };
-    const walk = (parent) => {
+    const walk = (parent, linked) => {
       for (const node of [...(parent.shadowRoot ? parent.shadowRoot.childNodes : []), ...parent.childNodes]) {
-        if (node.nodeType === 3) {
-          parts.push([node, run.length]);
-          run += node.data;
-        } else if (node.nodeType === 1 && !SKIP.has(node.tagName.toUpperCase())) {
-          const joined = INLINE.test(node.tagName) || (node.tagName !== "BR" && /^(inline|contents)/.test(getComputedStyle(node).display));
-          if (!joined) flush();
-          walk(node);
-          if (!joined) flush();
-        }
+        if (node.nodeType === 3) run.push(node);
+        if (node.nodeType !== 1 || SKIP.has(node.tagName.toUpperCase())) continue;
+        const link = linked || node.tagName === "A";     // 一個連結裡的文字算一段，不管怎麼排版
+        const joined = linked || INLINE.test(node.tagName) || /^(inline|contents|none)/.test(getComputedStyle(node).display);
+        if (!joined) flush();
+        walk(node, link);
+        if (!joined) flush();
       }
     };
-    walk(document.body);
+    walk(document.body, false);
     flush();
     return out;
   };
@@ -73,9 +61,9 @@
       count += 1;
       const box = el.getBoundingClientRect();
       node.t = el.tagName.toLowerCase();
-      const classes = semanticClasses(el), role = el.getAttribute("role");
+      const classes = semanticClasses(el).filter((c) => !isPrivate(c)), role = el.getAttribute("role");
       const id = el.getAttribute("id");
-      if (id) node.id = id.slice(0, TEXT);
+      if (id && !isPrivate(id)) node.id = id.slice(0, TEXT);
       if (role) node.r = role.slice(0, 40);
       if (classes.length) node.c = classes;
       node.b = [box.left + scrollX, box.top + scrollY, box.width, box.height].map(Math.round);
