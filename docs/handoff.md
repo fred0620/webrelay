@@ -6,7 +6,9 @@
 
 本輪驗收修正 d50c517，327704a 帶入 main。列內和明細頁先比對用途、格式及結構，明細試做可再指一次。慢速下載等待可停止，補齊常見文件開啟權限。Linux Chrome 分組 912 通過、1 項 Windows 換版略過，bench 12 項全過。帶入 main 前 Linux Edge 逐筆測試 31 項全過。本輪未驗證 Windows 桌面、實站及超大檔案落盤。升級 Playwright 時需複驗非同步下載等待。
 
-**最新（Claude 開發，等待 Antigravity 複驗）：** 上面 d50c517 的用途字清單已移除，改成通用比對，見 `docs/design.md` 的 0.4.2 一節與規格 §3.3 第 2a 點。程式在 `_web_scan.js`（`features`、`candidatesOf`、`choicesOf`、`resolvePath`）、`web.py`（`detail_path`、`resolve_items`）與 `build.py`（`_settle_choice`、`_teach_again`）。明細頁會記住 iframe，並等內容出現且穩定。測試在 `tests/test_item_steps.py`。
+**最新（Claude 修正 e395c45 的複驗問題，等待再複驗）：** 固定文字改成整段相同，不再只比檔案連結的第一個字；標籤與圖示（`signsOf`，存成雜湊）也要相同，沒有文字時連自己的 class 都要相同；位置回退已移除。檔名有空白時由 `fileNames` 從頁面找完整檔名。`_teach_again` 保留兩筆共同的特徵。`want` 多了 `signs`，之前在這個分支存的流程要重新示範。Windows Edge 的 `test_relative_item_steps[same]` 曾失敗一次，原因未查明。
+
+**前一輪（e395c45）：** 上面 d50c517 的用途字清單已移除，改成通用比對，見 `docs/design.md` 的 0.4.2 一節與規格 §3.3 第 2a 點。程式在 `_web_scan.js`（`features`、`candidatesOf`、`choicesOf`、`resolvePath`）、`web.py`（`detail_path`、`resolve_items`）與 `build.py`（`_settle_choice`、`_teach_again`）。明細頁會記住 iframe，並等內容出現且穩定。測試在 `tests/test_item_steps.py`。
 
 從 #34、#35 合併後的 main（2088fcb）開出 `fix/item-steps-and-downloads`。實作 §3.3 第 2、3、5 點及 §5.4。操作前記下相對列位置，正式執行重新取每一筆。示範後再試兩筆，比較網址及檔案內容。儲存及人工步驟不自動重播。
 

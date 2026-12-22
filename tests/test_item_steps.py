@@ -666,9 +666,6 @@ def test_detail_file_names_and_types_do_not_matter(web, query_site, names, word)
       <a {'id=t' if i == 1 else ''} download=true href="/files/99{i}07/download?frd=1">{word} {n}</a> (9 MB)"""
              for i, n in enumerate(names, 1)]
     path, out = _details(web, query_site, pages)
-    if not word and names[0].startswith("My"):
-        assert out[1:] == [None, None]      # 整串都是有空白的檔名，一頁看不出哪些字固定：找不到，請使用者再指一次
-        return
     assert out == [f"{word} {n}".strip() for n in names]
     assert not any(x in str(path) for x in ("lec", "第一章", "課程1", "9907", "99107", "pdf"))
 
@@ -716,20 +713,15 @@ def test_detail_in_iframe_that_loads_late(web, query_site):
     assert _shown(web.resolve_item(None, path, timeout=5)) == "調閱 f2.pdf"
 
 
-@pytest.mark.parametrize("choice,expected", [
-    ("名稱有「合併」的", [["合併1"], ["合併2"], ["合併3"], ["合併4"]]),
-    ("全部下載", [["合併1", "個別1"], ["個別2", "合併2"], ["更正3", "合併3", "個別3"], ["個別4", "合併4"]]),
-])
-def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expected):
-    """從示範、試做、存檔再讀回，到正式執行：逐筆比對檔案內容，並看得到試做時按了什麼。"""
+def _build_and_run(web, query_site, tmp_path, pages, shown, choice=None):
+    """從示範、試做、存檔再讀回，到正式執行。回傳下載到的內容、執行時的錯誤與建立時問的問題。"""
     from webrelay.contracts.model import Element
     from webrelay.engine import Engine, text as T
-    pages = {1: ["合併", "個別"], 2: ["個別", "合併"], 3: ["更正", "合併", "個別"], 4: ["個別", "合併"]}
     query_site.pages["/page"] = "<ul>" + "".join(f'<li><a href="/c{i}">公司{i}</a></li>' for i in pages) + "</ul>"
     for i, names in pages.items():
         query_site.pages[f"/c{i}"] = "<h2>附件</h2>" + "".join(
-            f'<p><a class="doc" id="f{n}{i}" download="{n}{i}.pdf" href="data:application/pdf,%25PDF-{n}{i}">{n}財報{i}.pdf</a></p>'
-            for n in names)
+            f'<p><a class="doc" id="f{n}{i}" download="{n}{i}.pdf" href="data:application/pdf,%25PDF-{n}{i}">'
+            f'{shown.format(n=n, i=i)}</a></p>' for n in names)
     web.page.reload()
     demo = web.locate(Cues(css="li:first-child a")).element
     store = SimpleNamespace(dictionary=lambda: {"入口": Element(cues=anchor.cues)}, save_run=lambda record: None)
@@ -751,13 +743,11 @@ def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expec
         asked.append((text, [o.label for o in options]))
         return next(o.id for o in options if o.label == choice)
     s.choose = choose
-    s.pick_element = lambda *a, **kw: web.locate(Cues(css="#f合併1")).element
+    s.pick_element = lambda *a, **kw: web.locate(Cues(css=f"#f{pages[1][0]}1")).element
     web.act(demo.ref)
     step = s._define(T.DOWNLOAD)
     step.id = "s3"
-    assert asked == [("這一頁有 2 個一樣的按鈕或連結，每一筆要怎麼選？",
-                      ["名稱有「合併」的", "第 1 個", "名稱有別的字…", "全部下載"])]
-    assert not any(x in str(step.to_dict()) for x in ("f合併1", "公司1", "財報1"))
+    assert not any(x in str(step.to_dict()) for x in (f"f{pages[1][0]}1", "公司1", "財報1"))
     loop.steps = [Step(id="s2", action="click", element=ITEM), step]
     s.do_action(step, s.find(step, "build", {}), {}, "build")
     s._demo[step.id] = s._trial_result(step)
@@ -770,11 +760,40 @@ def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expec
     events = []
     run = runner._session = Session(runner, lambda *a: events.append(a), "run", flow=flow)
     run.driver = web
-    run._ask_repair_question = lambda _, exc, *rest: pytest.fail(str(exc))
+    errors = []
+
+    def repair(_, exc, *rest):
+        errors.append(str(exc))
+        raise exc
+    run._ask_repair_question = repair
     run.choose = lambda *a, **kw: T.NO
-    run.main_run(flow, [{}], "auto")
+    try:
+        run.main_run(flow, [{}], "auto")
+    except DriverError:
+        assert errors
     done = [runner.files.files[d["id"]].read_bytes().decode() for kind, d in events if kind == "download"]
-    assert done == ["%PDF-" + n for names in expected for n in names]
+    return done, errors, asked
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("名稱有「合併」的", [["合併1"], ["合併2"], ["合併3"], ["合併4"]]),
+    ("全部下載", [["合併1", "個別1"], ["個別2", "合併2"], ["更正3", "合併3", "個別3"], ["個別4", "合併4"]]),
+])
+def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expected):
+    """逐筆比對檔案內容，並看得到試做時按了什麼。"""
+    pages = {1: ["合併", "個別"], 2: ["個別", "合併"], 3: ["更正", "合併", "個別"], 4: ["個別", "合併"]}
+    done, errors, asked = _build_and_run(web, query_site, tmp_path, pages, "{n}財報{i}.pdf", choice)
+    assert asked == [("這一頁有 2 個一樣的按鈕或連結，每一筆要怎麼選？",
+                      ["名稱有「合併」的", "第 1 個", "名稱有別的字…", "全部下載"])]
+    assert not errors and done == ["%PDF-" + n for names in expected for n in names]
+
+
+def test_run_stops_when_an_item_only_has_another_file(web, query_site, tmp_path):
+    """前三筆都有正式版，第四筆只有草稿：不可以下載草稿當成正式版。"""
+    pages = {1: ["正式版"], 2: ["正式版"], 3: ["正式版"], 4: ["草稿"]}
+    done, errors, asked = _build_and_run(web, query_site, tmp_path, pages, "下載 {n} r{i}.pdf")
+    assert done == ["%PDF-正式版1", "%PDF-正式版2", "%PDF-正式版3"]
+    assert errors and "沒有示範的元素" in errors[0] and not asked
 
 
 def test_teach_again_learns_from_two_examples(web, query_site):
@@ -800,3 +819,118 @@ def test_teach_again_learns_from_two_examples(web, query_site):
     assert _shown(s.find(step, "auto", {}).element) == names[2]
     web.page.goto(base + "/d1")
     assert _shown(s.find(step, "auto", {}).element) == names[0]      # 第一筆也還認得
+
+
+def _icon_rows(web, bodies, demo=1):
+    """每一列一個按鈕（內容由 bodies 給），示範第 demo 列，回傳每一列實際按到的是第幾列的按鈕。"""
+    web.page.set_content("<ul>" + "".join(
+        f"<li><a href='#'>課程{i}</a>{body}</li>" for i, body in enumerate(bodies, 1)) + "</ul>")
+    web.page.evaluate("""document.querySelectorAll('li').forEach((li, i) =>
+        li.querySelectorAll('button').forEach((b) => { b.onclick = () => { window.clicked = i + 1; }; }))""")
+    items = web.similar(web.locate(Cues(css="li:first-child a")).element.ref)
+    clicked = web.locate(Cues(css=f"li:nth-child({demo}) button")).element
+    _, path = web.item_target(items[0].ref, clicked.ref)
+    out = []
+    for item in items:
+        web.page.evaluate("window.clicked = null")
+        try:
+            web.act(web.resolve_item(item.ref, path).ref)
+        except DriverError:
+            pass
+        out.append(web.page.evaluate("window.clicked"))
+    return out
+
+
+SVG = '<svg width="12" height="12"><path d="M 0 0 {}"/></svg>'
+
+
+@pytest.mark.parametrize("right,wrong", [
+    ('<button class="tool"><i class="download"></i></button>', '<button class="tool"><i class="preview"></i></button>'),
+    ('<button class="tool"><span class="download"></span></button>', '<button class="tool"><span class="preview"></span></button>'),
+    ('<button class="tool download"></button>', '<button class="tool preview"></button>'),
+    ('<button class="tool act-101"></button>', '<button class="tool act-102"></button>'),
+    ('<button aria-label="download">操作</button>', '<button aria-label="preview">操作</button>'),
+    ('<button title="download">操作</button>', '<button title="preview">操作</button>'),
+    ('<button aria-label="download">操作</button>', '<button>操作</button>'),
+    (f'<button>{SVG.format("H 5")}</button>', f'<button>{SVG.format("H 10")}</button>'),
+    (f'<button>{SVG.format("H 5")}操作</button>', f'<button>{SVG.format("H 10")}操作</button>'),
+    ('<button><svg width="9" height="9"><use href="#download"/></svg></button>',
+     '<button><svg width="9" height="9"><use href="#preview"/></svg></button>'),
+    ('<button><img width="9" height="9" src="/icon?name=download"></button>',
+     '<button><img width="9" height="9" src="/icon?name=preview"></button>'),
+    ('<button class="tool" style="width:9px;height:9px;background-image:url(/download.png)"></button>',
+     '<button class="tool" style="width:9px;height:9px;background-image:url(/preview.png)"></button>'),
+])
+@pytest.mark.parametrize("demo", [1, 3])
+def test_other_icon_or_label_is_another_button(web, right, wrong, demo):
+    """文字、class 或位置相同，但圖示或標籤不同，就不是同一個按鈕。"""
+    size = "<style>button,i,span{display:inline-block;min-width:9px;min-height:9px}</style>"
+    assert _icon_rows(web, [size + right, size + wrong, size + right], demo) == [1, None, 3]
+
+
+@pytest.mark.parametrize("bodies", [
+    ['<button class="tool active"><i class="download"></i></button>', '<button class="tool"><i class="download"></i></button>'],
+    ['<button class="b_103741"><i class="download"></i></button>', '<button class="b_103742"><i class="download"></i></button>'],
+    ['<button title="下載 a1.pdf">下載</button>', '<button title="下載 b2.docx">下載</button>'],
+    ['<button title="下載 課程1">下載</button>', '<button title="下載 課程2">下載</button>'],
+])
+def test_state_numbers_and_names_are_not_another_button(web, bodies):
+    size = "<style>button,i{display:inline-block;min-width:9px;min-height:9px}</style>"
+    assert _icon_rows(web, [size + b for b in bodies]) == [1, 2]
+
+
+def test_detail_words_before_file_name_must_match(web, query_site):
+    """「下載 正式版 r1.pdf」與「下載 草稿 r4.pdf」不是同一個；只有頁面能證明是檔名的字才可以不同。"""
+    def link(i, word, name):
+        return (f'<a {"id=t" if i == 1 else ""} class="doc" download="{name}{i}.pdf" '
+                f'href="data:application/pdf,%25PDF-{name}{i}">{word} r{i}.pdf</a>')
+    _, out = _details(web, query_site, [link(1, "下載 正式版", "正式版"), link(2, "下載 正式版", "正式版"),
+                                        link(3, "下載 草稿", "草稿"), link(4, "下載", "草稿")])
+    assert out == ["下載 正式版 r1.pdf", "下載 正式版 r2.pdf", None, None]
+
+
+@pytest.mark.parametrize("where", ["download", "url", "heading"])
+def test_detail_file_name_with_spaces_is_known_from_page(web, query_site, where):
+    from urllib.parse import quote
+    names = ["My Notes on Consensus.pdf", "lec_2.pdf", "第 3 章 補充.docx"]
+    pages = []
+    for i, n in enumerate(names, 1):
+        href = f"/f/{quote(n)}" if where == "url" else f"/f/{i}"
+        pages.append((f"<h2>{n}</h2>" if where == "heading" else "") +
+                     f'<a {"id=t" if i == 1 else ""} download="{n if where == "download" else ""}" href="{href}">下載 {n}</a>')
+    path, out = _details(web, query_site, pages)
+    assert out == [f"下載 {n}" for n in names]
+    assert "notes" not in str(path).lower()
+
+
+def test_detail_file_type_icon_does_not_matter(web, query_site):
+    icons = [("pdf", "a.pdf"), ("ppt", "b.pptx"), ("word", "c.docx")]
+    pages = [f'<a {"id=t" if i == 1 else ""} href="/f/{n}"><i class="fa fa-file-{t}"></i> {n}</a>'
+             for i, (t, n) in enumerate(icons, 1)]
+    assert _details(web, query_site, pages)[1] == ["a.pdf", "b.pptx", "c.docx"]
+
+
+def test_teach_again_keeps_what_both_share(web, query_site):
+    """第二筆的 class 不同、圖示相同：再指一次後只要求共同的圖示，換了圖示的仍然找不到。"""
+    def page(i, cls, icon):
+        return f'<style>i{{display:inline-block;width:9px;height:9px}}</style><button id=t{i} class="{cls}"><i class="{icon}"></i></button>'
+    base = str(query_site).rsplit("/", 1)[0]
+    for i, (cls, icon) in enumerate([("tool big", "download"), ("tool", "download"), ("tool new", "download"),
+                                     ("tool", "preview")], 1):
+        query_site.pages[f"/d{i}"] = page(i, cls, icon)
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.driver, s.current_item = web, SimpleNamespace(label="", ref="")
+    s._highlight = s.mark_element = s.say = lambda *a, **kw: None
+    web.page.goto(base + "/d1")
+    path = s._settle_choice(web.detail_path(web.locate(Cues(css="#t1")).element.ref))
+    step = Step(id="s2", action="click", element=ITEM, args={"detail_path": path, "find_timeout": .5})
+    web.page.goto(base + "/d2")
+    with pytest.raises(DriverError):
+        s.find(step, "build", {})
+    s.pick_element = lambda *a, **kw: web.locate(Cues(css="#t2")).element
+    s._teach_again(step, {}, 2)
+    web.page.goto(base + "/d3")
+    assert s.find(step, "auto", {}).element.cues.id == "t3"
+    web.page.goto(base + "/d4")
+    with pytest.raises(DriverError):
+        s.find(step, "auto", {})

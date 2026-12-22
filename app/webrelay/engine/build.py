@@ -907,12 +907,14 @@ class BuildMixin:
         self._defining = step.action if step.action == T.DOWNLOAD else None
         other = self._settle_choice(self.driver.detail_path(picked.ref, self._item_strip()), detail=True)
         old, new = path["want"], other["want"]
-        if (old["text"], old["file"]) != (new["text"], new["file"]):
+        if old["text"] and old["text"] == new["text"]:      # 文字相同就不比自己的 class
+            old, new = {**old, "classes": []}, {**new, "classes": []}
+        if old.get("learned") or any(old[k] != new[k] for k in ("text", "file", "signs", "classes")):
             path["want"] = {
-                "tag": new["tag"], "text": "", "learned": True,
-                "words": [w for w in old["words"] if w in new["words"]],
+                "tag": new["tag"], "learned": True,
+                "text": old["text"] if old["text"] == new["text"] else None,      # None 表示兩筆不同，不比
                 "file": old["file"] if old["file"] == new["file"] else None,
-                "classes": [c for c in old["classes"] if c in new["classes"]],
+                **{k: [x for x in old[k] if x in new[k]] for k in ("words", "signs", "classes")},
             }
         path["choose"] = [*(path.get("choose") or []), *(c for c in other["choose"] if c not in (path.get("choose") or []))]
         if path.get("frame") != other.get("frame"):
