@@ -1118,7 +1118,7 @@
     return contexts.get(rows);
   };
   const stripOf = (el, row, ctx) => {        // 這一列別處寫著、而且只有這一列有的字：這一筆的名稱
-    if (!ctx.strips.has(row)) ctx.strips.set(row, (ctx.leaves.get(row) || []).filter((x) => x.text.length >= 2 && ctx.times.get(x.text) < 2));
+    if (!ctx.strips.has(row)) ctx.strips.set(row, (ctx.leaves.get(row) || []).filter((x) => x.text.length >= 2 && ctx.times.get(x.text) < 2 && !DOING.test(x.text)));   // 狀態「取消」不能把「取消核准」變成「核准」
     return ctx.strips.get(row).filter((x) => !el.contains(x.node)).map((x) => x.text).sort((x, y) => y.length - x.length);
   };
   const NAME = "\u0002", ICON = "\u0003";
@@ -1147,18 +1147,33 @@
     const common = x.filter((c) => y.includes(c)).length;
     return common * 2 >= x.length + y.length - common;
   };
+  // 同一列有好幾個「下載」時，用自己寫的（2024）、檔案類型的圖示、前面緊接的字（「PDF：」）分辨
+  const HINTS = {
+    said: (el) => squash(rawText(el)),
+    file: (el) => [el, ...el.querySelectorAll("*")].flatMap((x) => `${x.getAttribute("class") || ""} ${x.getAttribute("src") || ""}`
+      .toLowerCase().split(/[^a-z]+/)).filter((w) => w !== "text" && w !== "alt" && w !== "image" && w !== "img" && FILE_WORDS.test(w)).sort().join(" "),
+    after: (el, row, ctx) => (ctx.leaves.get(row) || []).filter((x) => !el.contains(x.node) &&
+      (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()?.text || "",
+  };
+  // 名稱的位置上寫著「上傳」「還原」：這一列還沒有東西，那是別的按鈕
+  const DOING = new RegExp("^(上傳|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|新增|新建|建立|加入|補件|補上傳|重新上傳|" +
+    "登入|送出|提交|退回|核准|駁回|作廢|申請|upload|delete|remove|undo|restore|recall|cancel|edit|modify|add|create|new|attach|login|log in|sign in|submit|approve|reject|withdraw)" +
+    "\\s*(檔案|档案|文件|附件|資料|此筆|a |the )*\\s*(files?|documents?|attachments?|item)?$", "i");
+  const fileLike = (el) => FILE_END.test(squash(rawText(el)).match(FILE_NAME)?.pop() || "");
+  const saves = (el) => !!el.closest("[download]");
   // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
   const slotOf = (row, act, ctx) => {
     const root = cellOf(row, act.col);
     if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
+    const other = (el) => (act.named && DOING.test(squash(rawText(el)))) || (act.file && !fileLike(el)) || (act.saves && !saves(el));
     const pool = poolOf(root, act.pool).filter((el) => !act.not.includes(keyOf(el, row, ctx)));
     if (pool.length !== act.count) return null;
     const el = follow(root, act.parts);
-    if (el && el.tagName === act.tag && pool.includes(el) && classesFit(el, act.classes) && before(root, el) === act.before) return el;
+    if (el && el.tagName === act.tag && pool.includes(el) && classesFit(el, act.classes) && before(root, el) === act.before) return other(el) ? null : el;
     // 前面多了徽章之類的字：靠 class 認，而且只能有一個
     const named = act.only
       ? pool.filter((x) => x.tagName === act.tag && stableClasses(x).size && classesFit(x, act.classes)) : [];
-    return named.length === 1 && act.count === 1 ? named[0] : null;
+    return named.length === 1 && act.count === 1 && !other(named[0]) ? named[0] : null;
   };
   const pickAct = (row, act, ctx) => {
     if (!act || act.by === "row") return row;
@@ -1170,6 +1185,10 @@
     if (act.by === "label") {
       const ok = act.texts[0].startsWith(ICON) ? hits
         : hits.filter((el) => { const x = looseSigns(el, act.texts[0], row, ctx); return x.length === act.signs.length && x.every((v) => act.signs.includes(v)); });
+      if (act.hint) {
+        const same = ok.filter((el) => HINTS[act.hint[0]](el, row, ctx) === act.hint[1]);
+        return same.length === 1 ? same[0] : null;
+      }
       return ok.length === act.total ? ok[act.nth] : null;
     }
     if (hits.length === 1) return hits[0];
@@ -1205,12 +1224,23 @@
       .map((el) => stripOf(el, r, ctx).reduce((text, name) => text.split(name).join(""), squash(rawText(el)))) : []; });
     const numbered = new Set(says).size * 2 > says.length && !key.startsWith(ICON) &&
       (mine.length === 1 || !stripOf(target, row, ctx).length);
-    if (key !== NAME && !numbered && often >= 2 && often * 2 >= some.length && !also.length) {
+    const asLabel = () => {
       const signs = key.startsWith(ICON) ? [] : looseSigns(target, key, row, ctx);
-      const hits = mine.filter((el) => keyOf(el, row, ctx) === key &&
-        (key.startsWith(ICON) || looseSigns(el, key, row, ctx).join() === signs.join()));
-      return { by: "label", pool, col, texts: [key], signs, nth: hits.indexOf(target), total: hits.length };
-    }
+      const alike = (r) => { const c = cellOf(r, col); return !c ? [] : poolOf(c, pool).filter((el) => keyOf(el, r, ctx) === key &&
+        (key.startsWith(ICON) || looseSigns(el, key, r, ctx).join() === signs.join())); };
+      const hits = alike(row);
+      let hint = null;
+      if (hits.length > 1) {
+        const rest = some.map((r) => [r, alike(r)]);
+        for (const name of ["said", "file", "after"]) {
+          const mark = HINTS[name](target, row, ctx);
+          const has = ([r, els]) => els.filter((el) => HINTS[name](el, r, ctx) === mark).length === 1;
+          if (mark && has([row, hits]) && rest.filter(has).length * 2 >= rest.length) { hint = [name, mark]; break; }
+        }
+      }
+      return { by: "label", pool, col, texts: [key], signs, nth: hits.indexOf(target), total: hits.length, hint };
+    };
+    if (key !== NAME && !numbered && often >= 2 && often * 2 >= some.length && !also.length) return asLabel();
     // 同一個位置上，各列寫的是什麼：多半不重複是名稱；就那幾種說法（下載、已下載）是按鈕字
     const place = (r) => { const c = cellOf(r, col); const el = c && follow(c, base.parts); return el && el.tagName === base.tag ? el : null; };
     const said = some.map((r) => [r, place(r)]).filter(([, el]) => el).map(([r, el]) => keyOf(el, r, ctx));
@@ -1218,6 +1248,13 @@
     const at = times(said);
     const main = [...at].find(([k, n]) => k !== NAME && n >= 2 && n * 2 >= said.length);
     const repeated = [...at].filter(([k, n]) => n >= 2 && k !== NAME).map(([k]) => k);
+    // 「訂單甲　核准」「訂單乙　刪除」：前面已經有名稱，這裡寫的就是按鈕字，只認示範的那一種。
+    // 「已下載」和「下載」是同一種的兩種說法。
+    const plain = (k) => k.replace(/^(已經|已|重新|再次|re-?(?=[a-z]{4}))/i, "").replace(/ed$/i, "").replace(/e$/i, "");
+    const titled = (ctx.leaves.get(row) || []).some((x) => /[a-z\u3400-\u9fff]/i.test(x.text) && x.text.length >= 2 && ctx.times.get(x.text) < 2 &&
+      !target.contains(x.node) && (x.node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (titled && key !== NAME && !numbered && !also.length && (at.size * 2 <= said.length || main) &&
+      !(main && plain(main[0]) === plain(key))) return asLabel();
     const words = key === NAME || numbered ? [] : also.length && often >= 2 ? [key, ...also]
       : main ? [...new Set([main[0], key])]                                 // 多數寫「下載」，示範的這一筆寫「已下載」
       : at.size * 2 <= said.length && repeated.includes(key) ? repeated : [];
@@ -1231,6 +1268,11 @@
     // 這個 class 在示範的列裡是不是只有它有：是的話，前面多了徽章也認得出來
     const steady = base.classes.filter((c) => !CHANGING.test(c));
     base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
+    base.named = !DOING.test(squash(rawText(target)));
+    const here = some.map(place).filter(Boolean);
+    const most = (test) => test(target) && here.filter(test).length * 5 >= here.length * 3;
+    base.file = most(fileLike) && here.every((el) => fileLike(el) || DOING.test(squash(rawText(el))));
+    base.saves = most(saves) && here.every((el) => saves(el) || DOING.test(squash(rawText(el))));
     if (words.includes(key)) return { by: "words", ...base, texts: words, not, count };
     return { by: "name", ...base, not, count };
   };
@@ -1369,9 +1411,13 @@
       }
     }
     if (arg.set && hasDupOrEmpty) {          // 每一列都叫「下載」：把那一列的各段文字給上層挑一段來稱呼
-      for (let i = 0; i < found.items.length; i++) {
-        items[i].row = leavesOf(found.items[i].rowNode).slice(0, 8).map((x) => x.shown);
-      }
+      const all = found.items.map((x) => leavesOf(x.rowNode));
+      const times = new Map();
+      for (const list of all) for (const t of new Set(list.map((x) => x.text))) times.set(t, (times.get(t) || 0) + 1);
+      // 先用只有這一列才有的字：做完後前面多了「已處理」，還是叫同一個名稱
+      const own = all.map((list) => list.filter((x) => times.get(x.text) < 2 && /[a-z\u3400-\u9fff]/i.test(x.text)));
+      const use = own.every((list) => list.length) ? own : all;
+      use.forEach((list, i) => { items[i].row = list.slice(0, 8).map((x) => x.shown); });
     }
     // Batch DOM writes AFTER all reads to avoid layout thrashing
     for (let i = 0; i < found.items.length; i++) {

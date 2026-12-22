@@ -82,6 +82,38 @@ PAGES = {
                  "td td:nth-of-type(2) a", ALL),
 }
 
+# 操作欄每列一個按鈕、種類不同：只按示範的那一種
+KINDS = ["核准", "退回", "核准", "刪除", "核准"]
+PAGES["操作欄每列不同"] = (ul(lambda i, n: f"<b>訂單{n}</b> " + a(KINDS[i], f"D{i}", "btn")), LI, ["D0", "D2", "D4"])
+PAGES["操作欄每列不同，示範的是少數"] = (
+    ul(lambda i, n: f"<b>Order {'ABCDE'[i]}</b> " + a("Delete" if i in (0, 3) else "Edit", f"D{i}", "btn")), LI, ["D0", "D3"])
+PAGES["狀態的字是按鈕字的一部分"] = (
+    ul(lambda i, n: f"<b>單{n}</b> <i>{'取消' if i == 2 else '進行中'}</i> " + a("取消核准" if i == 2 else "核准", f"D{i}", "btn")), LI, NOT_3RD)
+PAGES["還沒有檔案的寫上傳"] = (
+    table(lambda i, n: f"<td>{n}</td><td>{a('上傳', f'X{i}') if i in (2, 3) else a(n + '報價單.pdf', f'D{i}')}</td><td></td>"),
+    TD2, ["D0", "D1", "D4"])
+
+
+def files(gone=(), text="上傳", name="{n}報價單.pdf"):
+    return table(lambda i, n: f"<td>單{i}</td><td>{a(text, f'X{i}') if i in gone else a(name.format(n=n), f'D{i}')}</td><td></td>")
+
+
+def years(third=(2024, 2023, 2022)):
+    return ul(lambda i, n: f"<b>{n}</b> " + " ".join(
+        a(y, f"{'D' if y == 2024 else 'X'}{i}", "btn") for y in (third if i == 2 else (2024, 2023, 2022))))
+
+
+def kinds(swap=()):
+    def one(i, n):
+        both = [f"<span>PDF：</span>{a('下載', f'D{i}', 'btn')}", f"<span>Excel：</span>{a('下載', f'X{i}', 'btn')}"]
+        return f"<b>{n}</b> " + " ".join(reversed(both) if i in swap else both)
+    return ul(one)
+
+
+def file_icons(third=("pdf", "excel")):
+    return ul(lambda i, n: f"<b>{n}</b> " + " ".join(
+        a(icon("file-" + k), f"{'D' if k == 'pdf' else 'X'}{i}", "btn") for k in (third if i == 2 else ("pdf", "excel"))))
+
 
 def found(web, chosen):  # noqa: F811
     items = web.items_in_set(chosen.saved())
@@ -121,11 +153,41 @@ def test_same_words_in_every_week_still_offer_the_week(make, web):  # noqa: F811
 @pytest.mark.parametrize("before, after, expected", [
     (named_icons(), named_icons((2,)), NOT_3RD),
     (titles(), titles((3,)), ["D0", "D1", "D2", "D4"]),
+    (files(), files((2,)), NOT_3RD),
+    (files(name="{n} quote"), files((2,), "Upload", "{n} quote"), NOT_3RD),
+    (file_icons(), file_icons(("excel", "word")), NOT_3RD),
+    (years(), years((2023, 2022, 2021)), NOT_3RD),
 ])
 def test_page_changes_after_saving(make, query_site, before, after, expected):  # noqa: F811
-    b = make(before, [LI], ["對", "全部自動做"])
+    b = make(before, [TD2 if "<table" in before else LI], ["對", "全部自動做"])
     b.build()
     query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + after
     b.said.clear()
     assert b.run() == expected
     assert any("有 1 列認不出" in text for text in b.said)
+
+
+@pytest.mark.parametrize("before, after", [(years(), years((2025, 2024, 2023))), (kinds(), kinds((2,)))])
+def test_the_same_one_of_several_after_the_order_changes(make, query_site, before, after):  # noqa: F811
+    b = make(before, [LI], ["對", "全部自動做"])
+    b.build()
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + after
+    assert b.run() == ALL
+
+
+def test_a_done_mark_in_front_does_not_change_the_names(make, web):  # noqa: F811
+    b = make(ul(lambda i, n: f"<b>{n}</b> " + a("下載", f"D{i}", "btn")), [LI], ["對", "全部自動做"])
+    b.build()
+    download = web.download
+
+    def mark(ref, *args, **kw):
+        result = download(ref, *args, **kw)
+        web.page.evaluate("""r => document.querySelector(`[data-webrelay-ref="${r}"]`).closest("li")
+                             .insertAdjacentHTML("afterbegin", "<i>已處理</i> ")""", ref)
+        return result
+
+    web.download = mark
+    try:
+        assert b.run() == ALL
+    finally:
+        web.download = download
