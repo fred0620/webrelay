@@ -450,6 +450,7 @@ def test_dynamic_detail_links(web,tmp_path):
     s.active_loop = Step(action="loop",loop="elements")
     s._list_page,s._list_url = web.list_location()
     s._highlight = s.mark_element = lambda *a,**kw:None
+    s.choose = lambda text, options, **kw: options[0].id
     s.ask_text = lambda *a,**kw:"報告"
     for i in [2,1,3,4,5]:
         s.active_item = s.current_item = SimpleNamespace(label=f"課程{i}")
@@ -537,11 +538,12 @@ def test_detail_trial_recovery(web, query_site, tmp_path, needs_point):
     query_site.pages["/page"] = "<ul>"+"".join(
         f'<li><a href="/unit{i}">課程{i}</a></li>' for i in range(1,6))+"</ul>"
     for i in range(1,6):
-        heading = "教材" if i == 1 or not needs_point else "講義"
+        first = i == 1 or not needs_point
+        heading, name = ("教材", "筆記") if first else ("講義", "投影片")
         tag = "a" if i == 1 else "button"
         query_site.pages[f"/unit{i}"] = f"""
         <section><h3>說明</h3><a download="misc.pdf" href="data:application/pdf,%25PDF-wrong">下載 說明.pdf</a></section>
-        <section><h3>{heading}</h3><{tag} id="file_7100{i}" onclick="localStorage.last='{i}';let a=document.createElement('a');a.download='file.pdf';a.href='data:application/pdf,%25PDF-{i}';a.click()">下載 筆記{i}.pdf</{tag}></section>"""
+        <section><h3>{heading}</h3><{tag} id="file_7100{i}" onclick="localStorage.last='{i}';let a=document.createElement('a');a.download='file.pdf';a.href='data:application/pdf,%25PDF-{i}';a.click()">下載 {name}{i}.pdf</{tag}></section>"""
     web.page.reload()
     demo = web.locate(Cues(css="li:first-child a")).element
     anchor = web.list_anchor(demo)
@@ -555,6 +557,8 @@ def test_detail_trial_recovery(web, query_site, tmp_path, needs_point):
     s._highlight = s.mark_element = s.unlight = lambda *a, **kw: None
     s.saved, s.try_values, s.overrides, s._demo, s.outputs = {}, {}, {}, {}, []
     web.act(demo.ref)
+    s.choose = lambda text, options, **kw: options[0].id
+    s.say = lambda *a, **kw: None
     s.ask_text = lambda *a, **kw: "報告"
     picks = []
     def pick(*a, **kw):
@@ -606,3 +610,193 @@ def test_download_purpose_survives_reordering(web,tmp_path,detail):
         hit = web.resolve_item(ref,path)
         out = web.download(hit.ref,tmp_path,str(i),timeout=3)
         assert (web.page.evaluate("last"),out.read_bytes()) == (f"doc{i}",f"%PDF-doc{i}".encode())
+
+
+def _shown(el):
+    return (el.cues.text or el.label or "").strip()
+
+
+def _press(call):
+    try:
+        return _shown(call())
+    except DriverError:
+        return None
+
+
+@pytest.mark.parametrize("word", ["匯出", "明細", "取件", "調閱", "Retrieve", "下載"])
+@pytest.mark.parametrize("demo", [1, 2])
+def test_row_button_is_never_replaced_by_position(web, word, demo):
+    """按鈕的字不在任何清單裡也要認得；沒有的那一列就是找不到，不可以按同位置的另一個。"""
+    rows = [[word], ["核對", word], [word, "核對"], ["核對"]]
+    web.page.set_content("<ul>" + "".join(
+        f"<li><a href='#'>標題{i}</a>" + "".join(f"<button>{b}</button>" for b in r) + "</li>"
+        for i, r in enumerate(rows, 1)) + "</ul>")
+    items = web.similar(web.locate(Cues(css="li:first-child a")).element.ref)
+    clicked = web.locate(Cues(css=f"li:nth-child({demo}) button:nth-of-type({demo})")).element
+    _, path = web.item_target(items[0].ref, clicked.ref)
+    assert [_press(lambda i=i: web.resolve_item(i.ref, path)) for i in items] == [word, word, word, None]
+
+
+def _details(web, site, pages, demo_css="#t", frame=None):
+    """在第 1 頁示範，回傳每一頁按到的東西與路徑。"""
+    base = str(site).rsplit("/", 1)[0]
+    for i, body in enumerate(pages, 1):
+        site.pages[f"/d{i}"] = "<!doctype html><meta charset=utf-8>" + body
+    web.page.goto(base + "/d1")
+    from webrelay.contracts.model import Context
+    el = web.locate(Cues(css=demo_css), Context(frame=frame)).element
+    path = web.detail_path(el.ref, ["課程1"])
+    out = []
+    for i in range(1, len(pages) + 1):
+        web.page.goto(f"{base}/d{i}")
+        out.append(_press(lambda i=i: web.resolve_item(None, path, [f"課程{i}"], timeout=.6)))
+    return path, out
+
+
+@pytest.mark.parametrize("names", [
+    ["lec_1.pdf", "lec_2.pptx", "syllabus.docx"],
+    ["第一章講義.pdf", "HW1.pdf", "作業1解答.pdf"],
+    ["課程1 說明.pdf", "課程2 說明.pdf", "課程3.zip"],
+    ["lec_1.pdf", "My Notes on Consensus.pdf", "第 3 章 補充.docx"],
+    ["My Notes on Consensus.pdf", "lec_1.pdf", "第 3 章 補充.docx"],
+])
+@pytest.mark.parametrize("word", ["下載", "取件", ""])
+def test_detail_file_names_and_types_do_not_matter(web, query_site, names, word):
+    pages = [f"""<nav><a href=/>首頁</a><a href=/x>說明</a></nav><h2>{n}</h2>
+      <a {'id=t' if i == 1 else ''} download=true href="/files/99{i}07/download?frd=1">{word} {n}</a> (9 MB)"""
+             for i, n in enumerate(names, 1)]
+    path, out = _details(web, query_site, pages)
+    if not word and names[0].startswith("My"):
+        assert out[1:] == [None, None]      # 整串都是有空白的檔名，一頁看不出哪些字固定：找不到，請使用者再指一次
+        return
+    assert out == [f"{word} {n}".strip() for n in names]
+    assert not any(x in str(path) for x in ("lec", "第一章", "課程1", "9907", "99107", "pdf"))
+
+
+def test_long_item_name_is_not_part_of_the_button(web):
+    """清單上的名稱超過 80 字會被截斷，明細頁是完整的，仍然是同一個「調閱」。"""
+    title = "Impossibility of distributed consensus with one faulty process. Fischer, Lynch, Paterson, Journal of the ACM"
+    web.page.set_content('<button id=t>調閱 甲類</button>')
+    path = web.detail_path(web.locate(Cues(css="#t")).element.ref, ["甲類"])
+    web.page.set_content(f'<button>核對 {title}</button><button>調閱 {title}</button>')
+    assert _shown(web.resolve_item(None, path, [title[:80]])).startswith("調閱")
+
+
+def test_detail_chooses_by_name_not_order(web, query_site):
+    def page(*names):
+        return "<h2>附件</h2>" + "".join(
+            f'<p><a {"id=t" if i == 0 else ""} href="/f/{n}.pdf">{n}.pdf</a></p>' for i, n in enumerate(names))
+    path, out = _details(web, query_site, [
+        page("合併財報A", "個別財報A"), page("個別財報B", "合併財報B"),
+        page("更正公告C", "合併財報C", "個別財報C"), page("個別財報D")])
+    assert out == ["合併財報A.pdf", "合併財報B.pdf", "合併財報C.pdf", None]
+    assert path["choices"][0] == {"by": "name", "text": "合併"} and path["count"] == 2
+
+
+def test_detail_two_alike_is_not_guessed(web, query_site):
+    """示範的那一頁只有一個，這一頁有兩個：分不出來就說，不可以挑一個。"""
+    one = '<a id=t download href="/f/a.pdf">下載 a.pdf</a>'
+    path, out = _details(web, query_site, [one, one.replace("id=t", "") + '<a download href="/f/b.pdf">下載 b.pdf</a>'])
+    assert out == ["下載 a.pdf", None]
+    with pytest.raises(DriverError, match="2 個一樣的"):
+        web.resolve_item(None, path, timeout=.3)
+
+
+def test_detail_in_iframe_that_loads_late(web, query_site):
+    for i in (1, 2):
+        query_site.pages[f"/in{i}"] = f'<meta charset=utf-8><a id=t download href="/f{i}.pdf">調閱 f{i}.pdf</a>'
+    base = str(query_site).rsplit("/", 1)[0]
+    query_site.pages["/o1"] = '<iframe id=fr src="/in1"></iframe>'
+    query_site.pages["/o2"] = """<script>setTimeout(() => {
+        document.body.innerHTML = '<iframe id=fr src="/in2"></iframe>'; }, 700)</script>"""
+    from webrelay.contracts.model import Context
+    web.page.goto(base + "/o1")
+    path = web.detail_path(web.locate(Cues(css="#t"), Context(frame="#fr")).element.ref)
+    web.page.goto(base + "/o2")
+    assert _shown(web.resolve_item(None, path, timeout=5)) == "調閱 f2.pdf"
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("名稱有「合併」的", [["合併1"], ["合併2"], ["合併3"], ["合併4"]]),
+    ("全部下載", [["合併1", "個別1"], ["個別2", "合併2"], ["更正3", "合併3", "個別3"], ["個別4", "合併4"]]),
+])
+def test_build_trial_and_run_every_item(web, query_site, tmp_path, choice, expected):
+    """從示範、試做、存檔再讀回，到正式執行：逐筆比對檔案內容，並看得到試做時按了什麼。"""
+    from webrelay.contracts.model import Element
+    from webrelay.engine import Engine, text as T
+    pages = {1: ["合併", "個別"], 2: ["個別", "合併"], 3: ["更正", "合併", "個別"], 4: ["個別", "合併"]}
+    query_site.pages["/page"] = "<ul>" + "".join(f'<li><a href="/c{i}">公司{i}</a></li>' for i in pages) + "</ul>"
+    for i, names in pages.items():
+        query_site.pages[f"/c{i}"] = "<h2>附件</h2>" + "".join(
+            f'<p><a class="doc" id="f{n}{i}" download="{n}{i}.pdf" href="data:application/pdf,%25PDF-{n}{i}">{n}財報{i}.pdf</a></p>'
+            for n in names)
+    web.page.reload()
+    demo = web.locate(Cues(css="li:first-child a")).element
+    store = SimpleNamespace(dictionary=lambda: {"入口": Element(cues=anchor.cues)}, save_run=lambda record: None)
+    anchor = web.list_anchor(demo)
+    s = Session(SimpleNamespace(store=store, output_dir=tmp_path / "trial"), lambda *_: None, "build")
+    s.driver = web
+    s._list_page, s._list_url = web.list_location()
+    s.active_item = s.current_item = web.item_target(demo.ref, demo.ref)[0]
+    loop = s.active_loop = Step(id="s1", action="loop", loop="elements", item="入口", pick="all")
+    s.flow = Flow(name="財報", start=Start(system="web", url=str(query_site)), steps=[loop])
+    loop.anchor = s._current_anchor(marker="入口")
+    s._highlight = s.mark_element = s.unlight = s.emit_steps = lambda *a, **kw: None
+    s.saved, s.try_values, s.overrides, s._demo, s.outputs = {}, {}, {}, {}, []
+    said, asked = [], []
+    s.say = lambda text, **kw: said.append(text)
+    s.ask_text = lambda *a, **kw: "報告"
+
+    def choose(text, options, **kw):
+        asked.append((text, [o.label for o in options]))
+        return next(o.id for o in options if o.label == choice)
+    s.choose = choose
+    s.pick_element = lambda *a, **kw: web.locate(Cues(css="#f合併1")).element
+    web.act(demo.ref)
+    step = s._define(T.DOWNLOAD)
+    step.id = "s3"
+    assert asked == [("這一頁有 2 個一樣的按鈕或連結，每一筆要怎麼選？",
+                      ["名稱有「合併」的", "第 1 個", "名稱有別的字…", "全部下載"])]
+    assert not any(x in str(step.to_dict()) for x in ("f合併1", "公司1", "財報1"))
+    loop.steps = [Step(id="s2", action="click", element=ITEM), step]
+    s.do_action(step, s.find(step, "build", {}), {}, "build")
+    s._demo[step.id] = s._trial_result(step)
+    web.back()
+    assert s._prove_items(loop), said
+    assert any(x.startswith("第 2 筆「公司2」：按「公司2」，按「") and x.endswith(".pdf") for x in said), said
+
+    flow = Flow.from_dict(s.flow.to_dict())
+    runner = Engine(store, None, None, tmp_path / "runs", tmp_path / "out", host=web._host)
+    events = []
+    run = runner._session = Session(runner, lambda *a: events.append(a), "run", flow=flow)
+    run.driver = web
+    run._ask_repair_question = lambda _, exc, *rest: pytest.fail(str(exc))
+    run.choose = lambda *a, **kw: T.NO
+    run.main_run(flow, [{}], "auto")
+    done = [runner.files.files[d["id"]].read_bytes().decode() for kind, d in events if kind == "download"]
+    assert done == ["%PDF-" + n for names in expected for n in names]
+
+
+def test_teach_again_learns_from_two_examples(web, query_site):
+    """一頁看不出固定文字時，再指一次就用兩筆的共同點，第三筆不用再指。"""
+    names = ["My Notes on Consensus.pdf", "Reading List.pdf", "lec_3.pptx"]
+    base = str(query_site).rsplit("/", 1)[0]
+    for i, n in enumerate(names, 1):
+        query_site.pages[f"/d{i}"] = f'<meta charset=utf-8><a href="/x">說明</a><a id=t{i} download href="/f/{i}">{n}</a>'
+    s = Session(SimpleNamespace(), lambda *_: None, "build")
+    s.driver, s.current_item = web, SimpleNamespace(label="", ref="")
+    s._highlight = s.mark_element = lambda *a, **kw: None
+    said = []
+    s.say = lambda text, **kw: said.append(text)
+    web.page.goto(base + "/d1")
+    path = s._settle_choice(web.detail_path(web.locate(Cues(css="#t1")).element.ref))
+    step = Step(id="s2", action="download", element=ITEM, args={"detail_path": path, "find_timeout": .5})
+    web.page.goto(base + "/d2")
+    with pytest.raises(DriverError):
+        s.find(step, "build", {})
+    s.pick_element = lambda *a, **kw: web.locate(Cues(css="#t2")).element
+    assert _shown(s._teach_again(step, {}, 2).element) == names[1]
+    web.page.goto(base + "/d3")
+    assert _shown(s.find(step, "auto", {}).element) == names[2]
+    web.page.goto(base + "/d1")
+    assert _shown(s.find(step, "auto", {}).element) == names[0]      # 第一筆也還認得

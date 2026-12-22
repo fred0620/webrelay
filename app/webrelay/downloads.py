@@ -161,12 +161,14 @@ class Downloads:
     def save(self, download, folder, filename=None):
         if filename is not None:
             task = download._loop.create_task(download._impl_obj.failure())
-            download.page.wait_for_timeout(30)
-            if not task.done():
-                self.progress("下載中")
+            delay, told = 1, False          # 小檔幾毫秒就好，等待時間從短到長，不讓每個檔案都多等
             while not task.done():
                 self.check_stop()
-                download.page.wait_for_timeout(50)
+                download.page.wait_for_timeout(delay)
+                delay = min(50, delay * 2)
+                if delay >= 32 and not told and not task.done():
+                    self.progress("下載中")
+                    told = True
         if download.failure():
             raise DriverError("下載沒有完成")
         return self._store(download.path(), folder, filename, download.suggested_filename, download.url)

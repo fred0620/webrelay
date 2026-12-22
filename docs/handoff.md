@@ -6,9 +6,11 @@
 
 本輪驗收修正 d50c517，327704a 帶入 main。列內和明細頁先比對用途、格式及結構，明細試做可再指一次。慢速下載等待可停止，補齊常見文件開啟權限。Linux Chrome 分組 912 通過、1 項 Windows 換版略過，bench 12 項全過。帶入 main 前 Linux Edge 逐筆測試 31 項全過。本輪未驗證 Windows 桌面、實站及超大檔案落盤。升級 Playwright 時需複驗非同步下載等待。
 
+**最新（Claude 開發，等待 Antigravity 複驗）：** 上面 d50c517 的用途字清單已移除，改成通用比對，見 `docs/design.md` 的 0.4.2 一節與規格 §3.3 第 2a 點。程式在 `_web_scan.js`（`features`、`candidatesOf`、`choicesOf`、`resolvePath`）、`web.py`（`detail_path`、`resolve_items`）與 `build.py`（`_settle_choice`、`_teach_again`）。明細頁會記住 iframe，並等內容出現且穩定。測試在 `tests/test_item_steps.py`。
+
 從 #34、#35 合併後的 main（2088fcb）開出 `fix/item-steps-and-downloads`。實作 §3.3 第 2、3、5 點及 §5.4。操作前記下相對列位置，正式執行重新取每一筆。示範後再試兩筆，比較網址及檔案內容。儲存及人工步驟不自動重播。
 
-- [Windows 下載實驗](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884250348) 在實作前完成。原生清單無法兼顧步驟檔名、動態資料夾及 (2) 編號，專用視窗採用工具自己的開啟按鈕，瀏覽器歷史可能指向暫存檔。[附加個人視窗的副本](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884465871) 待確認，避免改動其他分頁下載位置。
+- [Windows 下載實驗](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884250348) 在實作前完成。原生清單無法兼顧步驟檔名、動態資料夾及 (2) 編號，專用視窗採用工具自己的開啟按鈕，瀏覽器歷史可能指向暫存檔。[附加個人視窗的副本](https://github.com/fred0620/webrelay/pull/36#issuecomment-7884465871) 負責人已同意保留兩份。
 - f0e29ff 在 Linux Chrome 分組跑完全部 861 項，860 通過，Windows 換版測試略過。早一輪 2,000 列找不到元素的掃描次數 4 超過 3，分組及單獨重跑 3 次通過，未改門檻。bench 12 項全過，五份文件一般頁 4.5 秒、背景更新頁 4.1 秒、新分頁 4.4 秒。Linux Edge 相關測試 21 項全過。
 - [Windows Chrome、Edge 各 18 項通過](https://github.com/fred0620/webrelay/actions/runs/50609577271)（c16eb16，headless）。後加的正式執行比對、開啟 API、清單外按鈕和儲存攔截只在 Linux 驗證。實際桌面、檔案總管選取、公司政策、實站及 SAP 未測，見 [Windows 手測清單](windows-test-checklist.md)。截圖在 tests/ui/screens/downloads-*.png。
 - #33 已合併到 main（8fd4be0）。本分支未加入 5c2。

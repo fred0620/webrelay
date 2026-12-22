@@ -188,4 +188,13 @@
 
 ### 0.4.2 逐筆操作與下載
 
-元素迴圈的 `@item` 可搭配 `args.item_path`，只記同列內的相對結構。互動記錄用 `item_target` 判斷所屬項目，執行與試做用 `resolve_item` 取回該列內的目標。重複內容經確認後記在 `args.trial_notes`。下載事件 `download` 與完成訊息的 `files` 含伺服器產生的 id、name、manual、can_open。POST /api/download/open 只接受 id 和布林值 folder，不能傳路徑。
+元素迴圈的 `@item` 可搭配 `args.item_path`（同一列內）或 `args.detail_path`（項目打開的頁面），格式如下。`item_target` 與 `detail_path` 另外回傳 `choices`、`count` 供建立時詢問，不存進流程。
+
+| 欄位 | 內容 |
+|---|---|
+| `want` | 示範的特徵：`tag`、`text`（固定文字）、`words`、`file`（是不是檔案連結）、`classes`；`learned` 為真表示由兩筆示範歸納 |
+| `choose` | 有好幾個一樣的時候怎麼選，依序試：`{by: name, text}`、`{by: heading, text}`、`{by: nth, index}`、`{by: all}` |
+| `frame` | 明細頁的 iframe 選擇器，沒有就是 null |
+| `parts`、`wide` | 列內位置（只有沒有文字、檔案與 class 可以認時才用）、清單是不是整頁 |
+
+`resolve_item(ref, path, strip, timeout)` 找不到或分不出時一律丟 `NotFound`。`strip` 是這一筆專屬的文字，不存進流程。互動記錄用 `item_target` 判斷所屬項目，執行與試做用 `resolve_item` 取回該列內的目標。重複內容經確認後記在 `args.trial_notes`。下載事件 `download` 與完成訊息的 `files` 含伺服器產生的 id、name、manual、can_open。POST /api/download/open 只接受 id 和布林值 folder，不能傳路徑。

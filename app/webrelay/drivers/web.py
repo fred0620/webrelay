@@ -1135,8 +1135,9 @@ class WebDriver:
 
     # ---------- 元素迴圈、回上一頁、表格逐列 ----------
 
-    def _items_to_elements(self, ref: str, data: dict) -> list[ScannedElement]:
-        frame_sel = self._ref_frames.get(ref)
+    def _items_to_elements(self, ref: str | None, data: dict, *, by_frame: bool = False) -> list[ScannedElement]:
+        """by_frame 時第一個參數直接是框架選擇器。"""
+        frame_sel = ref if by_frame else self._ref_frames.get(ref)
         offset = self._frame(frame_sel)[1] if frame_sel else (0.0, 0.0)
         metrics = self._metrics() if frame_sel else logic.Metrics.from_js(data["metrics"])
         url = logic.strip_url(self._frame(frame_sel)[0].url)
@@ -1162,21 +1163,48 @@ class WebDriver:
         return replace(element, cues=Cues(css=selector), label="清單項目")
 
     @_guarded("無法辨認明細頁元素")
-    def detail_path(self, ref):
-        frame, _ = self._frame_for_ref(ref)
-        path = frame.evaluate(SCAN_JS, {"mode":"detailPath", "ref":ref})
+    def detail_path(self, ref, strip=()):
+        """明細頁上要按的東西。strip 是這一筆專屬的文字（項目名稱），不會存進流程。"""
+        frame, selector = self._frame_for_ref(ref)
+        path = frame.evaluate(SCAN_JS, {"mode": "detailPath", "ref": ref, "strip": list(strip)})
         if not path:
             raise NotFound("找不到明細頁元素")
-        return path
+        return {**path, "frame": selector}
+
+    def resolve_item(self, ref, path, strip=(), timeout=0):
+        return self.resolve_items(ref, path, strip, timeout)[0]
 
     @_guarded("找不到項目裡的按鈕")
-    def resolve_item(self, ref, path):
-        frame = self.page.main_frame if ref is None else self._frame_for_ref(ref)[0]
-        data = frame.evaluate(SCAN_JS, {"mode": "resolveItem", "ref": ref, "next": self._next_ref,
-                                        "path": path, "detail": ref is None})
-        if not data:
-            raise NotFound("這一筆裡沒有示範的元素")
-        return self._items_to_elements(ref, data)[0]
+    def resolve_items(self, ref, path, strip=(), timeout=0):
+        """這一筆的同一個按鈕（選「全部下載」時是好幾個）。ref 是 None 時在明細頁找，最多等 timeout 秒，等內容出現且不再變。"""
+        deadline = time.monotonic() + timeout
+        previous = None
+        while True:
+            data, selector = None, path.get("frame") if ref is None else None
+            try:
+                if ref is None:
+                    frame = self._frame(selector)[0]
+                else:
+                    frame, selector = self._frame_for_ref(ref)
+                data = frame.evaluate(SCAN_JS, {"mode": "resolveItem", "ref": ref, "next": self._next_ref,
+                                                "path": path, "strip": list(strip), "detail": ref is None})
+            except (NotFound, PlaywrightError):
+                if time.monotonic() >= deadline:      # iframe 可能還沒出現，或正在換頁
+                    raise
+            if data and data.get("items"):
+                elements = self._items_to_elements(selector, data, by_frame=True)
+                key = [item.get("ref") for item in data["items"]]
+                if not timeout or key == previous:
+                    return elements
+                previous = key
+            else:
+                previous = None
+                if time.monotonic() >= deadline:
+                    count = (data or {}).get("count", 0)
+                    if count:
+                        raise NotFound(f"這裡有 {count} 個一樣的，分不出要哪一個")
+                    raise NotFound("這一筆裡沒有示範的元素")
+            self.page.wait_for_timeout(100)
 
     @_guarded("無法辨認這一筆")
     def item_target(self, ref, clicked, wide=False):

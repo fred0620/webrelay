@@ -126,6 +126,11 @@ class ActionsMixin:
                 continue
             raise NotFound("表格已經沒有可以填的列")
 
+    def _item_strip(self) -> list[str]:
+        """這一筆專屬的文字。比對按鈕時要先去掉，才不會記成示範的那一筆。"""
+        label = getattr(getattr(self, "current_item", None), "label", "") or ""
+        return [label] if len(label) >= 2 else []
+
     def find(self, step: Step, mode: str, values: dict) -> Match | None:
         """找這一步的元素並畫標記；線索變了時依跑法處理（auto 記下、step 當場問）。"""
         if step.element == ITEM:
@@ -136,7 +141,8 @@ class ActionsMixin:
                 key = el.cues.text if step.args.get("use_text") else el.label
                 el = self.driver.locate(Cues(text=key.join(step.args["item_text"]))).element
             if step.args.get("detail_path"):
-                el = self.driver.resolve_item(None, step.args["detail_path"])
+                el = self.driver.resolve_item(None, step.args["detail_path"], self._item_strip(),
+                                              float(step.args.get("find_timeout", 10)))
             if step.args.get("item_path"):
                 el = self.driver.resolve_item(el.ref, step.args["item_path"])
             item_name = el.label or "目前這一個項目"
@@ -212,8 +218,14 @@ class ActionsMixin:
         elif action == "download":
             name = expand(args.get("filename") or f"{self.flow.name}_{{date}}", allv)
             dl_timeout = float(args.get("timeout", 120))
-            path = driver.download(ref, self.engine.output_dir, name, timeout=dl_timeout)
-            self._check_file(path)
+            detail = args.get("detail_path") or {}
+            refs = [ref]
+            if any(c.get("by") == "all" for c in detail.get("choose") or []):
+                refs = [e.ref for e in driver.resolve_items(None, detail, self._item_strip(), 10)]
+            for one in refs:
+                self.check_stop()
+                path = driver.download(one, self.engine.output_dir, name, timeout=dl_timeout)
+                self._check_file(path)
         elif action == "copy_table":
             outcome = self._copy_table(step, ref, allv, mode)
         elif action == "special":

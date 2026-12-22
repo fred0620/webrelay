@@ -254,6 +254,7 @@ class BuildMixin:
     def _define(self, action: str) -> Step | None:
         self._item_args = {}
         self._picked_save = False
+        self._defining = action
         step = self._define_step(action)
         if step and step.element == ITEM:
             step.args.update(self._item_args)
@@ -282,7 +283,7 @@ class BuildMixin:
         name = self._pick_and_name(word, allow_item=can_use_item)
         if name is None:
             return None
-        display = "目前這一個項目" if name == ITEM else name
+        display = self._item_title() if name == ITEM else name
         if action in (T.CLICK, T.SAVES):
             element = None if name == ITEM else self.engine.store.dictionary().get(name)
             saves = action == T.SAVES or self._picked_save or (
@@ -343,11 +344,12 @@ class BuildMixin:
                 self.say("已換成用這一筆示範")
             self.active_item = self.current_item = item
             if recorded["path"]:
-                self._item_args["item_path"] = recorded["path"]
+                self._item_args["item_path"] = self._settle_choice(recorded["path"])
             return ITEM
         if self.driver.list_location() != (self._list_page, self._list_url):
-            if el.ref and el.cues.type in ("a", "button"):
-                self._item_args["detail_path"] = self.driver.detail_path(el.ref)
+            if el.ref and not el.editable and el.kind in ("button", "link"):
+                self._item_args["detail_path"] = self._settle_choice(
+                    self.driver.detail_path(el.ref, self._item_strip()), detail=True)
                 return ITEM
             return self.name_element(el)
         cur = self.active_item
@@ -359,7 +361,7 @@ class BuildMixin:
                 self.mark_element(item, text="用這一筆示範")
             self.active_item = self.current_item = item
             if path:
-                self._item_args["item_path"] = path
+                self._item_args["item_path"] = self._settle_choice(path)
             return ITEM
         text = el.cues.text or el.label or ""
         for key in (cur.label, cur.cues.text):
@@ -370,6 +372,33 @@ class BuildMixin:
                     return ITEM
                 break
         return self.name_element(el)
+
+    def _settle_choice(self, path: dict, detail: bool = False) -> dict:
+        """這一筆（或別列）有好幾個一樣的按鈕時，當場問要怎麼選。回傳可以存進流程的路徑。"""
+        path = dict(path)
+        choices, count = path.pop("choices", None) or [], path.pop("count", 1)
+        if not choices:
+            return path
+        labels = {"name": "名稱有「{text}」的", "heading": "「{text}」底下的"}
+        options = [T.opt(f"c{i}", labels[c["by"]].format(**c) if c["by"] in labels else f"第 {c['index'] + 1} 個")
+                   for i, c in enumerate(choices)]
+        options.append(T.opt("word", "名稱有別的字…"))
+        if detail and self._defining == T.DOWNLOAD:
+            options.append(T.opt("all", "全部下載"))
+        where = "這一頁" if detail else "有些列"
+        reply = self.choose(f"{where}有 {count} 個一樣的按鈕或連結，每一筆要怎麼選？", options)
+        if reply == "word":
+            word = self.ask_text("要找名稱裡有什麼字的？", default=next((c["text"] for c in choices if "text" in c), ""))
+            path["choose"] = [{"by": "name", "text": word}]
+        elif reply == "all":
+            path["choose"] = [{"by": "all"}]
+        else:
+            path["choose"] = [next((c for i, c in enumerate(choices) if reply == f"c{i}"), choices[0])]
+        return path
+
+    def _item_title(self) -> str:
+        path = self._item_args.get("detail_path") or self._item_args.get("item_path") or {}
+        return (path.get("want") or {}).get("text") or "目前這一個項目"
 
     def _literal(self, text):
         item = self.active_item
@@ -656,12 +685,14 @@ class BuildMixin:
         if action.kind == "key":
             return Step(title=f"按 {action.value}", action="key", args={"key": action.value})
         self._item_args = {}
+        self._defining = None
         name = self._element_name(action.element)
         if action.kind == "input":
             return Step(title=f"輸入{name}", action="input", element=name,
                         args=self._item_args, value=self._literal(action.value or ""))
         saves = looks_like_save(action.element.label, action.element.cues.text)
-        return Step(title=f"按「{name}」", action="click", element=name, args=self._item_args, saves_data=saves)
+        shown = self._item_title() if name == ITEM else name
+        return Step(title=f"按「{shown}」", action="click", element=name, args=self._item_args, saves_data=saves)
 
     # ---------- 迴圈（在開始的地方標記，spec 12.2）----------
     def _current_anchor(self, marker: str | None = None) -> Anchor:
@@ -835,7 +866,7 @@ class BuildMixin:
             if not current:
                 raise DriverError("找不到下一筆，請重新示範")
             self.current_item = current
-            urls, files = [], []
+            urls, files, did = [], [], []
             for child in loop.steps:
                 self.check_stop()
                 values = self._try_values(child)
@@ -844,23 +875,13 @@ class BuildMixin:
                 except DriverError:
                     if "detail_path" not in child.args:
                         raise
-                    self.say(f"第 {pos} 筆找不到相同的按鈕，請再指一次。")
-                    picked = self.pick_element("button", step=child.id)
-                    if not picked or looks_like_save(picked.label, picked.cues.text, picked.cues.label):
-                        raise
-                    other = self.driver.detail_path(picked.ref)
-                    old = child.args["detail_path"]["hints"]
-                    new = other["hints"]
-                    new["classes"] = [c for c in new["classes"] if c in old["classes"]]
-                    if new.get("group") != old.get("group"):
-                        new.pop("group", None)
-                    child.args["detail_path"].setdefault("examples", []).append(other)
-                    match = self.find(child, "build", values)
-                    if match.element.ref != picked.ref:
-                        raise DriverError("兩筆的按鈕不一致，請重新示範")
+                    match = self._teach_again(child, values, pos)
                 self.do_action(child, match, values, "build")
                 self.unlight()
                 url, path = self._trial_result(child)
+                if match and child.action in ("click", "download"):
+                    shown = match.element.cues.text or match.element.label or "圖示"
+                    did.append(f"按「{shown}」" + (f" → {path.name}" if path else ""))
                 if url:
                     urls.append(url)
                 if path:
@@ -870,9 +891,36 @@ class BuildMixin:
                     self.driver.back()
                 if not self._at_build_anchor(loop.anchor):
                     raise DriverError("試做後回不到清單")
+            if did:
+                self.say(f"第 {pos} 筆「{current.label}」：" + "，".join(did))
             if not self._check_trial_pair(loop, pos, urls, files):
                 return False
         return True
+
+    def _teach_again(self, step, values, pos):
+        """試做時這一筆找不到：請使用者再指一次，用兩筆的共同點當規則。"""
+        self.say(f"第 {pos} 筆找不到相同的按鈕，請再指一次。")
+        picked = self.pick_element("button", step=step.id)
+        if not picked or picked == ITEM or looks_like_save(picked.label, picked.cues.text, picked.cues.label):
+            raise DriverError("沒有可以用的按鈕，請重新示範")
+        path = step.args["detail_path"]
+        self._defining = step.action if step.action == T.DOWNLOAD else None
+        other = self._settle_choice(self.driver.detail_path(picked.ref, self._item_strip()), detail=True)
+        old, new = path["want"], other["want"]
+        if (old["text"], old["file"]) != (new["text"], new["file"]):
+            path["want"] = {
+                "tag": new["tag"], "text": "", "learned": True,
+                "words": [w for w in old["words"] if w in new["words"]],
+                "file": old["file"] if old["file"] == new["file"] else None,
+                "classes": [c for c in old["classes"] if c in new["classes"]],
+            }
+        path["choose"] = [*(path.get("choose") or []), *(c for c in other["choose"] if c not in (path.get("choose") or []))]
+        if path.get("frame") != other.get("frame"):
+            raise DriverError("兩筆的按鈕在不同的框架裡，請重新示範")
+        match = self.find(step, "build", values)
+        if match.element.ref != picked.ref:
+            raise DriverError("兩筆的按鈕沒有共同點，請重新示範")
+        return match
 
     def _end_loop(self) -> None:
         loop = self.active_loop
