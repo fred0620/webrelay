@@ -87,13 +87,32 @@ def test_run_takes_one_and_a_failure_does_not_matter(store, tmp_path):
     assert run("d", False, Broken(rows)).status == "done"
 
 
+@pytest.mark.parametrize("where", [{"name": "snapshots"}, {"name": "公告", "group": "snapshots"}])
+def test_a_flow_or_group_called_snapshots_is_still_listed(store, where):
+    store.save(FLOW, **where)
+    assert len(store.scan()) == 1
+
+
+def test_share_preview_lists_examples_of_every_level(store):
+    entry = store.save(FLOW.replace("key: [連結]}", 'key: [連結], examples: {wanted: ["外層王小明"]}}') + """  - for_each:
+      name: 附件
+      items: {from: page, row: p, fields: {檔名: {css: a}}, key: [檔名], examples: {unwanted: ["內層陳小華"]}}
+      pick: {mode: rules, where: [{field: 檔名, op: contains, value: 內層條件}]}
+      each:
+        - download: {css: a}
+""", name="分享")
+    shown = json.dumps(store.share_preview(entry.id), ensure_ascii=False)
+    assert all(text in shown for text in ("外層王小明", "內層陳小華", "內層條件"))
+
+
 pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 from test_web_collect import collector, demo_url  # noqa: E402,F401
 
-SECRETS = ["王小明輸入", "祕密密碼", "tok123", "藏起來的值", "多行輸入", "正在打的字", "程式機密", "看不見的字", "cookie456", "片段789"]
-FORM = """<script>const s = "程式機密";</script><style>.x{}</style>
+SECRETS = ["王小明輸入", "祕密密碼", "tok123", "藏起來的值", "多行輸入", "正在打的字", "程式機密", "看不見的字", "cookie456", "片段789", "搜尋的字", "圖內程式"]
+FORM = """<form id=named><input name=id><input name=tag></form><script>const s = "程式機密";</script><style>.x{}</style>
 <form><input id=who value=x><input type=password value=祕密密碼><input type=hidden name=csrf value=藏起來的值>
 <textarea>多行輸入</textarea><select><option>選項內容</option></select><div contenteditable><p>正在打的字</p></div></form>
+<div role=searchbox>搜尋的字</div><svg><script>圖內程式</script></svg>
 <div style="display:none">看不見的字</div><h1>公告</h1>
 <ul class=list><li class="item item_123456"><a href="/view/1?token=tok123#片段789">第一則公告</a></li>
 <li class=item><a href="javascript:run('tok123')">第二則</a></li></ul>"""

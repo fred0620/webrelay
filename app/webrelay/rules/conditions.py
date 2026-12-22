@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from ..contracts.batch import Level, Condition, Item
+from ..contracts.batch import GROUP_FIELD, Level, Condition, Item
 from .clean import apply_clean, normalize_text, parse_typed_number
 from .dates import last_month_range, parse_date, parse_within, this_month_range, within_range
 from .regex_safe import safe_search
@@ -273,6 +273,15 @@ def evaluate_pick(items: list[Item], flow: Level, *,
             result.empty_key_count += 1
             entry.status = "undecided"
             entry.reason = "缺少辨認用的欄位值，無法判斷"
+            result.undecided.append(entry)
+            continue
+
+        # 讀不到組名時，不能當成「不是這一組」就默默略過
+        if flow.items.group is not None and not normalize_text(item.raw.get(GROUP_FIELD)) and (
+                GROUP_FIELD in key_fields or (flow.pick.mode == "rules" and any(
+                    c.field == GROUP_FIELD and c.op not in ("empty", "not_empty") for c in flow.pick.where))):
+            entry.status = "undecided"
+            entry.reason = "讀不到這一筆是哪一組，無法判斷"
             result.undecided.append(entry)
             continue
 

@@ -6,7 +6,7 @@
   "use strict";
   const C = window.__webrelayCollect;
   const { queryAllDeep, isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
-    guessFields, resolveAttr, groupName } = C;
+    guessFields, groupName, collectBatch } = C;
 
   // ---------- 權重：每一項特徵 0～1，加權後相加，再轉成機率 ----------
   const WEIGHTS = {
@@ -32,6 +32,7 @@
   const ACTION = "a[href],button,[role=link],[role=button]";
   const SKIP_UNIT = new Set(["HTML", "BODY", "TBODY", "THEAD", "TFOOT", "TD", "TH", "TABLE", "COLGROUP"]);
   const CELL = /^(cell|gridcell|columnheader|rowheader)$/;
+  const same = (s) => String(s || "").normalize("NFKC").trim().toLowerCase();   // 和 rules 的「是」一樣
   const flat = (s) => String(s || "").replace(/\s+/g, " ").trim();
 
   const cache = new WeakMap();
@@ -52,7 +53,8 @@
   const alike = (a, b) => {
     if (a.tagName !== b.tagName || (a.getAttribute("role") || "") !== (b.getAttribute("role") || "")) return false;
     const x = classesOf(a), y = classesOf(b);
-    if (x.length || y.length) return overlap(x, y) >= .5;
+    // 以 class 少的那個為準：「row pdf」和「row doc」是同一種列，只是種類不同
+    if (x.length && y.length) return x.filter((c) => y.includes(c)).length / Math.min(x.length, y.length) >= .5;
     return a.children.length === b.children.length || overlap(shape(a), shape(b)) >= .5;
   };
   const chain = (el) => {                    // 往上三層的標籤：分開巢狀清單的內外層
@@ -89,7 +91,9 @@
       const s = stableContainerSelector(n);
       if (s) anchors.push(s);
     }
-    const options = [buildRowSelector(first), ...own];
+    // buildRowSelector 只略過少數狀態字；含「未讀」這類會變的 class 就不能用
+    const steady = semanticClasses(first).every((c) => classesOf(first).includes(c));
+    const options = [...(steady ? [buildRowSelector(first)] : []), ...own];
     for (const o of own) for (const p of parent) options.push(`${p} > ${o}`);
     let level = parents, path = parent[1];   // 再往上幾層，用標籤把別處的清單分開
     for (let k = 0; path && k < 3; k += 1) {
@@ -109,8 +113,8 @@
   const heading = (el) => el.matches(HEADINGS) || el.tagName === "DT" ||
     (el.tagName === "TR" && el.children.length === 1 && el.children[0].colSpan > 1);
   const groupsOf = (rows) => {
-    const read = (spec) => rows.map((r) => groupName(r, spec));
-    const good = (names) => names.filter(Boolean).length === rows.length && new Set(names).size >= 2;
+    const read = (spec) => { const seen = new Map(); return rows.map((r) => groupName(r, spec, seen)); };
+    const good = (names) => names.filter(Boolean).length === rows.length && new Set(names.map(same)).size >= 2;
     const tried = (spec) => { const names = read(spec); return good(names) ? { spec, names } : null; };
 
     // 標題和項目排在同一層：<h2>、項目、項目、<h2>、項目
@@ -200,21 +204,26 @@
       const badAt = refused.map((x) => rows.findIndex((r) => r.contains(x))).filter((i) => i >= 0);
 
       // 條件要靠欄位表達：先猜欄位，沒有合用的再補一個「名稱」
-      const fields = guessFields(holders[0]);
+      // 合併儲存格的續列少幾格，欄位會錯位：用格子最完整的一列來猜
+      const cells = Math.max(...rows.map((r) => (r.tagName === "TR" ? r.children.length : 0)));
+      const pattern = holders[0].children.length >= cells ? holders[0] : rows.find((r) => r.children.length === cells);
+      const fields = guessFields(pattern);
       if (holders[0].matches("a[href]") && !Object.values(fields).some((x) => x.attr === "href")) {
         fields["連結"] = { css: "", attr: "href" };
       }
-      const valueOf = (row, spec) => flat(resolveAttr(spec.css ? row.querySelector(spec.css) : row, spec.attr));
+      const read = new Map();                // 用真正收集的函式取值，合併儲存格也會對
+      const valuesOf = (spec) => {
+        const id = `${spec.css}|${spec.attr || ""}`;
+        if (!read.has(id)) read.set(id, JSON.parse(collectBatch(selector, { v: spec }, 0, rows.length)).rows.map((r) => flat(r.v)));
+        return read.get(id);
+      };
       const fieldFor = (test) => {
-        const hit = Object.entries(fields).find(([, spec]) => test(valueOf(holders[0], spec)));
+        const hit = Object.entries(fields).find(([, spec]) => test(valuesOf(spec)[at[0]]));
         if (hit) return hit;
         const a = actions[at[0]];
         if (!a) return null;
         for (const css of a === holders[0] ? [""] : [compound(a, classesOf(a).slice(0, 2)), a.tagName.toLowerCase()]) {
-          if (!css || holders[0].querySelector(css) === a) {
-            const spec = { css };
-            if (test(valueOf(holders[0], spec))) return ["名稱", spec];
-          }
+          if ((!css || holders[0].querySelector(css) === a) && test(valuesOf({ css })[at[0]])) return ["名稱", { css }];
         }
         return null;
       };
@@ -230,13 +239,13 @@
       const ext = extension(ownText[at[0]]) || extension(actions[at[0]]?.getAttribute("href") || "");
       const extField = ext && fieldFor((v) => extension(v) === ext);
       if (extField) {
-        const keep = rows.map((r) => extension(valueOf(r, extField[1])) === ext);
+        const keep = valuesOf(extField[1]).map((v) => extension(v) === ext);
         if (part(keep)) kinds.push({ kind: "ext", keep, value: ext, field: extField, op: "ends_with", target: "." + ext });
       }
       const label = ownText[at[0]];
-      const labelField = label && ownText.filter((t) => t === label).length >= 2 && fieldFor((v) => v === label);
+      const labelField = label && ownText.filter((t) => same(t) === same(label)).length >= 2 && fieldFor((v) => same(v) === same(label));
       if (labelField) {
-        const keep = rows.map((r) => valueOf(r, labelField[1]) === label);
+        const keep = valuesOf(labelField[1]).map((v) => same(v) === same(label));
         if (part(keep)) kinds.push({ kind: "label", keep, value: label, field: labelField, op: "is", target: label });
       }
 
@@ -244,7 +253,7 @@
       const grouped = groupsOf(rows);
       const reaches = [{ reach: "page", keep: rows.map(() => true) }];
       if (grouped) {
-        reaches.push({ reach: "group", keep: grouped.names.map((n) => n === grouped.names[at[0]]), name: grouped.names[at[0]] });
+        reaches.push({ reach: "group", keep: grouped.names.map((n) => same(n) === same(grouped.names[at[0]])), name: grouped.names[at[0]] });
       } else {
         const keep = rows.map((r) => r.parentElement === holders[0].parentElement);
         reaches.push({ reach: "group", keep, bare: true });
@@ -270,11 +279,12 @@
         const keep = rows.map((_, i) => reach.keep[i] && kind.keep[i]);
         const chosen = rows.filter((_, i) => keep[i]);
         if (chosen.length < 2 || !at.every((i) => keep[i]) || badAt.some((i) => keep[i])) continue;
+        // 縮小範圍卻和整頁一樣多：就是整頁，不要說成「這一組」
+        if (reach.reach === "group" && chosen.length === kind.keep.filter(Boolean).length) continue;
         const where = [];
         const extra = {};
         let row = selector;
         if (kind.kind === "class" || reach.bare) {
-          if (reach.bare && chosen.length === rows.length) continue;     // 和整頁一樣
           const pool = rows.filter((_, i) => (!reach.bare || reach.keep[i]) && (kind.kind !== "class" || kind.keep[i]));
           row = selectorFor(pool);
           if (!row) continue;                // 沒有穩定的寫法就不提供，不用「第幾個」湊

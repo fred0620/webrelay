@@ -24,12 +24,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..contracts.batch import BatchFlow, Problem
+from ..contracts.batch import BatchFlow, Level, Problem, walk_actions
 from ..contracts.errors import UserError
 from ..filenames import BAD_CHARS, RESERVED, clean_filename
 from ..logs import log
 from ..rules import dump_yaml, key_hash, parse_yaml_with_lines, validate
-from .snapshots import FOLDER as SNAPSHOT_FOLDER, PageSnapshots
+from .snapshots import PageSnapshots
 
 BASE32_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 MAX_GROUP_DEPTH = 2
@@ -41,7 +41,7 @@ HISTORY_COMPACT_LINES = 100_000
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _ID_LINE_RE = re.compile(r"^(\s*id\s*:\s*)([\"']?[A-Za-z0-9_-]*[\"']?)(\s*(?:#.*)?)$", re.MULTILINE)
-_SKIP_DIR_NAMES = {"previous", "files", SNAPSHOT_FOLDER}
+_SKIP_DIR_NAMES = {"previous", "files"}
 
 
 def new_batch_id() -> str:
@@ -145,11 +145,12 @@ def _collect_fixed_values(flow: BatchFlow | None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if flow.items.url:
         out.append({"label": "網址樣板", "value": flow.items.url})
-    for cond in flow.pick.where:
-        if cond.value is not None and cond.value != "":
-            out.append({"label": f"條件：{cond.field}（{cond.op}）", "value": cond.value})
-    if flow.items.examples:
-        for label, texts in (("示範的項目", flow.items.examples.yes), ("不要的項目", flow.items.examples.no)):
+    for level in [flow, *(a for a in walk_actions(flow.each, nested=True) if isinstance(a, Level))]:
+        for cond in level.pick.where:
+            if cond.value is not None and cond.value != "":
+                out.append({"label": f"條件：{cond.field}（{cond.op}）", "value": cond.value})
+        examples = level.items.examples
+        for label, texts in (("示範的項目", examples.wanted), ("不要的項目", examples.unwanted)) if examples else ():
             if texts:
                 out.append({"label": label, "value": "、".join(texts)})
     return out

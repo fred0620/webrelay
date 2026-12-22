@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 LIMIT = 3       # 連續這麼多筆一樣就停下來問
@@ -28,37 +28,38 @@ def file_digest(paths: Iterable[Path]) -> str | None:
     return digest(sorted(found)) if found else None
 
 
-def same(a: dict[str, str], b: dict[str, str]) -> bool:
-    """檔案一樣就算一樣；只有網址一樣時，下載的檔案或讀到的值不同就不算。"""
-    if a.get("files") and b.get("files"):
-        return a["files"] == b["files"]
-    return bool(a.get("page")) and a.get("page") == b.get("page") and a.get("read") == b.get("read")
-
-
 class Repeats:
-    """同一份清單裡，依序比對每一筆。"""
+    """同一份清單裡，依序比對每一筆；連續一樣的先扣著，確認沒問題才記成做完。"""
 
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}
-        self._run = 0
-        self.asked = False
+        self.held: list[tuple[object, Callable[[], None] | None]] = []
 
-    def see(self, name: str, prints: dict[str, str]) -> str | None:
-        """回傳內容相同的前一筆名稱；沒有就回 None。"""
+    def see(self, name: str, prints: dict[str, str], result: object = None,
+            record: Callable[[], None] | None = None) -> str | None:
+        """回傳備註。網址、讀到的值、檔案都一樣才算同樣的內容；只有檔案一樣可能是共用附件，只提醒。"""
         keys = [(k, prints[k]) for k in ("files", "page") if prints.get(k)]
+        others = [entry for k in keys for entry in self._seen.get(k, ())]
+        twin = next((other for other, old in others if old == prints), None)
+        if twin is None:
+            self.release()
+        self.held.append((result, record))
         if not keys:
-            self._run = 0
-            return None
-        twin = next((other for k in keys for other, old in self._seen.get(k, ()) if same(prints, old)), None)
-        self._run = self._run + 1 if twin is not None else 1
-        if twin is None:        # 只記第一次出現的，備註才會都指向同一筆
-            for k in keys:
-                self._seen.setdefault(k, []).append((name, prints))
-        return twin
+            self.release()              # 沒有證據（失敗、只讀清單）：不算，也打斷連續
+        if twin is not None:
+            return f"和「{twin}」的內容一樣"
+        for k in keys:                  # 只記第一次出現的，備註才會都指向同一筆
+            self._seen.setdefault(k, []).append((name, prints))
+        same_files = next((other for other, old in others if old.get("files") and old["files"] == prints.get("files")), None)
+        return f"下載的檔案和「{same_files}」一樣" if same_files is not None else None
 
-    def should_ask(self) -> bool:
-        """連續三筆一樣時回 True，只問一次。"""
-        if self.asked or self._run < LIMIT:
-            return False
-        self.asked = True
-        return True
+    @property
+    def suspicious(self) -> bool:
+        return len(self.held) >= LIMIT
+
+    def release(self) -> None:
+        """確認不是重複，或使用者說繼續：把扣著的記成做完。"""
+        for _, record in self.held:
+            if record:
+                record()
+        self.held = []

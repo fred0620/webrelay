@@ -1,6 +1,7 @@
 """0.5.0 §2.1：候選組合的排序、組別條件（A40–A43）。比對實際收集到的項目，不只比數量。"""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -65,11 +66,16 @@ def test_a42_first_choice_and_alternatives(collector, page):
     assert [(s.row, s.count) for s in again] == [(s.row, s.count) for s in sets]
 
 
-@pytest.mark.parametrize("words", [["開啟"], ["下載", "檢視"]])
+@pytest.mark.parametrize("words", [["開啟"], ["下載", "檢視"], []])
 def test_a42_big_page_is_fast(collector, words):
-    html = "<table class=data><tbody>" + "".join(
-        f"<tr><td>{i}<td>項目{i}<td><a href=/b/{i}>{words[i % len(words)]}</a></tr>" for i in range(2000)) + "</table>"
-    click = "tr:nth-child(900) a"
+    if words:
+        html = "<table class=data><tbody>" + "".join(
+            f"<tr><td>{i}<td>項目{i}<td><a href=/b/{i}>{words[i % len(words)]}</a></tr>" for i in range(2000)) + "</table>"
+        click = "tr:nth-child(900) a"
+    else:           # 組名和項目排在同一層
+        html = "<div>" + "".join(f"<h2>第{g}組</h2>" + "".join(f"<p class=d><a href=/{g}-{i}>文{g}-{i}</a></p>" for i in range(500))
+                                 for g in range(4)) + "</div>"
+        click = "p:nth-of-type(900) a"
     _rank(collector, html, click)
     times = collector.page.evaluate("""css => [1, 2, 3].map(() => {
         const t = performance.now(); window.__webrelayItems.rank([css], []); return performance.now() - t; })""", click)
@@ -128,7 +134,7 @@ def test_a43_group_is_a_field(collector):
     ({"group": {"css": "div", "name": {"css": "h2"}, "script": "x"}}, "script"),
     ({"group": {"css": "div", "name": {"css": "h2"}}, "fields": {"組別": {"css": "a"}}, "key": ["組別"]}, "不能再有"),
     ({"group": {"css": "div", "name": {"css": "input", "attr": "value"}}}, "不支援的屬性"),
-    ({"examples": {"yes": [1]}}, "文字清單"),
+    ({"examples": {"wanted": [1]}}, "文字清單"),
 ])
 def test_group_and_examples_are_checked(change, message):
     data = {"webrelay": 1, "id": "k3v9q2m7x4pd", "start": {"url": "https://example.com/list"},
@@ -157,3 +163,139 @@ def test_group_in_the_key_finds_the_right_row(collector, tmp_path, trial):
     assert result.status == "done", result.stop_reason
     want = ["上學期作業", "上學期講義", "下學期作業", "下學期講義"]
     assert [r.values["全名"] for r in result.results] == want[:len(result.results)] and len(result.results) >= 3
+
+
+def _all_match(collector, html, click):
+    """每個選項說的數量，都等於照著存下來真的會處理的筆數。"""
+    sets = _rank(collector, html, click)
+    assert sets
+    for option in sets:
+        checked = validate(dump_yaml(_flow(option).to_dict()))
+        assert isinstance(checked, BatchFlow), checked
+        rows = [r for b in collector.collect(checked.items) for r in b.rows]
+        picked = evaluate_pick([Item(i, r) for i, r in enumerate(rows)], checked)
+        assert len(picked.selected) == option.count, (option, [r for r in rows][:3])
+        assert picked.duplicate_count == 0 or option.unclear
+    return sets
+
+
+def _span_table():
+    rows = [("甲部", 3, "a", "pdf"), (None, 0, "b", "pdf"), (None, 0, "c", "docx"), ("乙部", 2, "d", "pdf"), (None, 0, "e", "pdf")]
+    return "<table class=t><thead><tr><th>部門<th>項目<th>檔案</tr></thead><tbody>" + "".join(
+        "<tr>" + (f"<td rowspan={n}>{dept}</td>" if dept else "") + f"<td>{name}</td><td><a href=/f/{name}>{name}.{ext}</a></td></tr>"
+        for dept, n, name, ext in rows) + "</tbody></table>"
+
+
+@pytest.mark.parametrize("name, html, click, first", [
+    ("同一個空連結", "<ul>" + "".join(f"<li><strong>報表{i}</strong><a class=b href='#'>下載</a></li>" for i in range(5)) + "</ul>",
+     "li:nth-child(2) a", 5),
+    ("合併儲存格的第一列", _span_table(), "tbody tr:nth-child(1) a", 5),
+    ("合併儲存格的續列", _span_table(), "tbody tr:nth-child(2) a", 5),
+    ("大小寫不同的按鈕", "<ul>" + "".join(f"<li><b>文{i}</b><a href=/{i}>{['View', 'VIEW'][i % 2]}</a></li>" for i in range(8)) + "</ul>",
+     "li:nth-child(2) a", 8),
+])
+def test_counts_are_what_will_be_done(collector, name, html, click, first):
+    sets = _all_match(collector, html, click)
+    assert sets[0].count == first and not sets[0].unclear
+    if "儲存格" in name:
+        assert sets[0].fields["檔案"].css.startswith("td:nth-of-type(3)")
+        pdf = next(s for s in sets if s.kind == "ext")
+        assert pdf.count == 4
+
+
+def test_items_that_cannot_be_told_apart_are_said(collector):
+    sets = _all_match(collector, "<ul>" + "".join(f"<li><span class=n>{n}</span></li>" for n in "甲甲乙丙丙") + "</ul>", "li:nth-child(1)")
+    asked = offer(sets)
+    assert asked.preselected is None and "另有 2 個分不出來" in asked.choices[0][0]
+
+
+def test_group_names_ignore_case_like_the_condition_does(collector):
+    html = "".join(f"<section class=g><h3>{g}</h3><ul>" + "".join(f"<li><a href=/{n}{i}>{n}{i}</a></li>" for i in range(3))
+                   + "</ul></section>" for n, g in enumerate(("Unit A", "UNIT A", "Unit B")))
+    sets = _all_match(collector, html, "section:nth-of-type(1) li:nth-child(1) a")
+    assert next(s for s in sets if s.group_name).count == 6
+
+
+def test_state_classes_are_not_saved(collector):
+    sets = _rank(collector, "<ul class=m>" + "".join(f"<li class='unread msg'><a href=/{i}>信{i}</a></li>" for i in range(5)) + "</ul>",
+                 "li:nth-child(1) a")
+    assert "unread" not in sets[0].row and sets[0].count == 5
+
+
+def test_only_pdf_without_groups_is_the_whole_row(collector):
+    sets = _rank(collector, "<div class=files>" + "".join(f"<a class=file href=/{i}>檔{i}.{e}</a>" for i, e in enumerate(["pdf", "doc"] * 4))
+                 + "</div>", "a.file")
+    assert next(s for s in sets if s.kind == "ext").reach == "page"
+
+
+def test_two_examples_keep_every_kind_and_the_group(collector):
+    collector.page.set_content("<ul class=l>" + "".join(f"<li class='row {k}'><a href=/{i}>檔{i}</a></li>" for i, k in enumerate(["pdf", "doc"] * 6)) + "</ul>")
+    assert collector.infer_row(["li:nth-child(1) a", "li:nth-child(3) a"]).count == 12
+    collector.page.set_content("".join(f"<section class=g><h3>{g}</h3><ul><li><b class=t>作業</b></li><li><b class=t>講義</b></li></ul></section>" for g in "甲乙"))
+    found = collector.infer_row(["section:nth-of-type(1) li:nth-child(1) b", "section:nth-of-type(2) li:nth-child(2) b"])
+    assert found.count == 4 and found.key_suggestion[0] == "組別" and found.group is not None
+
+
+def _grouped_flow(more="", where='pick: {mode: rules, where: [{field: 組別, op: is, value: 乙}]}'):
+    flow = validate(f"""
+webrelay: 1
+id: k3v9q2m7x4pd
+system: web
+start: {{url: "https://example.com/list"}}
+items:
+  from: page
+  row: p.item
+  fields: {{名稱: {{css: a}}, 連結: {{css: a, attr: href}}}}
+  group: {{css: "", name: {{css: h2}}, before: true}}
+  key: [連結]
+  {more}
+{where}
+each:
+  - read: {{全文: {{css: a}}}}
+""")
+    assert isinstance(flow, BatchFlow), flow
+    return flow
+
+
+def _picked(collector, flow):
+    rows = [r for b in collector.collect(flow.items) for r in b.rows]
+    return evaluate_pick([Item(i, r) for i, r in enumerate(rows)], flow), rows
+
+
+def test_rows_without_a_group_name_are_not_dropped_silently(collector):
+    """換頁後沒有重印組名：列為無法判斷，不能當成不是這一組。"""
+    collector.page.set_content("<p class=item><a href=/1>續1</a></p><h2>乙</h2><p class=item><a href=/2>乙2</a></p>")
+    picked, _ = _picked(collector, _grouped_flow())
+    assert [e.item.raw["名稱"] for e in picked.selected] == ["乙2"]
+    assert [e.reason for e in picked.undecided] == ["讀不到這一筆是哪一組，無法判斷"]
+    picked, _ = _picked(collector, _grouped_flow(where="pick: {mode: all}"))
+    assert len(picked.selected) == 2 and not picked.undecided
+
+
+def test_virtual_list_keeps_the_group_after_its_heading_is_gone(collector):
+    collector.page.set_content("""<div id=box style="height:200px;overflow:auto;position:relative"><div id=pad></div></div>""")
+    collector.page.evaluate("""() => {
+        const all = [];
+        for (const [g, n] of [["甲", 5], ["乙", 30], ["丙", 30]]) {
+          all.push(`<h2 style="height:20px;margin:0">${g}</h2>`);
+          for (let i = 0; i < n; i += 1) all.push(`<p class=item style="height:20px;margin:0"><a href="/${g}${i}">${g}${i}</a></p>`);
+        }
+        const draw = () => {
+          const from = Math.max(0, Math.floor(box.scrollTop / 20) - 2);
+          pad.style.cssText = `height:${all.length * 20 - from * 20}px;padding-top:${from * 20}px`;
+          pad.innerHTML = all.slice(from, from + 16).join("");
+        };
+        box.addEventListener("scroll", draw); draw();
+    }""")
+    picked, rows = _picked(collector, _grouped_flow("more: {scroll: true}"))
+    assert len(rows) == 65 and all(r["組別"] == r["名稱"][0] for r in rows)
+    assert len(picked.selected) == 30 and not picked.undecided
+
+
+def test_inner_list_may_have_its_own_groups():
+    flow = _grouped_flow().to_dict()
+    flow["each"] = [{"for_each": {"name": "附件", "items": {**flow["items"]}, "each": [{"download": {"css": "a"}}]}}]
+    flow["each"][0]["for_each"]["items"]["fields"] = {"檔名": {"css": "a"}}
+    flow["each"][0]["for_each"]["items"]["key"] = ["組別", "檔名"]
+    checked = validate(dump_yaml(json.loads(json.dumps(flow))))      # 各層各寫一份，不共用物件
+    assert isinstance(checked, BatchFlow), checked

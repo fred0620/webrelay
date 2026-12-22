@@ -152,16 +152,16 @@ class GroupSpec:
 @dataclass
 class ExamplesSpec:
     """使用者點過的項目與選到的組合，改版後可以重新排序。只存項目上看得到的文字。"""
-    yes: list[str] = field(default_factory=list)
-    no: list[str] = field(default_factory=list)
+    wanted: list[str] = field(default_factory=list)
+    unwanted: list[str] = field(default_factory=list)
     chosen: dict[str, str] = field(default_factory=dict)      # unit、reach、kind
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean_dict({"yes": list(self.yes), "no": list(self.no), "chosen": dict(self.chosen)})
+        return _clean_dict({"wanted": list(self.wanted), "unwanted": list(self.unwanted), "chosen": dict(self.chosen)})
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ExamplesSpec":
-        return cls(yes=[str(x) for x in data.get("yes") or []], no=[str(x) for x in data.get("no") or []],
+        return cls(wanted=[str(x) for x in data.get("wanted") or []], unwanted=[str(x) for x in data.get("unwanted") or []],
                    chosen={str(k): str(v) for k, v in (data.get("chosen") or {}).items()})
 
 
@@ -776,6 +776,7 @@ class InferredList:
     count: int = 0
     sample_rows: list[dict[str, str]] = field(default_factory=list)
     key_suggestion: list[str] = field(default_factory=list)
+    group: GroupSpec | None = None
 
 
 @dataclass
@@ -794,12 +795,13 @@ class ItemSet:
     frame: str | None = None
     key: list[str] = field(default_factory=list)
     sample: list[str] = field(default_factory=list)
+    unclear: int = 0                   # 網頁上有、但分不出是不是同一筆的，不會被處理
     probability: float = 0.0           # 只供排序與判斷要不要預選，不顯示給使用者
 
-    def items(self, yes: list[str] | None = None, no: list[str] | None = None) -> ItemsSpec:
+    def items(self, wanted: list[str] | None = None, unwanted: list[str] | None = None) -> ItemsSpec:
         chosen = {"unit": self.unit, "reach": self.reach, "kind": self.kind}
         return ItemsSpec(row=self.row, frame=self.frame, fields=dict(self.fields), group=self.group, key=list(self.key),
-                         examples=ExamplesSpec(list(yes or []), list(no or []), chosen))
+                         examples=ExamplesSpec(list(wanted or []), list(unwanted or []), chosen))
 
     def pick(self) -> PickSpec:
         return PickSpec(mode="rules", where=list(self.where)) if self.where else PickSpec()

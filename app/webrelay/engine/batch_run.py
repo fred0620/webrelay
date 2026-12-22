@@ -557,39 +557,82 @@ class BatchRunner:
             log.warning("網頁紀錄沒有存成 type=%s", type(exc).__name__)
 
     def _fingerprint(self, res, flow, item, output_dir):
-        """這一筆得到什麼：開啟的網址、讀到的值、下載的整組檔案。只留摘要。"""
-        files = list(res.downloads.values())
+        """這一筆得到什麼：開啟的網址、讀到的值（含明細）、下載的檔案（含內層）。只留摘要。"""
+        def tree(result):
+            return [result.status, {k: v for k, v in result.raw_values.items() if result is not res or k not in item.raw},
+                    result.prints.get("files"),
+                    {k: [tree(r) for r in rows] for k, rows in result.children.items() if not k.startswith("download:")}]
+
+        own = list(res.downloads.values())
+        inner = []
         for name, rows in res.children.items():
             if name.startswith("download:"):
-                files += [f for row in rows for f in row.files]
-        found = file_digest(output_dir / f for f in files)
-        if found:
-            res.prints["files"] = found
-        # 查詢表單各筆的網址本來就相同，不能當證據；只看從清單點開的
-        if any(isinstance(a, OpenAction) for a in flow.each):
+                own += [f for row in rows for f in row.files]
+            else:
+                inner += [row.prints["files"] for row in rows if row.prints.get("files")]
+        mine = file_digest(output_dir / f for f in own)
+        if mine or (inner and not own):
+            res.prints["files"] = digest([mine, sorted(inner)])
+        # 查詢表單各筆的網址本來就相同，不能當證據；只看從清單點開或逐筆組網址的
+        if any(isinstance(a, OpenAction) for a in flow.each) or (flow.items.from_kind == "list" and flow.items.url):
             address = getattr(self.driver, "opened_address", lambda: None)()
             if address:
                 res.prints["page"] = digest(address)
-                res.prints["read"] = digest({k: v for k, v in res.raw_values.items() if k not in item.raw})
+        shown = tree(res)
+        res.prints["read"] = digest([shown[1], shown[3]])
 
-    def _compare(self, repeats, result, *, fresh=True):
-        """規則 20：和前面的內容一樣就寫備註。回傳要不要停下來的原因，問過使用者才算數。"""
+    def _compare(self, repeats, result, level, *, record=None, fresh=True):
+        """規則 20：寫備註；連續三筆一樣就問，沒有人說繼續時回傳停止原因。"""
         # 辨認欄常是網址；備註要讓人看得懂是哪一筆
         words = [str(v) for v in [*result.key_values, *result.values.values()] if v]
         name = next((v[:60] for v in words if not v.startswith(("http://", "https://"))), f"第 {result.index + 1} 筆")
-        twin = repeats.see(name, result.prints if result.status in ("ok", "partial") else {})
-        if fresh and twin is not None:
-            result.notes.append(f"和「{twin}」的內容一樣")
-        if not repeats.should_ask() or not fresh:      # 續跑時補看舊的結果：上次已經問過
+        note = repeats.see(name, result.prints if result.status in ("ok", "partial") else {}, result, record)
+        if fresh and note:
+            result.notes.append(note)
+        if repeats.suspicious and not fresh:
+            self._repeat_ok.add(level)          # 停下來時會改成待重做，還留著就是上次說過繼續
+        if level in self._repeat_ok:
+            repeats.release()
+        if not repeats.suspicious:
             return None
-        return twin
-
-    def _ask_same(self, twin):
-        """回傳停止原因；使用者說繼續時回 None。"""
-        message = f"連續 {SAME_LIMIT} 筆的內容都和「{twin}」一樣。步驟可能沒有跟著換到下一筆，請檢查後再繼續。"
+        message = f"連續 {SAME_LIMIT} 筆的內容都一樣（{note}）。步驟可能沒有跟著換到下一筆，請檢查後再繼續。"
         if self._on_same_content and self._on_same_content(message):
+            self._repeat_ok.add(level)
+            repeats.release()
             return None
         return message
+
+    def _recorder(self, mark, key, status):
+        """這一筆（含內層）要寫的歷史先收著，確認內容不可疑才放回佇列。"""
+        mine = self._queue[mark:]
+        del self._queue[mark:]
+        if status in ("ok", "failed") and key:
+            mine.append((key, status))
+        return lambda: self._queue.extend(mine)
+
+    def _write_history(self):
+        queue, self._queue = self._queue, []
+        if not self._trial and self._history_record:
+            for key, status in queue:
+                self._history_record(self._flow.id, key, status)
+
+    def _redo(self, repeats, message, save):
+        """停下來時，內容可疑的這幾筆改成待重做，不寫歷史；續跑時整筆重來，不沿用檔案與內層清單。"""
+        def reset(result):
+            result.status, result.reason = "pending", message
+            for rows in result.children.values():
+                for row in rows:
+                    reset(row)
+                    if row.levels:
+                        save(replace(row, downloads={}, children={}, prints={}))
+
+        held = [result for result, _ in repeats.held]
+        repeats.held = []
+        for result in held:
+            reset(result)
+            self._journal.forget(result.levels, result.path)
+            save(replace(result, downloads={}, children={}, prints={}))
+        return held
 
     def _confirm(self, count):
         if not self._threshold or count <= self._threshold:
@@ -693,50 +736,54 @@ class BatchRunner:
         repeats = Repeats()
         total = len(plan.selected)
         attempted = False
-        for pos, entry in enumerate([*plan.selected, *plan.undecided, *plan.skipped_seen], 1):
-            if self.stop_event.is_set():
-                raise _Paused("已停止")
-            item = entry.item
-            path = [*parent.path, item.key]
-            old = self._journal.load(levels, path)
-            executed = False
-            values = {**parent.values, **entry.cleaned, level.name + ".序號": pos}
-            if entry.status != "selected":
-                result = ItemResult(index=item.index, key=item.key, key_values=item.key_values, values=values,
-                                    status="undecided" if entry.status == "undecided" else "skipped",
-                                    path=path, levels=levels, reason=entry.reason)
-                self._journal.save(result)
-            elif old and (old.status == "ok" or (not self._retry and old.status in ("failed", "partial"))):
-                result = self._journal.hydrate(old)
-            elif self._retry and old is None and (tuple(levels), tuple(parent.path)) not in self._new_plans:
-                continue
-            else:
-                if attempted and self._flow.run.delay_ms:
-                    if _interruptible_sleep(self._flow.run.delay_ms / 1000, self.stop_event, self._sleep):
-                        raise _Paused("已停止")
-                attempted = executed = True
-                self._throttler.send({"path": path, "level": level.name, "current": pos, "total": total,
-                                      "done": pos - 1, "total_label": f"至少 {self._discovered + self._journal.discovered} 筆"})
-                result = self._run_one_item(level, item, values, entry.flagged, seq=pos,
-                                            output_dir=output_dir, flow_name=self._flow_name,
-                                            run_now=self._started, prior=old, path=path, levels=levels)
-                if result.status not in ("ok", "partial", "failed"):
+        try:
+            for pos, entry in enumerate([*plan.selected, *plan.undecided, *plan.skipped_seen], 1):
+                if self.stop_event.is_set():
                     raise _Paused("已停止")
-                twin = self._compare(repeats, result)
-                self._journal.save(result)
-                if not self._trial and self._history_record and result.status in ("ok", "failed"):
-                    self._history_record(self._flow.id, history_key(levels, path), result.status)
-            if not executed:
-                twin = self._compare(repeats, result, fresh=False)
-            results.append(result)
-            parent.files.extend(result.files)
-            if twin is not None and (message := self._ask_same(twin)):
-                raise _Paused(message)
-            failures = failures + 1 if executed and result.status == "failed" else 0
-            if failures >= self._flow.run.stop_after_failures:
-                raise _Paused(f"{level.name} 連續 {failures} 筆失敗，已停止")
-            if getattr(self.driver, "lost_position", False):
-                raise _Rebuild(tuple(path))
+                item = entry.item
+                path = [*parent.path, item.key]
+                old = self._journal.load(levels, path)
+                executed = False
+                values = {**parent.values, **entry.cleaned, level.name + ".序號": pos}
+                if entry.status != "selected":
+                    result = ItemResult(index=item.index, key=item.key, key_values=item.key_values, values=values,
+                                        status="undecided" if entry.status == "undecided" else "skipped",
+                                        path=path, levels=levels, reason=entry.reason)
+                    self._journal.save(result)
+                elif old and (old.status == "ok" or (not self._retry and old.status in ("failed", "partial"))):
+                    result = self._journal.hydrate(old)
+                elif self._retry and old is None and (tuple(levels), tuple(parent.path)) not in self._new_plans:
+                    continue
+                else:
+                    if attempted and self._flow.run.delay_ms:
+                        if _interruptible_sleep(self._flow.run.delay_ms / 1000, self.stop_event, self._sleep):
+                            raise _Paused("已停止")
+                    attempted = executed = True
+                    self._throttler.send({"path": path, "level": level.name, "current": pos, "total": total,
+                                          "done": pos - 1, "total_label": f"至少 {self._discovered + self._journal.discovered} 筆"})
+                    mark = len(self._queue)
+                    result = self._run_one_item(level, item, values, entry.flagged, seq=pos,
+                                                output_dir=output_dir, flow_name=self._flow_name,
+                                                run_now=self._started, prior=old, path=path, levels=levels)
+                    if result.status not in ("ok", "partial", "failed"):
+                        raise _Paused("已停止")
+                    record = self._recorder(mark, history_key(levels, path), result.status)
+                    message = self._compare(repeats, result, level.name, record=record)
+                    self._journal.save(result)
+                if not executed:
+                    message = self._compare(repeats, result, level.name, fresh=False)
+                results.append(result)
+                parent.files.extend(result.files)
+                if message:
+                    self._redo(repeats, message, self._journal.save)
+                    raise _Paused(message)
+                failures = failures + 1 if executed and result.status == "failed" else 0
+                if failures >= self._flow.run.stop_after_failures:
+                    raise _Paused(f"{level.name} 連續 {failures} 筆失敗，已停止")
+                if getattr(self.driver, "lost_position", False):
+                    raise _Rebuild(tuple(path))
+        finally:
+            repeats.release()
         incomplete = sum(r.status not in ("ok", "skipped") for r in results)
         if incomplete:
             parent.status = "partial"
@@ -1176,6 +1223,8 @@ class BatchRunner:
         self._flow_name = flow_name
         self._confirmed = set()
         self._accepted = set()
+        self._repeat_ok = set()
+        self._queue = []
         if hasattr(self.driver, "set_stop_event"):
             self.driver.set_stop_event(self.stop_event)
         self._flow = flow
@@ -1250,6 +1299,8 @@ class BatchRunner:
             return summary
 
         summary.duplicate_count = pick_res.duplicate_count
+        if pick_res.duplicate_count:
+            summary.warnings.append(f"有 {pick_res.duplicate_count} 筆和前面的辨認欄相同，只做了第一筆")
         selected = pick_res.selected
         summary.total = len(selected) + len(pick_res.undecided) + len(pick_res.skipped_seen)
         # 先記錄無法判斷與已略過的列（不默默消失）
@@ -1319,7 +1370,7 @@ class BatchRunner:
             if prior and prior.status in ("ok", "skipped", "failed", "partial"):
                 if not rerun_failed_from or prior.status not in ("failed", "partial"):
                     prior.index = idx
-                    self._compare(repeats, prior, fresh=False)
+                    self._compare(repeats, prior, "", fresh=False)
                     if self._multi:
                         self._journal.hydrate(prior)
                     summary.results.append(prior)
@@ -1401,7 +1452,9 @@ class BatchRunner:
                 summary.stop_reason = "已停止"
                 break
 
-            twin = self._compare(repeats, item_res)
+            message = self._compare(repeats, item_res, "",
+                                    record=self._recorder(0, item_res.key, item_res.status))
+            self._write_history()
             if self._multi:
                 self._journal.save(item_res)
             else:
@@ -1415,23 +1468,27 @@ class BatchRunner:
                 summary.ok += 1
                 consecutive_failures = 0
                 table_rows.append(dict(item_res.values))
-                if not trial and self._history_record and item_res.key:
-                    self._history_record(flow.id, item_res.key, "ok")
             elif item_res.status == "partial":
                 summary.partial += 1
                 consecutive_failures = 0
             elif item_res.status == "failed":
                 summary.failed += 1
                 consecutive_failures += 1
-                if not trial and self._history_record and item_res.key:
-                    self._history_record(flow.id, item_res.key, "failed")
             else:
                 summary.skipped += 1
 
             if not self._multi:
                 self._emit_progress(summary, current=idx)
 
-            if twin is not None and (message := self._ask_same(twin)):
+            if message:
+                save = self._journal.save if self._multi else lambda result: _append_jsonl(items_path, result)
+                again = [r.status for r, _ in repeats.held]
+                redo = self._redo(repeats, message, save)
+                summary.ok -= again.count("ok")
+                summary.partial -= again.count("partial")
+                if again.count("ok"):
+                    del table_rows[-again.count("ok"):]
+                self._throttler.send_items(redo)
                 summary.status, summary.stop_reason = "stopped", message
                 break
             if consecutive_failures >= limit_fail:
@@ -1439,6 +1496,8 @@ class BatchRunner:
                 summary.stop_reason = f"連續 {consecutive_failures} 筆失敗，已停止。可能是登入過期或網站暫時無法使用。"
                 break
 
+        repeats.release()
+        self._write_history()
         log.info("批次執行結束 run=%s status=%s ok=%d failed=%d skipped=%d undecided=%d",
                  run_id, summary.status, summary.ok, summary.failed, summary.skipped, summary.undecided)
         self._emit_progress(summary, force=True)

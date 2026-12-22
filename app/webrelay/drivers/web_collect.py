@@ -33,13 +33,13 @@ from ..contracts.batch import (
     InferredList,
     Item,
     ItemsSpec,
-    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet,
+    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet, Level,
     OpenAction, QueryScope,
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..rules.clean import parse_typed_number
-from ..rules.conditions import build_key_text
+from ..rules.conditions import build_key_text, evaluate_pick
 from ..rules.dates import parse_date
 from ..rules.steps import needs_query_confirmation
 
@@ -110,6 +110,7 @@ def _eval_json(scope: Any, expr: str, arg: Any = None) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+WHOLE_ROW = "整列文字"
 _COLLECT_BATCH = "([sel, fields, off, lim]) => window.__webrelayCollect.collectBatch(sel, fields, off, lim)"
 
 
@@ -126,20 +127,33 @@ def _typed_fields(raw_fields, rows, *, grouped=False):
 
     def distinct(names):
         return len({tuple(r.get(n, "") for n in names) for r in rows if any(r.get(n, "") for n in names)})
-    links = [k for k, v in fields.items() if v.attr == "href"]
-    key = [links[0]] if links else [max(fields, key=lambda k: distinct([k]))]
-    if grouped and distinct(key) < len(rows) and distinct([GROUP_FIELD, *key]) > distinct(key):
-        key = [GROUP_FIELD, *key]
-    if distinct(key) < len(rows):
-        # 一欄不夠分辨就再加一欄；還是不行就用最能分辨的那一組
-        key = max([key, *([*key, k] for k in fields if k not in key), list(fields)], key=distinct)
+    # 連結最穩定；href="#" 這種每一列都一樣的分不出來。一欄不夠再加一欄，最後才用整列的文字。
+    singles = sorted(fields, key=lambda k: fields[k].attr != "href")
+    groups = [GROUP_FIELD] if grouped else []
+    tries = [[k] for k in singles] + [[*groups, k] for k in singles if groups] + \
+        [[a, b] for a in singles for b in singles if a != b] + [[*groups, *singles]]
+    if WHOLE_ROW in (rows[0] if rows else {}):
+        tries += [[WHOLE_ROW], [*groups, WHOLE_ROW]]
+    best, most = tries[0], -1
+    for key in tries:
+        found = distinct(key)
+        if found > most:
+            best, most = key, found
+        if found == len(rows):
+            break
+    if WHOLE_ROW in best:
+        fields[WHOLE_ROW] = FieldSpec(css="")
+    key = best
     return fields, key
 
 
 class WebCollectDriver:
     """包住現有 WebDriver 的批次收集驅動，不改動既有 0.3 行為。"""
 
+    _group_of: dict = {}
+
     def __init__(self, web_driver: Any, *, attached_prefer_click: bool = True):
+        self._group_of: dict[tuple[str, ...], str] = {}
         self._web = web_driver
         self._stop = None
         self._attached_prefer_click = attached_prefer_click
@@ -619,11 +633,12 @@ class WebCollectDriver:
         self._inject(scope)
         if len(examples) > 1:
             # 兩個範例可能在不同的組；只看共同的上層會把「組」當成項目。
-            whole = next((x for x in self.rank_items(examples, frame=frame) if not x.where), None)
+            whole = next((x for x in self.rank_items(examples, frame=frame) if (x.reach, x.kind) == ("page", "all")), None)
             if whole is not None:
                 sample = _eval_json(scope, _COLLECT_BATCH, [whole.row, whole.items().reads(), 0, 20])
                 return InferredList(row=whole.row, fields=whole.fields, frame=frame, count=whole.count,
-                                    sample_rows=list(sample.get("rows") or []), key_suggestion=whole.key)
+                                    sample_rows=list(sample.get("rows") or []), key_suggestion=whole.key,
+                                    group=whole.group)
         data = _eval_json(scope, "sels => window.__webrelayCollect.inferRow(sels)", examples)
         if data.get("closedShadow"):
             raise DriverError("這個元件在封閉的 Shadow DOM 裡面，目前無法自動讀取")
@@ -649,17 +664,30 @@ class WebCollectDriver:
         data = _eval_json(scope, "([yes, no]) => window.__webrelayItems.rank(yes, no)", [list(yes), list(no or [])])
         if data.get("error"):
             raise DriverError("找不到剛剛點選的元素，請再點一次")
-        out = []
+        out, collected = [], {}
         for raw in data["sets"]:
             group = GroupSpec.from_dict(raw["group"]) if raw["group"] else None
             spec = ItemsSpec(row=raw["row"], group=group,
                              fields={k: FieldSpec(css=v["css"], attr=v.get("attr")) for k, v in raw["fields"].items()})
-            rows = _eval_json(scope, _COLLECT_BATCH, [spec.row, spec.reads(), 0, BATCH_LIMIT]).get("rows") or []
+            reads = {**spec.reads(), WHOLE_ROW: {"css": ""}}
+            seen = json.dumps([spec.row, reads], sort_keys=True)
+            if seen not in collected:
+                collected[seen] = _eval_json(scope, _COLLECT_BATCH, [spec.row, reads, 0, 1_000_000]).get("rows") or []
+            rows = collected[seen]
             fields, key = _typed_fields(raw["fields"], rows, grouped=group is not None)
-            out.append(ItemSet(
-                row=spec.row, fields=fields, count=raw["count"], where=[Condition.from_dict(c) for c in raw["where"]],
+            option = ItemSet(
+                row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
                 group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
-                unit=raw["unit"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"]))
+                unit=raw["unit"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
+            # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
+            level = Level(name="", items=option.items(), pick=option.pick())
+            option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
+            option.unclear = max(0, raw["count"] - option.count)
+            if option.count >= 2 or option.unclear:
+                out.append(option)
+        total = sum(option.probability for option in out)
+        for option in out:
+            option.probability /= total
         return out
 
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
@@ -673,6 +701,7 @@ class WebCollectDriver:
                 [spec.row or "", fields_payload, offset, BATCH_LIMIT],
             )
             rows = list(data.get("rows") or [])
+            self._carry_groups(rows, spec)
             total = int(data.get("total", 0))
             if not rows and offset == 0:
                 yield CollectedBatch(rows=[], page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
@@ -684,6 +713,23 @@ class WebCollectDriver:
             if offset >= total:
                 return
 
+    def _carry_groups(self, rows: list[dict[str, str]], spec: ItemsSpec) -> None:
+        """虛擬清單往下捲後，組名那一列已不在網頁裡。用看過的項目認出是哪一組，後面連著的就是同一組。
+
+        只靠連結認，因為不同組可能有同名的項目。認不出來就留白，之後列為無法判斷。
+        """
+        if spec.group is None or not (spec.more and spec.more.scroll):
+            return
+        links = [k for k, v in spec.fields.items() if v.attr == "href"]
+        last = ""
+        for row in rows:
+            link = tuple(row.get(k, "") for k in links if row.get(k) and not row[k].endswith("#"))
+            if not row[GROUP_FIELD]:
+                row[GROUP_FIELD] = self._group_of.get(link, "") if link in self._group_of else last
+            last = row[GROUP_FIELD]
+            if last and link:
+                self._group_of[link] = last
+
     def _row_key(self, row: dict[str, str], spec: ItemsSpec) -> str:
         if spec.key:
             return build_key_text([row.get(k, "") for k in spec.key])
@@ -694,6 +740,7 @@ class WebCollectDriver:
         self._spec = spec
         self._keys = []
         self._locations = {}
+        self._group_of = {}
         scope = self._target_frame(self.page, spec.frame)
         self._first_url = scope.url
         for batch in self._collect_batches(spec, on_timeout=on_timeout):
@@ -774,6 +821,7 @@ class WebCollectDriver:
                             [spec.row or "", fields_payload, off, BATCH_LIMIT],
                         )
                         probe_rows = probe.get("rows") or []
+                        self._carry_groups(probe_rows, spec)
                         probe_total = int(probe.get("total", 0))
                         for r in probe_rows:
                             rk = self._row_key(r, spec)
@@ -915,7 +963,7 @@ class WebCollectDriver:
         return "none"
 
     def opened_address(self) -> str | None:
-        page = self._detail_page
+        page = self._detail_page or self._web.page       # 用網址樣板逐筆開啟時沒有明細分頁
         if page is None or page.is_closed() or page.url == self._return_url or not page.url.startswith("http"):
             return None
         return page.url

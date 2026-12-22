@@ -27,7 +27,7 @@ TOP_KEYS = frozenset({"webrelay", "id", "description", "system", "start", "input
 START_KEYS = frozenset({"url"})
 ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts", "group", "examples"})
 GROUP_KEYS = frozenset({"css", "name", "before"})
-EXAMPLES_KEYS = frozenset({"yes", "no", "chosen"})
+EXAMPLES_KEYS = frozenset({"wanted", "unwanted", "chosen"})
 FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
 MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
@@ -305,7 +305,7 @@ class _Validator:
             self.add(path, "items.examples 必須是物件")
             return
         self.check_unknown_keys(examples, EXAMPLES_KEYS, path)
-        for name in ("yes", "no"):
+        for name in ("wanted", "unwanted"):
             texts = examples.get(name, [])
             if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                 self.add(f"{path}.{name}", "示範的項目必須是文字清單")
@@ -532,7 +532,7 @@ class _Validator:
 
         # each
         each = data.get("each")
-        if self.names & item_fields:
+        if (self.names & item_fields) - {GROUP_FIELD}:       # 內層清單自己的組別蓋過外層的
             self.add("inputs", "問題名稱不能與清單欄位重複")
         all_fields = item_fields | variables
         if level_name:
@@ -713,6 +713,8 @@ class _Validator:
             self.check_unknown_keys(question, frozenset({"label", "default"}), f"inputs.{name}")
             if not isinstance(question.get("label"), str) or not isinstance(question.get("default", ""), str):
                 self.add(f"inputs.{name}", "問題及預設值必須是文字")
+        if GROUP_FIELD in inputs:
+            self.add("inputs", f"問題不能叫「{GROUP_FIELD}」，這是清單分組專用的名稱")
         variables = set(map(str, inputs))
         self.names.update(variables)
         all_fields, from_kind = self.level(data, variables)

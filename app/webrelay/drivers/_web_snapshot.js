@@ -28,13 +28,14 @@
       const box = el.getBoundingClientRect();
       node.t = el.tagName.toLowerCase();
       const classes = semanticClasses(el), role = el.getAttribute("role");
-      if (el.id) node.id = el.id.slice(0, TEXT);
+      const id = el.getAttribute("id");
+      if (id) node.id = id.slice(0, TEXT);
       if (role) node.r = role.slice(0, 40);
       if (classes.length) node.c = classes;
       node.b = [box.left + scrollX, box.top + scrollY, box.width, box.height].map(Math.round);
       if (el.tagName === "A" && el.hasAttribute("href")) node.h = link(el.getAttribute("href")).slice(0, 300);
       // 使用者能打字的地方，裡面的字也是輸入值
-      const typed = secret || FORM.has(el.tagName) || el.isContentEditable || role === "textbox" || role === "combobox";
+      const typed = secret || FORM.has(el.tagName) || el.isContentEditable || /^(textbox|searchbox|combobox|spinbutton)$/.test(role || "");
       if (el.tagName === "INPUT") node.i = el.type;
       if (!typed) {
         const own = flat(Array.from(el.childNodes, (n) => (n.nodeType === 3 ? n.data : " ")).join(" "));
@@ -42,7 +43,7 @@
       }
       if (FORM.has(el.tagName)) continue;
       for (const child of [...(el.shadowRoot ? el.shadowRoot.children : []), ...el.children]) {
-        if (SKIP.has(child.tagName) || (child.tagName === "INPUT" && /^(hidden|password)$/i.test(child.type))) continue;
+        if (SKIP.has(child.tagName.toUpperCase()) || (child.tagName === "INPUT" && /^(hidden|password)$/i.test(child.type))) continue;
         const next = {};
         (node.k = node.k || []).push(next);
         queue.push([child, next, typed]);

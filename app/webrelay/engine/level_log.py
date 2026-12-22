@@ -51,6 +51,8 @@ class LevelLog:
             for offset, row in _records(plan):
                 if "threshold" in row:
                     self.threshold = row["threshold"]
+                elif row.get("forget"):
+                    self.plans.pop(_index(row["levels"], row["path"]), None)
                 elif "count" in row:
                     key = _index(row["levels"], row["path"])
                     self.plans[key] = row["offset"], row["count"]
@@ -97,6 +99,18 @@ class LevelLog:
                 getattr(pick, entry.status).append(entry)
         return pick
 
+    def forget(self, levels, path):
+        """這一筆底下的清單是在錯的頁面收集的：續跑時重新收集。"""
+        levels, path = _index(levels, path)
+        gone = [k for k in self.plans if k[0][:len(levels)] == levels and k[1][:len(path)] == path]
+        if not gone:
+            return
+        with self.plan.open("ab") as stream:
+            for key in gone:
+                self.discovered -= self.plans.pop(key)[1]
+                _write(stream, dict(levels=key[0], path=key[1], forget=True))
+            _sync(stream)
+
     def _index_result(self, levels, path, offset):
         key = _index(levels, path)
         if key not in self.results and levels:
@@ -123,6 +137,8 @@ class LevelLog:
         """沒有重跑的分支也要出現在結果與工作表。"""
         for levels, path in self._branches.get(_index(result.levels, result.path), []):
             child = self.load(levels, path)
+            if child.status == "pending":       # 已作廢，等重新收集
+                continue
             self.hydrate(child)
             result.children.setdefault(levels[-1], []).append(child)
         return result
