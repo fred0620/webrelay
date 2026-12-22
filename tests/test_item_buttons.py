@@ -10,6 +10,7 @@ pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 from test_item_choices import make  # noqa: F401
 from test_item_steps import web  # noqa: F401
 from test_web_collect import query_site  # noqa: F401
+from webrelay.contracts.driver import NotFound
 from webrelay.contracts.model import Cues
 from webrelay.rules import describe, offer
 
@@ -87,6 +88,14 @@ KINDS = ["核准", "退回", "核准", "刪除", "核准"]
 PAGES["操作欄每列不同"] = (ul(lambda i, n: f"<b>訂單{n}</b> " + a(KINDS[i], f"D{i}", "btn")), LI, ["D0", "D2", "D4"])
 PAGES["操作欄每列不同，示範的是少數"] = (
     ul(lambda i, n: f"<b>Order {'ABCDE'[i]}</b> " + a("Delete" if i in (0, 3) else "Edit", f"D{i}", "btn")), LI, ["D0", "D3"])
+PAGES["操作欄每列都不同"] = (
+    ul(lambda i, n: f"<b>訂單{n}</b> " + a(["核准", "退回", "刪除", "撤回", "駁回"][i], f"D{i}", "btn")), LI, ["D0"])
+PAGES["操作欄每列都不同，沒有聽過的字"] = (
+    ul(lambda i, n: f"<b>訂單{n}</b> " + a(["會簽", "加簽", "催辦", "抽單", "結轉"][i], f"D{i}", "btn", "role=button")), LI, ["D0"])
+PAGES["操作欄每列都不同，沒有名稱"] = (
+    ul(lambda i, n: f"<b>100{i}</b> " + a(["Approve", "Reject", "Delete", "Recall", "Void"][i], f"D{i}", "btn")), LI, ["D0"])
+PAGES["標題像動作但不是"] = (
+    ul(lambda i, n: a(["申請表.pdf", "新增功能說明", "Editorial notes", "下載須知", "Newsletter"][i], f"D{i}")), LI, ALL)
 PAGES["狀態的字是按鈕字的一部分"] = (
     ul(lambda i, n: f"<b>單{n}</b> <i>{'取消' if i == 2 else '進行中'}</i> " + a("取消核准" if i == 2 else "核准", f"D{i}", "btn")), LI, NOT_3RD)
 PAGES["還沒有檔案的寫上傳"] = (
@@ -113,6 +122,16 @@ def kinds(swap=()):
 def file_icons(third=("pdf", "excel")):
     return ul(lambda i, n: f"<b>{n}</b> " + " ".join(
         a(icon("file-" + k), f"{'D' if k == 'pdf' else 'X'}{i}", "btn") for k in (third if i == 2 else ("pdf", "excel"))))
+
+
+def one_kind(third):
+    return ul(lambda i, n: f"<b>{n}</b> <span>{third if i == 2 else 'PDF'}：</span>"
+              + a("下載", f"{'X' if i == 2 and third != 'PDF' else 'D'}{i}", "btn"))
+
+
+def one_icon(third):
+    return ul(lambda i, n: f"<b>{n}</b> " + a(icon(f"file-{third if i == 2 else 'pdf'}") + " 下載",
+                                              f"{'X' if i == 2 and third != 'pdf' else 'D'}{i}", "btn"))
 
 
 def found(web, chosen):  # noqa: F811
@@ -157,6 +176,15 @@ def test_same_words_in_every_week_still_offer_the_week(make, web):  # noqa: F811
     (files(name="{n} quote"), files((2,), "Upload", "{n} quote"), NOT_3RD),
     (file_icons(), file_icons(("excel", "word")), NOT_3RD),
     (years(), years((2023, 2022, 2021)), NOT_3RD),
+    # 名稱的位置換成帶名稱的刪除
+    (titles(), ul(lambda i, n: a("刪除丙方", "X2") if i == 2 else a(n, f"D{i}")), NOT_3RD),
+    (titles(), ul(lambda i, n: a("Delete Acme", "X2") if i == 2 else a(n, f"D{i}")), NOT_3RD),
+    (titles(), ul(lambda i, n: a("丙方", "X2", attr="aria-label='刪除 丙方'") if i == 2 else a(n, f"D{i}")), NOT_3RD),
+    (files(), files((2,), "刪除丙方報價單.pdf"), NOT_3RD),
+    # 每一列都是 PDF，後來有一列是 Excel
+    (one_kind("PDF"), one_kind("Excel"), NOT_3RD),
+    (one_kind("PDF"), one_kind("PDF"), ALL),
+    (one_icon("pdf"), one_icon("excel"), NOT_3RD),
 ])
 def test_page_changes_after_saving(make, query_site, before, after, expected):  # noqa: F811
     b = make(before, [TD2 if "<table" in before else LI], ["對", "全部自動做"])
@@ -164,7 +192,7 @@ def test_page_changes_after_saving(make, query_site, before, after, expected):  
     query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + after
     b.said.clear()
     assert b.run() == expected
-    assert any("有 1 列認不出" in text for text in b.said)
+    assert any("有 1 列認不出" in text for text in b.said) == (expected != ALL)
 
 
 @pytest.mark.parametrize("before, after", [(years(), years((2025, 2024, 2023))), (kinds(), kinds((2,)))])
@@ -191,3 +219,68 @@ def test_a_done_mark_in_front_does_not_change_the_names(make, web):  # noqa: F81
         assert b.run() == ALL
     finally:
         web.download = download
+
+
+def test_every_row_has_another_action(make, web, query_site):  # noqa: F811
+    """訂單依序是核准、退回…：只按核准。存檔後多一筆核准會包含進來，別的動作不會。"""
+    def page(words):
+        return ul(lambda i, n: f"<b>訂單{n}</b> <button onclick='(window.log ||= []).push(this.textContent)'>{words[i]}</button>")
+
+    make(page(["核准", "退回", "刪除", "撤回", "駁回"]), [], [])
+    choices = offer(web.item_choices([web.locate(Cues(css="li:first-child button")).element.ref])).choices
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + page(["核准", "退回", "作廢", "核准", "駁回"])
+    for _, chosen in choices:                       # 列出來的每一種都不能按到別的
+        web.page.reload()
+        for item in web.items_in_set(chosen.saved()):
+            web.click(item.ref)
+        assert web.page.evaluate("window.log") == ["核准", "核准"]
+        assert web.items_left["missing"] == 3
+
+
+def test_a_name_that_starts_with_an_action_can_be_added(make):  # noqa: F811
+    """「取消辦法」是項目，不是按鈕：會先略過並說明，再點一次就加進來。"""
+    names = ["甲方", "乙方", "取消辦法", "丁方", "戊方"]
+    b = make(ul(lambda i, n: a(names[i], f"D{i}")), [LI, "li:nth-of-type(3) a"], ["其他", "再點一個也要的", "對", "全部自動做"])
+    b.build()
+    assert b.run() == ALL
+
+
+def linked(change=lambda i, n: None, path="/doc/{i}"):
+    """標題是一般的連結，不是直接下載。change 給某一列換成 (文字, 網址)。"""
+    def one(i, n):
+        text, url = change(i, n) or (n, path.format(i=i, n=n))
+        return f"<a href=\"{url}\">{text}</a>"
+    return ul(one)
+
+
+@pytest.mark.parametrize("path, other, left", [
+    ("/doc/{i}", "/doc/2/purge", 1), ("/doc/{i}", "/purge/2", 1), ("/view?id={i}", "/view?id=2&confirm=1", 1),
+    ("/do?action=view&id={i}", "/do?action=purge&id=2", 1), ("javascript:show({i})", "javascript:purge(2)", 1),
+    ("/doc/{i}", "/doc/9981", 0), ("/files/{n}.pdf", "/files/new-name.docx", 0), ("/view?id={i}", "/view?id=77", 0),
+])
+def test_a_link_that_goes_somewhere_else_is_left_out(make, web, query_site, path, other, left):  # noqa: F811
+    """文字看不出是別的動作（沒聽過的字）時，看連結通往哪裡。編號和檔名不同不算。"""
+    make(linked(path=path), [], [])
+    chosen = offer(web.item_choices([web.locate(Cues(css="li:first-child a")).element.ref])).preselected
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + linked(lambda i, n: ("清檔丙", other) if i == 2 else None, path)
+    web.page.reload()
+    assert len(web.items_in_set(chosen.saved())) == 5 - left
+    assert web.items_left["missing"] == left
+
+
+def test_another_action_can_be_added_when_every_row_differs(make):  # noqa: F811
+    words = ["核准", "退回", "刪除", "撤回", "駁回"]
+    b = make(ul(lambda i, n: f"<b>訂單{n}</b> " + a(words[i], f"D{i}", "btn")), [LI, "li:nth-of-type(2) a"],
+             ["其他", "再點一個也要的", "這一排共 2 個", "對", "全部自動做"])
+    b.build()
+    assert b.run() == ["D0", "D1"]
+
+
+def test_all_links_changed_means_a_redesign(make, web, query_site):  # noqa: F811
+    """每一列都到新的地方，是網站改版：請使用者重新指，不是說沒有項目。"""
+    make(linked(), [], [])
+    chosen = offer(web.item_choices([web.locate(Cues(css="li:first-child a")).element.ref])).preselected
+    query_site.pages["/page"] = "<!doctype html><meta charset=utf-8>" + linked(path="/v2/papers/{i}")
+    web.page.reload()
+    with pytest.raises(NotFound):
+        web.items_in_set(chosen.saved())

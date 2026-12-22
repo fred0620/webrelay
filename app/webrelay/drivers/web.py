@@ -1158,9 +1158,10 @@ class WebDriver:
         except PlaywrightError as exc:
             raise DriverError("找同一種的項目時發生錯誤") from exc
         out: dict[str, ItemSet] = {}
-        for option, seen in zip(found, shown):
-            if seen is None or seen["count"] < 2:
-                continue
+        seen_all = [(option, seen) for option, seen in zip(found, shown) if seen is not None]
+        many = [x for x in seen_all if x[1]["count"] > 1]
+        # 只有示範的這一個（別列寫的都是別的動作）：照實列出來。不能改用整排的做法，那會連別的按鈕一起按
+        for option, seen in many or [x for x in seen_all if x[1]["count"] == 1 and x[1]["missing"]]:
             if seen["same"] in out:             # 寫法不同但按到的是同一批，只列一次
                 out[seen["same"]].probability += option.probability
                 continue
@@ -1201,6 +1202,8 @@ class WebDriver:
                 if total and (not timeout or total == before or late):
                     spec, values, no_group, _ = self._set_of(frame, saved)
                     elements, data = self._set_elements(frame, saved, spec, values)
+                    if data["missing"] and not elements and (saved.get("act") or {}).get("link"):
+                        raise NotFound("每一列的連結都換了，網頁可能改版了")      # 不是沒有項目，要請使用者重新指
                     # 藏起來的空白範本也讀不到組名、沒有文字，那不用提
                     grouped = bool(saved["items"].get("group"))
                     folded = [v for v in (values[at] for at in data["hidden"])

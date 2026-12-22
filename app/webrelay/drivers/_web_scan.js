@@ -1155,17 +1155,57 @@
     after: (el, row, ctx) => (ctx.leaves.get(row) || []).filter((x) => !el.contains(x.node) &&
       (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()?.text || "",
   };
-  // 名稱的位置上寫著「上傳」「還原」：這一列還沒有東西，那是別的按鈕
-  const DOING = new RegExp("^(上傳|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|新增|新建|建立|加入|補件|補上傳|重新上傳|" +
-    "登入|送出|提交|退回|核准|駁回|作廢|申請|upload|delete|remove|undo|restore|recall|cancel|edit|modify|add|create|new|attach|login|log in|sign in|submit|approve|reject|withdraw)" +
-    "\\s*(檔案|档案|文件|附件|資料|此筆|a |the )*\\s*(files?|documents?|attachments?|item)?$", "i");
+  // 名稱的位置上寫著「上傳」「還原」：這一列還沒有東西，那是別的按鈕。
+  // CHANGES 會改資料，後面接著名稱（「刪除丙方」）也算；LOOKS 只是看或拿，要整個字都是才算。
+  const CHANGES = "重新上傳|補上傳|上傳|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|退回|核准|駁回|驳回|作廢|作废|廢止|停用|" +
+    "upload|delete|remove|undo|restore|recall|cancel|edit|modify|approve|reject|withdraw|revoke|void|discard|archive|disable";
+  const LOOKS = "新增|新建|建立|加入|補件|登入|送出|提交|申請|同意|簽核|審核|批准|否決|歸檔|封存|轉派|指派|列印|打印|匯出|导出|下載|下载|檢視|查看|瀏覽|預覽|開啟|複製|啟用|" +
+    "確認|完成|結案|處理|再次購買|add|create|new|attach|login|log in|sign in|submit|accept|decline|assign|print|export|download|view|open|preview|copy|enable|confirm|close|reorder|details?";
+  const DOING = new RegExp(`^(${CHANGES}|${LOOKS})\\s*(檔案|档案|文件|附件|資料|訂單|此筆|a |the )*\\s*(files?|documents?|attachments?|items?|orders?)?$`, "i");
+  const FIRST_WORD = new RegExp(`^(${CHANGES})(?![a-z])`, "i");
+  const LAST_WORD = /(刪除|删除|移除|撤回|撤銷|撤销|作廢|作废|還原|还原)$/;
+  const verbOf = (el) => {                   // 名稱裡帶著的動作：「刪除丙方」、「Delete Acme」
+    for (const text of [rawText(el), el.getAttribute("aria-label"), el.getAttribute("title")]) {
+      const word = squash(text || "").trim();
+      const hit = word.match(FIRST_WORD) || word.match(LAST_WORD);
+      if (hit) return hit[0].toLowerCase();
+    }
+    return "";
+  };
+  // 這一筆是哪一種檔案：按鈕裡的圖示，或前面單獨寫著的「PDF：」。同一種只有一個代號（doc、docx、word）
+  const KIND = [[/^docx?$|^word$/, "word"], [/^xlsx?$|^excel$/, "excel"], [/^pptx?$|^powerpoint$/, "powerpoint"]];
+  const sameKind = (word) => KIND.find(([test]) => test.test(word))?.[1] || word;
+  const kindOf = (el, row, ctx) => {
+    const icons = HINTS.file(el);
+    if (icons) return [...new Set(icons.split(" ").map(sameKind))].join(" ");
+    const words = (ctx.leaves.get(row) || []).filter((x) => !el.contains(x.node) &&
+      (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+      .map((x) => x.text.toLowerCase().replace(/[^a-z]+/g, " ").trim() === x.text.toLowerCase().replace(/[\s:：()（）[\]|.·・-]+/g, " ").trim()
+        ? x.text.toLowerCase().replace(/[^a-z]+/g, " ").trim() : "").filter((w) => w !== "text" && w !== "alt" && FILE_WORDS.test(w));
+    return words.length ? sameKind(words[words.length - 1]) : "";
+  };
   const fileLike = (el) => FILE_END.test(squash(rawText(el)).match(FILE_NAME)?.pop() || "");
   const saves = (el) => !!el.closest("[download]");
+  // 按下去會到哪裡，不含這一筆自己的編號與名稱：/doc/3 → /doc/#，/doc/3/delete → /doc/#/delete。
+  // 不看文字，沒聽過的動作也分得出來。
+  const goesTo = (el) => {
+    const link = el.closest("a[href]");
+    const call = (code) => (code || "").match(/[\w$.]+(?=\s*\()/)?.[0] || "";
+    const where = link ? link.getAttribute("href").trim() : "";
+    if (!link || /^(#|javascript:)/i.test(where)) return `call ${call(where) || call(el.getAttribute("onclick"))}`;
+    let url;
+    try { url = new URL(link.href); } catch { return ""; }
+    if (!/^https?:$/.test(url.protocol)) return url.protocol;
+    const parts = url.pathname.split("/").map((x) => (!x || /^[a-z_]{2,}(\.(php|aspx?|jsp|do))?$/i.test(x) ? x.toLowerCase() : "#"));
+    const said = [...url.searchParams].map(([k, v]) => (/^(action|act|do|op|cmd|mode|method|task|func|type)$/i.test(k) ? `${k}=${v}` : k)).sort();
+    return `${url.host}${parts.join("/")}?${[...new Set(said)].join("&")}`;
+  };
   // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
   const slotOf = (row, act, ctx) => {
     const root = cellOf(row, act.col);
     if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
-    const other = (el) => (act.named && DOING.test(squash(rawText(el)))) || (act.file && !fileLike(el)) || (act.saves && !saves(el));
+    const other = (el) => (act.named && (DOING.test(squash(rawText(el))) || (verbOf(el) && !(act.verbs || []).includes(verbOf(el))))) || (act.file && !fileLike(el)) || (act.saves && !saves(el)) ||
+      (act.link && goesTo(el) !== act.link);
     const pool = poolOf(root, act.pool).filter((el) => !act.not.includes(keyOf(el, row, ctx)));
     if (pool.length !== act.count) return null;
     const el = follow(root, act.parts);
@@ -1176,6 +1216,12 @@
     return named.length === 1 && act.count === 1 && !other(named[0]) ? named[0] : null;
   };
   const pickAct = (row, act, ctx) => {
+    const el = pickOne(row, act, ctx);
+    if (!el || !act || !act.kind) return el;
+    const kind = kindOf(el, row, ctx);         // 示範時每一列都是 PDF，這一列卻寫 Excel：不拿
+    return kind && kind !== act.kind ? null : el;
+  };
+  const pickOne = (row, act, ctx) => {
     if (!act || act.by === "row") return row;
     const root = cellOf(row, act.col);
     if (!root) return null;
@@ -1196,11 +1242,25 @@
     return hits.includes(slot) ? slot : null;
   };
   const actSpec = (all, clicked, more = []) => {
+    const act = chooseAct(all, clicked, more);
+    if (!act || act.by === "row" || act.by === "cell" || act.hint) return act;
+    const ctx = contextOf(all);
+    const kinds = new Set(), links = new Set();
+    for (const row of all.slice(0, 400)) {
+      const el = pickOne(row, act, ctx);
+      if (el) { kinds.add(kindOf(el, row, ctx)); links.add(goesTo(el)); }
+    }
+    const out = { ...act };
+    if (kinds.size === 1 && !kinds.has("")) out.kind = [...kinds][0];
+    if (act.by === "name" && links.size === 1 && !/^(call )?$/.test([...links][0])) out.link = [...links][0];   // 每一列都到同一種地方才算數
+    return out;
+  };
+  const chooseAct = (all, clicked, more) => {
     const target = clicked.closest(ACTIONS) || clicked;
     const rows = all.filter((r) => r.contains(target) || !all.some((o) => o !== r && r.contains(o)));
     const row = rows.filter((r) => r.contains(target)).pop();                // 巢狀時是最裡面那一列
     if (!row) return null;
-    if (row === target) return { by: "row" };
+    if (row === target && !target.matches(ACTIONS)) return { by: "row" };
     const ctx = contextOf(all);
     const cell = target.closest("td, th");
     const inTable = row.cells && cell && cell.parentElement === row;
@@ -1222,7 +1282,7 @@
     // 「合約 1、合約 2、說明」是有編號的名稱，不是按鈕字；「甲方　附件 1」才是帶數字的按鈕字
     const says = some.flatMap((r) => { const c = cellOf(r, col); return c ? poolOf(c, pool).filter((el) => keyOf(el, r, ctx) === key)
       .map((el) => stripOf(el, r, ctx).reduce((text, name) => text.split(name).join(""), squash(rawText(el)))) : []; });
-    const numbered = new Set(says).size * 2 > says.length && !key.startsWith(ICON) &&
+    const numbered = says.length > 1 && new Set(says).size * 2 > says.length && !key.startsWith(ICON) &&
       (mine.length === 1 || !stripOf(target, row, ctx).length);
     const asLabel = () => {
       const signs = key.startsWith(ICON) ? [] : looseSigns(target, key, row, ctx);
@@ -1253,9 +1313,13 @@
     const plain = (k) => k.replace(/^(已經|已|重新|再次|re-?(?=[a-z]{4}))/i, "").replace(/ed$/i, "").replace(/e$/i, "");
     const titled = (ctx.leaves.get(row) || []).some((x) => /[a-z\u3400-\u9fff]/i.test(x.text) && x.text.length >= 2 && ctx.times.get(x.text) < 2 &&
       !target.contains(x.node) && (x.node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING));
-    if (titled && key !== NAME && !numbered && !also.length && (at.size * 2 <= said.length || main) &&
+    // 示範的就是「核准」這種動作，或是名稱後面一顆寫著短字的按鈕：每一列都不同也只認這一種
+    const raw = squash(rawText(target));
+    const doing = DOING.test(key) || DOING.test(raw) || (titled && target.matches("button,input,[role=button]") && !fileLike(target) &&
+      (/^[\u3400-\u9fff]{1,4}$/.test(raw) || /^[a-z]+$/i.test(raw)));
+    if (key !== NAME && !numbered && !also.length && (doing || (titled && (at.size * 2 <= said.length || main))) &&
       !(main && plain(main[0]) === plain(key))) return asLabel();
-    const words = key === NAME || numbered ? [] : also.length && often >= 2 ? [key, ...also]
+    const words = key === NAME || numbered ? [] : also.length && (often >= 2 || doing) ? [key, ...also]
       : main ? [...new Set([main[0], key])]                                 // 多數寫「下載」，示範的這一筆寫「已下載」
       : at.size * 2 <= said.length && repeated.includes(key) ? repeated : [];
     // 別的位置上重複出現的字，都是別的按鈕
@@ -1268,7 +1332,8 @@
     // 這個 class 在示範的列裡是不是只有它有：是的話，前面多了徽章也認得出來
     const steady = base.classes.filter((c) => !CHANGING.test(c));
     base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
-    base.named = !DOING.test(squash(rawText(target)));
+    base.named = !DOING.test(raw);
+    base.verbs = [target, ...more.map((el) => el.closest(ACTIONS) || el)].map(verbOf).filter(Boolean);
     const here = some.map(place).filter(Boolean);
     const most = (test) => test(target) && here.filter(test).length * 5 >= here.length * 3;
     base.file = most(fileLike) && here.every((el) => fileLike(el) || DOING.test(squash(rawText(el))));
