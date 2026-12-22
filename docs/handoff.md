@@ -2,6 +2,14 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 預設瀏覽器改成 Chrome（`fix/default-chrome`，尚未合併）
+
+- 原因：負責人的公司電腦上 Edge 會卡住、Chrome 正常。該電腦的 Edge 政策 `RemoteDebuggingAllowed` 是 false，Chrome 未設定；這很可能是主因，尚未直接證實。
+- 做法：`installed_browsers()` 與 `launch_attempts()` 都改成 Chrome 在前，沒裝才用 Edge。已存過的瀏覽器設定不變，要在首頁「變更」改選。
+- 測試：Linux Chrome 全套 998 通過、1 略過（Windows 換版）。
+- 還沒做：啟動前檢查政策。手動選 Edge 時仍會卡住。未在 Windows、公司電腦驗證。
+- 發布前要做：在 `CHANGELOG.md` 寫這項改變；要併入哪一版由負責人決定。
+
 ## 0.4.2 逐筆示範與下載（[PR #36](https://github.com/fred0620/webrelay/pull/36)，已合併，尚未發布）
 
 2026-12-22 合併到 main（`191fba3`），內容等於 `2faef19`。實作規格 §3.3 第 2、2a、3、5 點及 §5.4，做法與原因見 `docs/design.md` 的 0.4.2 一節。

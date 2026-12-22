@@ -248,8 +248,8 @@ def test_strip_url_drops_query_and_fragment():
 def test_launch_attempts_order():
     attempts = logic.launch_attempts("/opt/edge", {"WEBRELAY_BROWSER": "/opt/chrome"})
     assert attempts == [{"executable_path": "/opt/edge"}, {"executable_path": "/opt/chrome"},
-                        {"channel": "msedge"}, {"channel": "chrome"}]
-    assert logic.launch_attempts(None, {}) == [{"channel": "msedge"}, {"channel": "chrome"}]
+                        {"channel": "chrome"}, {"channel": "msedge"}]
+    assert logic.launch_attempts(None, {}) == [{"channel": "chrome"}, {"channel": "msedge"}]
 
 
 def test_launch_first_uses_first_that_works_and_reports_none_found():
@@ -257,13 +257,13 @@ def test_launch_first_uses_first_that_works_and_reports_none_found():
 
     def launch(**kw):
         tried.append(kw)
-        if kw.get("channel") != "chrome":
+        if kw.get("channel") != "msedge":
             raise RuntimeError("沒有")
         return "browser"
 
     attempts = logic.launch_attempts(None, {})
     assert logic.launch_first(launch, attempts, headless=True) == "browser"
-    assert tried[0] == {"channel": "msedge", "headless": True}
+    assert tried[0] == {"channel": "chrome", "headless": True}
     with pytest.raises(DriverError, match="找不到 Edge 或 Chrome"):
         logic.launch_first(lambda **kw: (_ for _ in ()).throw(RuntimeError()), attempts)
 

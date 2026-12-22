@@ -382,12 +382,12 @@ def strip_url(url: str) -> str:
 # ---------- 開瀏覽器 ----------
 
 def launch_attempts(browser: str | None, env: dict[str, str]) -> list[dict[str, str]]:
-    """開瀏覽器要依序嘗試的設定：指定的執行檔 → 環境變數 WEBRELAY_BROWSER → Edge → Chrome。"""
+    """開瀏覽器要依序嘗試的設定：指定的執行檔 → 環境變數 WEBRELAY_BROWSER → Chrome → Edge。"""
     attempts: list[dict[str, str]] = []
     for path in (browser, env.get("WEBRELAY_BROWSER")):
         if path and {"executable_path": str(path)} not in attempts:
             attempts.append({"executable_path": str(path)})
-    attempts += [{"channel": "msedge"}, {"channel": "chrome"}]
+    attempts += [{"channel": "chrome"}, {"channel": "msedge"}]
     return attempts
 
 
