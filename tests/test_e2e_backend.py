@@ -378,6 +378,7 @@ def _setup_pdf_flow(live, path: str) -> Flow:
     return flow
 
 
+@pytest.mark.serial
 def test_acceptance_1_demo_pdf_list_5_items_under_5s(live, monkeypatch):
     _setup_pdf_flow(live, "/demo/02-list.html")
     # 預先測過瀏覽器啟動時間：此驗收衡量執行本身（排除單次 Chromium 冷啟動）
@@ -405,6 +406,7 @@ def test_acceptance_1_demo_pdf_list_5_items_under_5s(live, monkeypatch):
     assert elapsed < 5.0, f"demo-pdf-list normal (warm) took {elapsed:.2f}s"
 
 
+@pytest.mark.serial
 def test_acceptance_2_demo_pdf_list_polling_under_10s(live):
     _setup_pdf_flow(live, "/demo/11-polling.html")
     t0 = time.monotonic()
@@ -468,6 +470,7 @@ def test_acceptance_3_demo_pdf_list_newtab_one_context_no_extra_tab(live, monkey
     assert open_pages_after_run == [1]
 
 
+@pytest.mark.serial
 def test_acceptance_8_build_on_polling_page_opens_within_3s(live):
     client = live.client
     assert client.post("/api/session", json={"kind": "build"}).status_code == 200

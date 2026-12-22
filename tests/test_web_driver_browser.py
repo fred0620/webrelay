@@ -529,6 +529,7 @@ def _descendant_browser_cpu() -> float:
     return total / clk
 
 
+@pytest.mark.serial
 def test_wait_ready_on_polling_page_and_dom_cap(driver, demo_url):
     import time
     driver.open(start(demo_url, "/demo/11-polling.html"))
@@ -552,6 +553,7 @@ def test_wait_ready_on_polling_page_and_dom_cap(driver, demo_url):
     assert 1.8 <= cap_elapsed <= 3.5, f"DOM churn cap took {cap_elapsed:.3f}s"
 
 
+@pytest.mark.serial
 def test_locate_by_id_on_2000_rows_median_under_50ms(driver, demo_url):
     import statistics
     import time
@@ -569,6 +571,7 @@ def test_locate_by_id_on_2000_rows_median_under_50ms(driver, demo_url):
     assert med < 50.0, f"median locate by id = {med:.1f} ms ({samples})"
 
 
+@pytest.mark.serial
 def test_locate_missing_element_2000_rows_scan_cap_and_low_cpu(driver, demo_url):
     import sys
     import time
@@ -601,6 +604,7 @@ def test_locate_missing_element_2000_rows_scan_cap_and_low_cpu(driver, demo_url)
     assert driver._last_locate_full_scans <= 3, f"churn scans = {driver._last_locate_full_scans}"  # noqa: SLF001
 
 
+@pytest.mark.serial
 def test_similar_2000_rows_fast_and_viewport_geometry_only(driver, demo_url):
     import time
     driver.open(start(demo_url, "/demo/12-long.html"))
@@ -796,6 +800,7 @@ def test_locate_changing_text_elements_and_button_count(driver, demo_url):
         )
 
 
+@pytest.mark.serial
 def test_locate_no_timeout_stall_on_animation_text_change_race_and_chunks(driver, demo_url):
     """PR #15 必修 #2：動畫持續變 style、characterData 改字、競態出現、分段長出且 id 改版，都不能白等到逾時。"""
     import time

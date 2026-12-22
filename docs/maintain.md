@@ -28,8 +28,8 @@ bash run.sh                                # 或 Windows 雙擊 run.bat，用使
 
 | 要做的事 | 指令 |
 |---|---|
-| 跑全部測試 | `uv run --project app pytest tests` |
-| 跑畫面測試（改了畫面或 API 後） | `uv run --project app --group ui python scripts/ui_check.py` |
+| 開發中跑測試（只跑改動會影響的） | `uv run --project app --group ui python scripts/check.py` |
+| 跑全部測試（含畫面測試） | `uv run --project app --group ui python scripts/check.py --all` |
 | 只跑一個檔案 | `uv run --project app pytest tests/test_server.py` |
 | 用使用者的方式啟動 | `bash run.sh` 或 `run.bat` |
 | 改了使用手冊的示意圖 | 改 `scripts/make_manual_figures.py` 後執行它 |
@@ -63,7 +63,7 @@ bash run.sh                                # 或 Windows 雙擊 run.bat，用使
 1. 改 `app/pyproject.toml` 的 `version`，然後執行 `uv lock --project app` 讓 `uv.lock` 跟著更新。
 2. 在 `CHANGELOG.md` 最上面加一段 `## 版本號 - 日期`，用使用者看得懂的話條列改了什麼。
 3. 跑測試，並依 [發版檢查清單](security-checklist.md) 勾選：
-   - 畫面測試：`uv run --project app --group ui python scripts/ui_check.py --force`
+   - 全部測試（含畫面測試）：`uv run --project app --group ui python scripts/check.py --all`
    - 換版與退回（Windows）：`powershell -NoProfile -ExecutionPolicy Bypass -File tests\release\test_update.ps1`
    - 弱點檢查：見下方「弱點檢查」
 4. 合併到 main 後打標籤：

@@ -48,7 +48,7 @@ main
 2. 測試：
    - 單元測試涵蓋主要路徑與錯誤路徑，只用假驅動／假輸出，不連網、不需要 Windows。
    - Windows 才能跑的程式（COM、pywin32、Win32 視窗）隔離在薄薄一層，用假物件測上層邏輯；真的 Windows 行為寫進對應的手動測試清單。
-   - `uv run --project app pytest tests` 全部通過（含其他部分既有的測試）。
+   - `scripts/check.py --all` 全部通過（含其他部分既有的測試）。
 3. 程式風格：模組開頭一段說明這個檔案做什麼；給人看的字是正體中文；不記資料內容到日誌；沒有 `print`（CLI 除外）。
 4. 不新增外部資源（CDN、字型、遠端 API）。
 5. PR 說明：做了什麼、怎麼測的、**沒有驗證到的**（例如「Windows 穿透未實測」）、需要整合者加的套件或路徑、對合約的疑問。
@@ -57,8 +57,8 @@ main
 
 ```bash
 uv sync --project app --group ui                    # 第一次
-uv run --project app pytest tests                   # 一般測試（必跑）
-uv run --project app --group ui python scripts/ui_check.py   # 改了畫面就跑（需要 Chrome 或 Edge）
+uv run --project app --group ui python scripts/check.py         # 開發中：只跑改動會影響的（需要 Chrome 或 Edge）
+uv run --project app --group ui python scripts/check.py --all   # 完成前：全部測試
 python scripts/dev_mock.py                          # 前端開發：用假資料的伺服器（第 6 部分建立）
 bash run.sh                                         # 用使用者的方式啟動
 ```
