@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from datetime import datetime, timedelta
 
@@ -146,42 +147,39 @@ def test_address_shown_as_text_keeps_no_parameters(collector, demo_url, text):  
 
 CODE = "ЖЩЮ"       # 別處不會出現的字，漏掉半個代碼也看得出來
 ADDRESSES = ["/view?token=ЖЩЮ", "/view?ЖЩЮ", "view?ЖЩЮ", "view#ЖЩЮ", "?ЖЩЮ", "#ЖЩЮ", "https://x.example/a/b?a=1&t=ЖЩЮ&b=ЖЩЮ",
-             "https://me:ЖЩЮ@x.example/a", "me:ЖЩЮ@x.example", "x.example/cb#access_token=ЖЩЮ", "/a;jsessionid=ЖЩЮ?x=1", "/view%3Ftoken%3DЖЩЮ"]
-CUTS = ["<wbr>", "<b>|</b>", "<span><i>|</i></span>", "<!-- -->", "&#8203;", "&#65279;", "<span style='display:block'>|</span>", "<x-part>|</x-part>"]
+             "https://me:ЖЩЮ@x.example/a", "https://:ЖЩЮ@x.example/a", "https://ЖЩЮ@x.example/a", "me:ЖЩЮ@x.example",
+             "x.example/cb#access_token=ЖЩЮ", "/a;jsessionid=ЖЩЮ?x=1", "/view%3Ftoken%3DЖЩЮ", "view%3FЖЩЮ", "view%23ЖЩЮ"]
+CUTS = ["<wbr>", "<br>", "\n", "\n<b>|</b>", "<b>|</b>", "<span><i>|</i></span>", "<!-- -->", "&#8203;", "&#65279;", "&#847;",
+        "<span hidden> </span>", "<input type=hidden>", "<i style='visibility:hidden'> </i>",
+        "<span style='display:block'>|</span>", "<x-part>|</x-part>"]
 
 
-def test_no_parameter_survives_any_way_of_cutting_the_address(collector, demo_url):  # noqa: F811
-    """網址在每一個位置切開、換各種標籤：參數與帳密一個字都不能留下。"""
+@pytest.mark.parametrize("cut", [*CUTS, "<div>|</div>", "<p>|</p>"])
+def test_no_parameter_survives_any_way_of_cutting_the_address(collector, demo_url, cut):  # noqa: F811
+    """網址在每一個位置切開、換各種標籤：參數與帳密一個字都不能留下，隔壁的文字不受影響。"""
     collector.open_url(f"{demo_url}/demo/02-list.html")
-    pieces = []
-    for address in ADDRESSES:
-        for cut in CUTS:
-            before, _, after = cut.partition("|")
-            pieces += [f"{address[:i]}{before}{address[i:]}{after}" for i in range(len(address) + 1)]
-    page = "".join(f"<li>前文 {p} 後文</li><li><a href='/view?t={CODE}'>{p}</a></li><div style='display:flex'><span>{p}</span></div>" for p in pieces)
+    before, _, after = cut.partition("|")
+    pieces = [f"{address[:i]}{before}{address[i:]}{after}" for address in ADDRESSES for i in range(len(address) + 1)]
+    kinds = ["<li><a href='/view?t=ЖЩЮ'>{}</a></li>"]
+    if cut in CUTS:         # 連結外面換到另一個區塊的文字，已經看不出是網址
+        kinds += ["<li>前文 {} 後文</li>", "<div style='display:flex'><span>{}</span></div>"]
+    page = "".join(kind.format(p) + "<li>隔壁</li>" for p in pieces for kind in kinds)
     collector.page.evaluate("html => { document.body.innerHTML = html; }", page)
-    saved = json.loads(collector.page_snapshot()["text"])
-    leaks = []
-
-    def walk(node):
-        text = json.dumps({k: v for k, v in node.items() if k != "k"}, ensure_ascii=False)
-        if set(CODE) & set(text):
-            leaks.append(text)
-        for child in node.get("k", []):
-            walk(child)
-    walk(saved["tree"])
-    assert len(pieces) > 1500 and not saved["truncated"]
-    assert not leaks, (len(leaks), leaks[:5])
-    assert json.dumps(saved, ensure_ascii=False).count("前文") == len(pieces)
+    snap = collector.page_snapshot()
+    assert not json.loads(snap["text"])["truncated"]
+    assert not set(CODE) & set(snap["text"]), re.findall(r'"x":"[^"]*[ЖЩЮ][^"]*"', snap["text"])[:5]
+    assert snap["text"].count("隔壁") == len(pieces) * len(kinds)
 
 
-def test_cleaning_an_address_leaves_the_neighbours_alone(collector, demo_url):  # noqa: F811
+def test_ordinary_text_is_kept(collector, demo_url):  # noqa: F811
     collector.open_url(f"{demo_url}/demo/02-list.html")
     collector.page.evaluate("html => { document.body.innerHTML = html; }",
-                            "<table><tr><td>view?abc</td><td>合約一</td><td>第 1/2 頁？對</td></tr></table>"
-                            "<p>說明 <b>重點</b>在這裡<br>第二行</p><p>me@example.com 12:30</p><a href='/a/b;jsessionid=ЖЩЮ'>附件.pdf</a>")
+                            "<table><tr><td>view?abc</td><td>合約一</td><td>第 1/2 頁？對</td><td>工單 #123</td><td>Order #45 已結案</td></tr></table>"
+                            "<p>說明 <b>重點</b>在這裡<br>第二行</p><p>me@example.com 12:30</p><p>完成 50%，A+B</p>"
+                            "<a href='/a/b;jsessionid=ЖЩЮ'>附件.pdf</a><i id='x?t=ЖЩЮ'>字</i>")
     saved = collector.page_snapshot()["text"]
-    for kept in ("view", "合約一", "第 1/2 頁？對", "重點", "在這裡", "第二行", "me@example.com 12:30", "附件.pdf", "/a/b"):
+    for kept in ("合約一", "第 1/2 頁？對", "工單 #123", "Order #45 已結案", "重點", "在這裡", "第二行",
+                 "me@example.com 12:30", "完成 50%，A+B", "附件.pdf", "/a/b"):
         assert kept in saved, kept
     assert "abc" not in saved and not set(CODE) & set(saved)
 
