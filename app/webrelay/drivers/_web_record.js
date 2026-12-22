@@ -17,7 +17,7 @@ const mark = (target) => {
   const token = Math.random().toString(36).slice(2, 12);
   const info = __webrelayScan({ mode: "describe", target, token });
   const list = window.__webrelayList;
-  const relative = list && __webrelayScan({ mode: "recordPath", target, ref: list[0], wide: list[1] });
+  const relative = list && __webrelayScan({ mode: "recordPath", target, ref: list[0], wide: list[1], set: list[2] });
   return info ? { token, relative, item: info.item, metrics: info.metrics, url: location.href } : null;
 };
 

@@ -49,7 +49,15 @@
 - `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
 - 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
 
-## 0.5.0 5c2 前半（`feat/item-sets`，待驗收）
+## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，待 review）
+
+- 建立流程的「對畫面上的一排東西重複」在網頁上改用候選組合。`build.py` 的 `_choose_set`、`_show_sets`；驅動 `web.py` 的 `item_choices`、`items_in_set`；掃描腳本的 `setEntries`。選到的存在迴圈 `args.set`，沒有這一項的舊流程與 SAP 照原本的做法。
+- 執行時找不到清單：請使用者指一次，保留原來的範圍、種類與組別，問要不要存回流程（`run.py` 的 `_repoint_loop`）。
+- 測試場新增 `27-weeks.html`（每週一組；`?v=2` 改版、`?weeks=6` 多兩週）。測試在 `tests/test_item_choices.py` 與 `tests/ui/test_e2e_ui.py`。
+- 順便修正：頁面最後有整組藏起來的空白範本時，原本會認不出分組。浮動對話框的說明太長時只捲動說明，按鈕一直看得到。
+- **還沒做**：規格 §2.2 的進階調整與改版後和網頁紀錄比對、只有內層元素 class 不同的圖示。規則 20 與網頁紀錄的回呼要到 5d 才有畫面。
+
+## 0.5.0 5c2 前半（`feat/item-sets`，PR #37 已合併）
 
 分工改為：Claude 開發、subagent 做 code review、Antigravity 做最後驗收。
 

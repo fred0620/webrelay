@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from datetime import datetime
 
+from ..contracts.batch import GROUP_FIELD
 from ..contracts.driver import Ambiguous, DriverError, DriverTimeout, NotFound
 from ..contracts.messages import Option
 from ..contracts.model import Anchor, Flow, ITEM, RunRecord, Start, Step
 from ..logs import log
+from ..rules import describe, offer
 from . import text as T
 from .util import Stopped, anchor_matches, now_iso, placeholders, step_number, step_states, walk
 
@@ -397,13 +400,19 @@ class RunMixin:
 
     def _scan_loop_items(self, loop: Step) -> list[tuple[str, str, object]]:
         timeout = float((loop.args or {}).get("timeout", 10))
+        saved = (loop.args or {}).get("set")
+        if saved:
+            return self._numbered(self.driver.items_in_set(saved, timeout))
         anchor_el = self.locate_item_anchor(loop.item, timeout=timeout)
         items = []
         if (loop.args or {}).get("scope") == "page" and hasattr(self.driver, "similar_page"):
             items = self.driver.similar_page(anchor_el.ref)
         if not items and any(s.value and s.value.kind == "item" and s.value.column for s in loop.steps):
             items = self.driver.items_with_fields(anchor_el.ref)
-        items = items or self.driver.similar(anchor_el.ref)
+        return self._numbered(items or self.driver.similar(anchor_el.ref))
+
+    @staticmethod
+    def _numbered(items) -> list[tuple[str, str, object]]:
         counts: dict[str, int] = {}
         out = []
         for idx, el in enumerate(items, start=1):
@@ -713,6 +722,46 @@ class RunMixin:
         self.emit_steps()
         return None
 
+    def _repoint_loop(self, loop: Step, el) -> None:
+        """清單找不到，使用者重新指了一個項目。"""
+        old = (loop.args or {}).get("set")
+        if not old:
+            if self.choose(T.ASK_PROPOSE, T.PROPOSE_OPTIONS, step=loop.id) == T.YES:
+                self.engine.store.propose(loop.item, el.cues, self.flow.id, loop.id)
+            self.overrides[loop.item] = el.cues
+            return
+        # 改版後重新排序，優先選和原來同一種的：這一組／整頁、同一種類
+        sets = self.driver.item_choices([el.ref])
+        if not sets:
+            raise DriverError("這裡找不到同一種的項目，請改點清單裡別的地方")
+        before = old["items"]["examples"]["chosen"]
+        new = next((s for s in sets if (s.reach, s.kind) == (before["reach"], before["kind"])), None)
+        if new is None:
+            choices = offer(sets).choices
+            reply = self.choose(T.SET_UNSURE.format(items=""), [T.opt(f"s{i}", text) for i, (text, _) in enumerate(choices)],
+                                step=loop.id)
+            new = choices[int(reply[1:])][1]
+        saved = new.saved(old["items"]["examples"].get("wanted"), old["items"]["examples"].get("unwanted"))
+        group = next((c for c in old["where"] if c["field"] == GROUP_FIELD), None)
+        if group and new.group is not None:         # 使用者可能點到別組的項目，要的還是原來那一組
+            saved["where"] = [group, *(c for c in saved["where"] if c["field"] != GROUP_FIELD)]
+            new = replace(new, group_name=group["value"])
+        new = replace(new, count=len(self.driver.items_in_set(saved)))
+        loop.args["set"] = saved
+        self.overrides[loop.item] = self.driver.list_anchor(el).cues        # 回清單時認這一頁用的
+        self.say(T.SET_CHANGED.format(what=describe(new)), step=loop.id)
+        if self.choose(T.ASK_SET_SAVE, T.YES_NO_OPTIONS, step=loop.id) == T.YES:
+            self._save_loop_set(loop)
+
+    def _save_loop_set(self, loop: Step) -> None:
+        flow = self.engine.store.get_flow(self.flow.id)
+        step = next((s for s in flow.steps if s.id == loop.id), None)
+        if step is None:
+            self.say("流程已經改過，這次沒有存。")
+            return
+        step.args = {**(step.args or {}), "set": loop.args["set"]}
+        self.engine.store.save_flow(flow)
+
     def _run_elements_loop(self, top_i: int, loop: Step, base: dict) -> int | None:
         self._saved_before_loop[top_i] = dict(self.saved)
         for note in loop.args.get("trial_notes", []):
@@ -748,9 +797,10 @@ class RunMixin:
                     el = self.pick_element("any", step=loop.id)
                     self.set_status(loop.id, "running")
                     if el is not None and not isinstance(el, str):
-                        if self.choose(T.ASK_PROPOSE, T.PROPOSE_OPTIONS, step=loop.id) == T.YES:
-                            self.engine.store.propose(loop.item, el.cues, self.flow.id, loop.id)
-                        self.overrides[loop.item] = el.cues
+                        try:
+                            self._repoint_loop(loop, el)
+                        except DriverError as again:
+                            self.say(human_detail(again), step=loop.id)
                         self._resume("step")
                     else:
                         self._resume(self.mode)
@@ -842,9 +892,10 @@ class RunMixin:
                             el = self.pick_element("any", step=loop.id)
                             self.set_status(loop.id, "running")
                             if el is not None and not isinstance(el, str):
-                                if self.choose(T.ASK_PROPOSE, T.PROPOSE_OPTIONS, step=loop.id) == T.YES:
-                                    self.engine.store.propose(loop.item, el.cues, self.flow.id, loop.id)
-                                self.overrides[loop.item] = el.cues
+                                try:
+                                    self._repoint_loop(loop, el)
+                                except DriverError as again:
+                                    self.say(human_detail(again), step=loop.id)
                                 self._resume("step")
                             else:
                                 self._resume(self.mode)

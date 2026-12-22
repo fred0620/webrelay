@@ -27,6 +27,7 @@
     { num: "24", title: "慢速翻頁", desc: "網址先變，資料稍後才更新。delay=7000 可測試等候七秒。", href: "24-slow-pages.html" },
     { num: "25", title: "公司、報告與附件", desc: "J6 每家公司四份報告，每份報告三個附件。", href: "25-levels.html" },
     { num: "26", title: "公告與查核意見", desc: "J7 輸入 A 或 B，比較不同的分頁與附件。", href: "26-optional.html" },
+    { num: "27", title: "課程單元", desc: "每週一組的清單：只要這一週、整頁，或只要 PDF。可加 ?v=2（改版）、?weeks=6（多兩週）。", href: "27-weeks.html" },
   ];
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -32,6 +32,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from .browser import BrowserHost
 
+from ..contracts.batch import GROUP_FIELD, ItemSet
 from ..contracts.driver import (
     Ambiguous,
     Box,
@@ -288,6 +289,8 @@ class WebDriver:
         self._watching = False
         self._intercept = False
         self._record_installed = set()
+        self._item_set: dict | None = None
+        self.items_unclear = 0      # 看得見、但讀不到是哪一組的個數
         self._popup_openers: dict[Any, tuple[Any, int]] = {}
         self._click_opener: Any = None
         self._confirmed_hosts = {}
@@ -318,6 +321,8 @@ class WebDriver:
         self._events.clear()
         self._watching = self._intercept = False
         self._record_installed = set()
+        self._item_set: dict | None = None
+        self.items_unclear = 0
         self._popup_openers.clear()
         self._click_opener = None
         self._click_seq = 0
@@ -1062,7 +1067,7 @@ class WebDriver:
         return self.page, self.page.url
 
     def record_list(self, ref=None, wide=False):
-        self._record_list = (ref, wide) if ref else None
+        self._record_list = (ref, wide, self._set_arg()) if ref else None
 
     def _set_watch_state(self, watching: bool, intercept: bool) -> None:
         """在目前分頁的每個框架更新錄製與攔截狀態。"""
@@ -1135,6 +1140,91 @@ class WebDriver:
 
     # ---------- 元素迴圈、回上一頁、表格逐列 ----------
 
+    # ---------- 由候選組合決定的清單（0.5.0 §2.1）----------
+    def item_choices(self, wanted: list[str], unwanted: list[str] | None = None) -> list[ItemSet]:
+        """點到的元素可能是哪幾種組合，最可能的在前面。數量是畫面上真的按得到的個數。"""
+        from .web_collect import rank_items_in      # 用到才載入
+
+        frame, selector = self._frame_for_ref(wanted[0])
+        if any(self._ref_frames.get(ref) != selector for ref in [*wanted, *(unwanted or [])]):
+            raise DriverError("這幾個在不同的框架裡，不能算同一份清單")
+
+        def css(refs):
+            return [f'[data-webrelay-ref="{ref}"]' for ref in refs or []]
+        try:
+            found = rank_items_in(frame, css(wanted), css(unwanted), selector)[:8]
+            out = []
+            for option in found:
+                option.unclear = 0          # 一步一步的流程照畫面順序做，不靠辨認欄
+                option.count = frame.evaluate(SCAN_JS, {"mode": "setCount", "set": self._set_of(frame, option.saved())[0]})
+                if option.count >= 2:
+                    out.append(option)
+        except PlaywrightError as exc:
+            raise DriverError("找同一種的項目時發生錯誤") from exc
+        return out
+
+    @staticmethod
+    def _set_of(frame, saved):
+        from .web_collect import rows_in_set
+
+        picked, unclear, total = rows_in_set(frame, saved)
+        spec = {"row": saved["items"]["row"], "act": saved.get("act") or "", "rows": [at for at, _ in picked]}
+        return spec, dict(picked), unclear, total
+
+    def _set_arg(self, every=False):
+        """給掃描腳本的清單。every：不篩選，用在已經知道是哪一筆的時候。"""
+        if self._item_set is None:
+            return None
+        if every:
+            return {"row": self._item_set["items"]["row"], "act": self._item_set.get("act") or ""}
+        return self._set_of(self._frame(self._item_set["items"].get("frame"))[0], self._item_set)[0]
+
+    @_guarded("找清單時發生錯誤")
+    def items_in_set(self, saved: dict, timeout: float = 0) -> list[ScannedElement]:
+        """照存好的組合列出項目，並記住它：接下來認「這一筆」時都以它為準。最多等 timeout 秒，等清單出現且不再變。"""
+        self._item_set = saved
+        deadline = time.monotonic() + timeout
+        before = None
+        while True:
+            try:
+                frame = self._frame(saved["items"].get("frame"))[0]
+                spec, values, unclear, total = self._set_of(frame, saved)
+                # 藏起來的空白範本也讀不到組名，那不用提
+                self.items_unclear = unclear and frame.evaluate(
+                    SCAN_JS, {"mode": "setCount", "set": {**spec, "rows": unclear}})
+            except (NotFound, PlaywrightError):       # iframe 還沒出現，或正在換頁
+                if time.monotonic() >= deadline:
+                    raise
+                total = 0
+            if total and (not timeout or total == before):
+                return self._set_elements(frame, saved, spec, values)[0]
+            if time.monotonic() >= deadline:
+                if total:
+                    return self._set_elements(frame, saved, spec, values)[0]
+                raise NotFound("找不到清單，網頁可能改版了")
+            before = total
+            self.page.wait_for_timeout(100)
+
+    def _set_elements(self, frame, saved, spec, values, clicked=None):
+        data = frame.evaluate(SCAN_JS, {"mode": "similar", "set": spec, "next": self._next_ref, "clicked": clicked})
+        if not data:
+            return [], None
+        elements = self._items_to_elements(saved["items"].get("frame"), data, by_frame=True)
+        shown = [k for k, v in saved["items"]["fields"].items() if v.get("attr") not in ("href", "src")]
+        rows = [[" ".join(values[item["at"]].get(k, "").split())[:80] for k in shown] for item in data["items"]]
+        keys = [str(item.get("key") or "") for item in data["items"]]
+        groups = [values[item["at"]].get(GROUP_FIELD, "") for item in data["items"]]
+        labels = logic.item_labels(keys, rows)
+        named = [f"{g} {k}" for g, k in zip(groups, keys)]
+        if all(groups) and labels != keys and all(keys) and len(set(named)) == len(named):
+            labels = named                           # 不同組裡有同名的項目
+        for el, label, item in zip(elements, labels, data["items"]):
+            el.label = label
+            el.fields = {k: " ".join(values[item["at"]].get(k, "").split()) for k in [*shown, GROUP_FIELD]
+                         if k in values[item["at"]]}
+        log.info("照組合找到項目 count=%d", len(elements))
+        return elements, data
+
     def _items_to_elements(self, ref: str | None, data: dict, *, by_frame: bool = False) -> list[ScannedElement]:
         """by_frame 時第一個參數直接是框架選擇器。"""
         frame_sel = ref if by_frame else self._ref_frames.get(ref)
@@ -1187,7 +1277,8 @@ class WebDriver:
                 else:
                     frame, selector = self._frame_for_ref(ref)
                 data = frame.evaluate(SCAN_JS, {"mode": "resolveItem", "ref": ref, "next": self._next_ref,
-                                                "path": path, "strip": list(strip), "detail": ref is None})
+                                                "path": path, "strip": list(strip), "detail": ref is None,
+                                                "set": self._set_arg(every=True) if ref else None})
             except (NotFound, PlaywrightError):
                 if time.monotonic() >= deadline:      # iframe 可能還沒出現，或正在換頁
                     raise
@@ -1211,6 +1302,10 @@ class WebDriver:
         frame, selector = self._frame_for_ref(ref)
         if selector != self._ref_frames.get(clicked):
             return None
+        if self._item_set is not None:
+            spec, values, _, _ = self._set_of(frame, self._item_set)
+            elements, data = self._set_elements(frame, self._item_set, spec, values, clicked)
+            return (elements[data["index"]], data["path"]) if data else None
         data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "clicked": clicked,
                                         "next": self._next_ref, "wide": wide})
         if not data:
@@ -1226,6 +1321,7 @@ class WebDriver:
         return self._similar(ref, fields=True)
 
     def _similar(self, ref: str, wide: bool = False, fields: bool = False) -> list[ScannedElement]:
+        self._item_set = None
         frame, _ = self._frame_for_ref(ref)
         data = frame.evaluate(SCAN_JS, {"mode": "similar", "ref": ref, "next": self._next_ref, "asJson": True,
                                         "wide": wide, "fields": fields})

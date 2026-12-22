@@ -818,6 +818,29 @@
     }
     return { items: out, columns: [], isTable: false };
   };
+  // 存好的組合（0.5.0 §2.1）：哪些列、每一列裡是哪一個。set.rows 沒給時是全部的列。
+  const setEntries = (set, m) => {
+    const { queryAllDeep, isDataRow } = window.__webrelayCollect;
+    const rows = queryAllDeep(set.row).filter(isDataRow);
+    const parents = new Map();
+    const out = [];
+    for (const at of set.rows || rows.keys()) {
+      const row = rows[at];
+      const el = row && ((set.act && row.querySelector(set.act)) || (set.act && row.querySelector("a[href], button")) || row);
+      if (!el || !el.checkVisibility({ visibilityProperty: true })) continue;      // 看不見的按不到
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const box = row.parentElement;
+      if (box && !parents.has(box)) parents.set(box, [cssPath(box), childNthMap(box)]);
+      const [prefix, nth] = parents.get(box) || [null, new Map()];
+      const seen = r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight;
+      out.push({ el, rowNode: row, at, visible: true, rect: seen ? [r.x, r.y, r.width, r.height] : null,
+        css: cssPathWithContainer(el, row, prefix, nth.get(row) || null) });
+    }
+    return { items: out, columns: [], isTable: false };
+  };
+  const listOf = (el, m, wide, set) => (set ? setEntries(set, m) : similarOf(el, m, wide));
+  if (mode === "setCount") return setEntries(arg.set, metrics()).items.length;
   if (mode === "listAnchor") {
     const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     if (!target) return null;
@@ -1082,9 +1105,9 @@
   };
   if (mode === "recordPath") {
     const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
-    if (!anchor) return null;
+    if (!anchor && !arg.set) return null;
     const target = arg.target.closest(SELECTOR) || arg.target;
-    const entries = similarOf(anchor, metrics(), !!arg.wide).items;
+    const entries = listOf(anchor, metrics(), !!arg.wide, arg.set).items;
     const index = entries.findIndex(x => (x.rowNode || x.el).contains(target));
     if (index < 0) return null;
     const { el } = entries[index];
@@ -1092,7 +1115,7 @@
   }
   if (mode === "resolveItem") {
     const el = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
-    const entries = !arg.detail && el ? similarOf(el, metrics(), !!arg.path.wide).items : [];
+    const entries = !arg.detail && el ? listOf(el, metrics(), !!arg.path.wide, arg.set).items : [];
     const index = entries.findIndex(x => x.el === el);
     const root = arg.detail ? document.body : index >= 0 && (entries[index].rowNode || entries[index].el);
     if (!root) return null;
@@ -1111,12 +1134,12 @@
   }
   if (mode === "similar") {
     const target = arg.element || (arg.ref ? document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`) : null);
-    if (!target) return null;
+    if (!target && !arg.set) return null;
     const state = { next: arg.next || 1, seen: new Set() };
     const m = metrics();
     const forLabels = buildForLabels();
-    const found = similarOf(target, m, !!arg.wide);
-    if (arg.wide && (found.isTable || !found.items.length)) return null;
+    const found = listOf(target, m, !!arg.wide, arg.set);
+    if (!arg.set && arg.wide && (found.isTable || !found.items.length)) return null;
     const items = [];
     const keys = [];
     const keySet = new Set();
@@ -1131,6 +1154,7 @@
       const key = itemText(entry.el);
       item.key = key;
       item.row = [];
+      item.at = entry.at;
       if (!key || keySet.has(key)) hasDupOrEmpty = true;
       keySet.add(key);
       keys.push(key);

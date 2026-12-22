@@ -203,6 +203,17 @@
         return same[0] || row.querySelector(ACTION) || null;
       };
       const actions = rows.map(action);
+      // 寫成選擇器：在每一列裡找同一種東西。表格同一欄可能有好幾個連結，要帶欄位。
+      const act = (() => {
+        const home = rows.find((r) => r.contains(like));
+        if (home === like) return "";
+        const cell = like.closest("td,th");
+        const col = cell && home.contains(cell) && cell !== home
+          ? `${cell.tagName.toLowerCase()}:nth-of-type(${[...cell.parentElement.children].filter((c) => c.tagName === cell.tagName).indexOf(cell) + 1})` : null;
+        const own = [compound(like, classesOf(like).slice(0, 2)), like.tagName.toLowerCase()];
+        const all = col ? (cell === like ? [col] : [...own, ...own.map((o) => `${col} ${o}`)]) : own;
+        return all.find((css) => home.querySelector(css) === like) || "";
+      })();
       const texts = rows.map((r) => flat(r.textContent).slice(0, 200));
       const ownText = actions.map((a, i) => (a ? flat(a.innerText || a.getAttribute("aria-label") || a.title) : texts[i]));
       // 點的是連結或按鈕，一半以上的列卻沒有：這一層是格子或版面，不是項目
@@ -257,7 +268,13 @@
       }
 
       // 範圍：整頁、點的那一組
-      const grouped = groupsOf(rows);
+      // 整組藏起來的空白範本沒有組名，不能因為它就當成沒有分組
+      const seen = rows.filter((r) => r.checkVisibility({ visibilityProperty: true }));
+      const grouped = groupsOf(seen.length >= 2 ? seen : rows);
+      if (grouped && seen.length !== rows.length) {
+        const cache = new Map();
+        grouped.names = rows.map((r) => groupName(r, grouped.spec, cache));
+      }
       const reaches = [{ reach: "page", keep: rows.map(() => true) }];
       if (grouped) {
         reaches.push({ reach: "group", keep: grouped.names.map((n) => same(n) === same(grouped.names[at[0]])), name: grouped.names[at[0]] });
@@ -303,7 +320,7 @@
         }
         const idx = keep.flatMap((k, i) => (k ? [i] : [])).slice(0, SAMPLE);
         all.push({
-          row, where, fields: { ...fields, ...extra }, count: chosen.length,
+          row, act, where, fields: { ...fields, ...extra }, count: chosen.length,
           group: grouped ? grouped.spec : null, groupName: reach.name || null,
           mixed: chosen.some((r) => differ(r, unit)),
           reach: reach.reach, kind: kind.kind, value: kind.value || null, grouped: !!grouped, unit: tag.toLowerCase(), depth,

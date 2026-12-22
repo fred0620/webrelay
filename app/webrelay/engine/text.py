@@ -147,6 +147,18 @@ SIMILAR_FOUND = "在畫面上找到這 {n} 個項目：\n{items}\n找得對嗎�
 PAGE = "page"
 SIMILAR_PAGE = "整頁共 {n} 個都要"
 SIMILAR_OPTIONS = [opt(YES, "對", "primary"), opt(AGAIN, "不對，重新指"), opt(LIST, "改用「從清單選」")]
+# 一個點有好幾種可能（0.5.0 §2.1）。選項的文字由 rules.offer 產生
+SET_FOUND = "找到{what}，找得對嗎？\n{items}"
+SET_UNSURE = "有幾種可能，你要哪一種？\n{items}"
+SET_MORE = [opt("also", "再點一個也要的"), opt("not", "點一個不要的"), opt(AGAIN, "不對，重新指"), opt(LIST, "改用「從清單選」"),
+            opt("return", "回到剛才的選項")]
+ASK_SET_MORE = "哪裡不對？"
+ASK_ALSO = "請在畫面上點另一個也要的項目。"
+ASK_NOT = "請在畫面上點一個不要的項目。"
+SET_NONE = "這樣就找不到同一種的項目了，先回到剛才的選項。"
+SET_UNCLEAR = "有 {n} 個讀不到是哪一組，沒有列進來。"
+SET_CHANGED = "改用你指的這一個，找到{what}。"
+ASK_SET_SAVE = "以後都用這份清單嗎？"
 ASK_PICK_MODE = "執行時要怎麼選項目？"
 PICK_OPTIONS = [opt(PICK_ASK, "每次列出來讓我打勾", "primary"), opt(PICK_ALL, "全部自動做")]
 BACK_ALREADY = "目前已經在起點頁，可以繼續下一輪。"
