@@ -379,3 +379,17 @@ def test_inner_list_may_have_its_own_groups():
     flow["each"][0]["for_each"]["items"]["key"] = ["組別", "檔名"]
     checked = validate(dump_yaml(json.loads(json.dumps(flow))))      # 各層各寫一份，不共用物件
     assert isinstance(checked, BatchFlow), checked
+
+
+@pytest.mark.parametrize("how", ["style=display:none", "class=tpl", "hidden"])
+def test_hidden_template_group_does_not_hide_the_groups(collector, how):
+    """最後有一整組藏起來的空白範本（只有外框是隱藏的），仍然認得出分組。"""
+    group = "<section class=w {}><h2>{}</h2><ul>{}</ul></section>"
+    html = "<style>.tpl{display:none}</style>" + "".join(
+        group.format("", f"第 {w} 週", "".join(f"<li class=i><a href=/{w}{i}>講義{w}{i}</a></li>" for i in range(3))) for w in (1, 2)
+    ) + group.format(how, "", "<li class=i><a href=#></a></li>").replace("class=w class=tpl", "class='w tpl'")
+    found = [o for _, o in offer(_rank(collector, html, "section:nth-of-type(2) li:nth-child(2) a")).choices]
+    week = next(o for o in found if o.group_name)
+    rows = [r for b in collector.collect(week.items()) for r in b.rows]
+    picked = evaluate_pick([Item(i, r) for i, r in enumerate(rows)], _flow(week))
+    assert week.group_name == "第 2 週" and [e.item.index for e in picked.selected] == [3, 4, 5]

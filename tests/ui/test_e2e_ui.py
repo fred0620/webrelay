@@ -193,3 +193,67 @@ def test_edit_flow_in_sidebar_saves_and_highlights_validation_error(tmp_path, mo
         server._clients.clear()
         server._live.clear()
     assert not problems, "\n".join(problems)
+
+
+
+def test_build_a_weekly_list_and_run_only_that_week(real, screens):
+    """0.5.0 5c2：點課程頁的一個項目，在畫面上選「第 2 週」；存檔後執行，下載到的剛好是那一週的四個檔案。"""
+    page = real.page
+
+    def api(path, **data):
+        reply = page.request.post(real.base + path, data=data, headers={"Origin": real.base})
+        assert reply.ok, reply.text()
+
+    def waiting(after):
+        for _ in range(600):
+            snap = page.request.get(real.base + "/api/session").json() or {}
+            asked = [m for m in snap.get("messages", []) if m.get("options") or m["kind"] in ("text", "form", "point")]
+            if asked and asked[-1]["id"] != after and not asked[-1].get("answered") and snap["state"]["status"] != "done":
+                return asked[-1]
+            if snap.get("state", {}).get("status") == "done":
+                return None
+            page.wait_for_timeout(100)
+        raise AssertionError([m["text"] for m in snap["messages"]][-4:])
+
+    page.get_by_role("button", name="建立新流程").first.click()
+    script = [("取個名字", "text", "第二週教材"), ("哪個系統", "option", "web"), ("網址", "text", f"{real.base}/demo/27-weeks.html"),
+              ("下一步", "option", "loop_elements"), ("點其中一個", "option", "list"), ("選一個", "label", "第2週講義1.pdf"),
+              ("有幾種可能", "press", "「第 2 週」的 4 個"), ("找得對嗎", "press", "對"),
+              ("名字", "text", "課程檔案"), ("怎麼選項目", "option", "all"),
+              ("下一步", "option", "auto"), ("要我做什麼", "option", "download"), ("點那個", "option", "use_item"),
+              ("檔名", "text", "{原檔名}"), ("看起來對嗎", "option", "yes"), ("下一步", "option", "end_loop"),
+              ("下一步", "option", "finish"), ("建好了", "option", "save")]
+    last = None
+    for key, how, value in script:
+        message = waiting(last)
+        assert message and key in message["text"], (key, message and message["text"], message and message.get("options"))
+        if how == "press":
+            name = "items-" + ("unsure" if "可能" in key else "found")
+            expect(page.locator(".chat-log")).to_contain_text(key)
+            for width in (720, 400):
+                page.set_viewport_size({"width": width, "height": 860})
+                screens(page, f"{name}-{width}")
+            dialog = page.context.new_page()
+            dialog.set_viewport_size({"width": 420, "height": 220})
+            dialog.goto(real.base + "/?view=dialog")
+            dialog.wait_for_selector("body[data-ready]")
+            expect(dialog.get_by_role("button", name=value, exact=True)).to_be_visible()
+            screens(dialog, f"{name}-dialog")
+            dialog.close()
+            page.get_by_role("button", name=value, exact=True).click()
+        else:
+            body = {"message": message["id"], "option": None, "values": {}}
+            if how == "label":
+                body["option"] = next(o["id"] for o in message["options"] if o["label"].startswith(value))
+            else:
+                body[how] = value
+            api("/api/session/answer", **body)
+        last = message["id"]
+    real.engine.current().wait_until_ended(30)
+    flow = next(f for f in real.store.list_flows() if f.name == "第二週教材")
+    assert flow.steps[1].args["set"]["where"] == [{"field": "組別", "op": "is", "value": "第 2 週"}]
+    before = set(real.output.iterdir()) if real.output.exists() else set()
+    api("/api/session", kind="run", flow=flow.id, rows=[{}], mode="auto")
+    real.engine.current().wait_until_ended(60)
+    new = [p for p in real.output.rglob("*") if p.is_file() and p not in before]
+    assert sorted(p.read_bytes().decode() for p in new) == ["第2週投影片2.pptx", "第2週測驗3", "第2週補充4.pdf", "第2週講義1.pdf"]

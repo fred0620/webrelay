@@ -903,10 +903,12 @@
   };
   // class 裡的檔案類型（icon-pdf、fa-file-word）和檔案一樣可以不同；狀態與長編號也去掉。
   const KINDS = { doc: "word", xls: "excel", ppt: "powerpoint", zip: "archive" };
+  const FILE_WORDS = /^(pdf|docx?|word|xlsx?|excel|pptx?|powerpoint|csv|txt|text|zip|archive|image|img|jpe?g|png|video|audio|alt)$/;
   const classNames = (node, ext) => (node.getAttribute("class") || "").split(/\s+/)
     .filter((c) => c && !/^(active|selected|visited|disabled|hover|focus)$/i.test(c))
     .map((c) => c.replace(/\d{4,}/g, "#").split(/([-_])/).filter((w) => {
       const word = w.toLowerCase();
+      if (ext === "*") return !FILE_WORDS.test(word);
       return !ext || !(word.length > 2 && (ext.startsWith(word) || word.startsWith(ext)) || word === KINDS[ext.slice(0, 3)]);
     }).join(""))
     .filter((c) => /[^-_]/.test(c)).sort();
@@ -928,7 +930,7 @@
     }
     label((el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
       .map((id) => document.getElementById(id)?.textContent || "").join(" "));
-    if (text && !ext) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
+    if (text && (!ext || ext === "*")) {                          // 樣式畫出來的圖示。沒有文字時已經比 class；絕對定位的多半是提示框
       for (const part of ["::before", "::after"]) {
         const style = getComputedStyle(el, part);
         if (style.position !== "absolute" && !/^(none|normal|""|)$/.test(style.content)) out.add(`glyph ${part} ${style.content}`);
@@ -1065,6 +1067,371 @@
     const peers = entries.map((x, i) => [rootOf(x), strips[i]]).filter((_, i) => i !== index).slice(0, 200);
     return pathFor(rootOf(entries[index]), target, wide, strips[index], peers);
   };
+  // ---------- 存好的組合（0.5.0 §2.1）：哪些列、每一列裡要按哪一個 ----------
+  // 每一列必須剛好認得出一個；認不出就不列入並回報，絕不改按別的（可能是「刪除」）。
+  const ACTIONS = "a[href], button, input[type=button], input[type=submit], [role=button], [role=link]";
+  const grids = new Map();
+  const columnsOf = (row) => {               // 考慮合併儲存格之後，這一列每一欄是哪一格；上面合併下來的是 null
+    const body = row.parentElement;
+    if (!grids.has(body)) {
+      const grid = new Map();
+      let held = [];
+      for (const r of body.rows || body.children) {
+        const line = [];
+        const next = [];
+        let col = 0;
+        const skip = () => { while (held[col] > 0) { line[col] = null; next[col] = held[col] - 1; col += 1; } };
+        for (const cell of r.cells || []) {
+          skip();
+          for (let k = 0; k < cell.colSpan; k++, col++) { line[col] = cell; next[col] = cell.rowSpan - 1; }
+        }
+        skip();
+        grid.set(r, line);
+        held = next;
+      }
+      grids.set(body, grid);
+    }
+    return grids.get(body).get(row) || [];
+  };
+  const cellOf = (row, col) => (col === null || col === undefined ? row : columnsOf(row)[col]);
+  // 原則：先去掉這一列自己的名稱（「刪除 甲方」→「刪除」），再看整份清單，分出按鈕字和項目名稱。
+  // 按鈕字認字；名稱認它在列裡的位置與這一列的組成。有一點不確定就不按，並回報。
+  const SKIP_TEXT = /^(script|style|noscript|template|title)$/i;
+  const leavesOf = (root) => {
+    const out = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const text = flat(node.data);
+      if (text && !SKIP_TEXT.test(node.parentElement.tagName)) out.push({ node, text: squash(text), shown: clean(text) });
+    }
+    return out;
+  };
+  const contexts = new Map();
+  const contextOf = (rows) => {              // 每一列的各段文字，以及每段文字出現在幾列
+    if (!contexts.has(rows)) {
+      const leaves = new Map(rows.map((r) => [r, leavesOf(r)]));
+      const times = new Map();
+      for (const list of leaves.values()) for (const t of new Set(list.map((x) => x.text))) times.set(t, (times.get(t) || 0) + 1);
+      contexts.set(rows, { leaves, times, keys: new Map(), strips: new Map() });
+    }
+    return contexts.get(rows);
+  };
+  const stripOf = (el, row, ctx) => {        // 這一列別處寫著、而且只有這一列有的字：這一筆的名稱
+    if (!ctx.strips.has(row)) ctx.strips.set(row, (ctx.leaves.get(row) || []).filter((x) => x.text.length >= 2 && ctx.times.get(x.text) < 2 && !DOING.test(x.text)));   // 狀態「取消」不能把「取消核准」變成「核准」
+    return ctx.strips.get(row).filter((x) => !el.contains(x.node)).map((x) => x.text).sort((x, y) => y.length - x.length);
+  };
+  const NAME = "\u0002", ICON = "\u0003";
+  const looseSigns = (el, text, row, ctx) => signsOf(el, text, "*", stripOf(el, row, ctx));
+  // 這個按鈕是做什麼的。只剩這一筆的名稱時是 NAME；沒有字時用圖示。
+  const keyOf = (el, row, ctx) => {
+    if (!ctx.keys.has(el)) {
+      const raw = squash(rawText(el));
+      const text = raw && fixedOf(el, raw, stripOf(el, row, ctx));
+      ctx.keys.set(el, text || (raw && /[a-z\u3400-\u9fff]/i.test(raw) ? NAME
+        : ICON + [...looseSigns(el, "", row, ctx), ...classNames(el, "*")].join(" ")));
+    }
+    return ctx.keys.get(el);
+  };
+  const poolOf = (root, tag) => {            // 這一列（或這一格）裡能按的；示範的不是按鈕時，看同一種標籤
+    const all = [...root.querySelectorAll(tag || ACTIONS)];
+    return (root.matches(tag || ACTIONS) ? [root] : all).filter((el) => !all.some((o) => o !== el && o.contains(el)));
+  };
+  const before = (root, el) => leavesOf(root).filter((x) => !el.contains(x.node) &&
+    (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
+  const CHANGING = /^(active|selected|current|read|unread|visited|new|open|opened|closed|first|last|odd|even|disabled)$/i;
+  const classesFit = (el, classes) => {
+    const mine = [...stableClasses(el)];
+    const x = mine.filter((c) => !CHANGING.test(c)), y = classes.filter((c) => !CHANGING.test(c));
+    if ((mine.length && !x.length) || (classes.length && !y.length)) return true;      // 只剩「未讀」這類狀態
+    const common = x.filter((c) => y.includes(c)).length;
+    return common * 2 >= x.length + y.length - common;
+  };
+  // 同一列有好幾個「下載」時，用自己寫的（2024）、檔案類型的圖示、前面緊接的字（「PDF：」）分辨
+  const HINTS = {
+    said: (el) => squash(rawText(el)),
+    file: (el) => [el, ...el.querySelectorAll("*")].flatMap((x) => `${x.getAttribute("class") || ""} ${x.getAttribute("src") || ""}`
+      .toLowerCase().split(/[^a-z]+/)).filter((w) => w !== "text" && w !== "alt" && w !== "image" && w !== "img" && FILE_WORDS.test(w)).sort().join(" "),
+    after: (el, row, ctx) => (ctx.leaves.get(row) || []).filter((x) => !el.contains(x.node) &&
+      (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()?.text || "",
+  };
+  // 名稱的位置上寫著「上傳」「還原」：這一列還沒有東西，那是別的按鈕。
+  // CHANGES 會改資料，後面接著名稱（「刪除丙方」）也算；LOOKS 只是看或拿，要整個字都是才算。
+  const CHANGES = "重新上傳|補上傳|上傳|補登|補正|補件|上载|上传|刪除|删除|移除|撤回|撤銷|撤销|取消|還原|还原|復原|恢復|編輯|编辑|修改|退回|核准|駁回|驳回|作廢|作废|廢止|停用|" +
+    "upload|delete|remove|undo|restore|recall|cancel|edit|modify|approve|reject|withdraw|revoke|void|discard|archive|disable";
+  const LOOKS = "新增|新建|建立|加入|登入|送出|提交|申請|同意|簽核|審核|批准|否決|歸檔|封存|轉派|指派|列印|打印|匯出|导出|下載|下载|檢視|查看|瀏覽|預覽|開啟|複製|啟用|" +
+    "確認|完成|結案|處理|再次購買|add|create|new|attach|login|log in|sign in|submit|accept|decline|assign|print|export|download|view|open|preview|copy|enable|confirm|close|reorder|details?";
+  const DOING = new RegExp(`^(${CHANGES}|${LOOKS})\\s*(檔案|档案|文件|附件|資料|訂單|此筆|a |the )*\\s*(files?|documents?|attachments?|items?|orders?)?$`, "i");
+  const FIRST_WORD = new RegExp(`^(${CHANGES})(?![a-z])`, "i");
+  const LAST_WORD = /(刪除|删除|移除|撤回|撤銷|撤销|作廢|作废|還原|还原)$/;
+  // 「＋ 上傳」「請上傳」「點此上傳」都是上傳
+  const sayOf = (text) => squash(text || "").replace(/^[^a-z\d\u3400-\u9fff]+/i, "").replace(/^(請點此|點此|點我|請|click to |please )\s*/i, "").trim();
+  const isDoing = (el) => DOING.test(sayOf(rawText(el)));
+  const verbOf = (el) => {                   // 名稱裡帶著的動作：「刪除丙方」、「Delete Acme」
+    for (const text of [rawText(el), el.getAttribute("aria-label"), el.getAttribute("title")]) {
+      const word = sayOf(text);
+      const hit = word.match(FIRST_WORD) || word.match(LAST_WORD);
+      if (hit) return hit[0].toLowerCase();
+    }
+    return "";
+  };
+  // 這一筆是哪一種檔案：按鈕裡的圖示，或前面單獨寫著的「PDF：」。同一種只有一個代號（doc、docx、word）
+  const KIND = [[/^docx?$|^word$/, "word"], [/^xlsx?$|^excel$/, "excel"], [/^pptx?$|^powerpoint$/, "powerpoint"]];
+  const sameKind = (word) => KIND.find(([test]) => test.test(word))?.[1] || word;
+  const kindOf = (el, row, ctx) => {
+    const icons = HINTS.file(el);
+    if (icons) return [...new Set(icons.split(" ").map(sameKind))].join(" ");
+    const words = (ctx.leaves.get(row) || []).filter((x) => !el.contains(x.node) &&
+      (x.node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+      .map((x) => x.text.toLowerCase().replace(/[^a-z]+/g, " ").trim() === x.text.toLowerCase().replace(/[\s:：()（）[\]|.·・-]+/g, " ").trim()
+        ? x.text.toLowerCase().replace(/[^a-z]+/g, " ").trim() : "").filter((w) => w !== "text" && w !== "alt" && FILE_WORDS.test(w));
+    return words.length ? sameKind(words[words.length - 1]) : "";
+  };
+  const fileLike = (el) => FILE_END.test(squash(rawText(el)).match(FILE_NAME)?.pop() || "");
+  const saves = (el) => !!el.closest("[download]");
+  // 連結裡寫著的動作：/doc/3/delete、?action=purge、deleteDoc(3)。文字看不出來時靠它。
+  // 只看動作字，網址其他地方不同（小考和講義、多一個參數）都不算。
+  const LINK_DOES = /^(delete|del|remove|rm|purge|destroy|erase|upload|edit|modify|cancel|revoke|reject|approve|void|withdraw|restore|undo|recall|discard|archive|disable|deactivate)$/;
+  const wordsIn = (name) => name.replace(/\.[a-z]+$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ");
+  const linkOf = (el) => {                   // {does: 動作字, web: 是不是一般的網址}
+    const link = el.closest("a[href]");
+    const where = link ? link.getAttribute("href").trim() : "";
+    // if (confirm("確定？")) deleteDoc(2)：每一個函式都看。void(0) 只是「什麼都不做」
+    const calls = (code) => ((code || "").match(/[\w$]+(?=\s*\()/g) || []).filter((name) => name !== "void");
+    let names = [...calls(/^javascript:/i.test(where) ? where.slice(11) : ""), ...calls(el.getAttribute("onclick")),
+      ...(link && link !== el ? calls(link.getAttribute("onclick")) : [])], web = false;
+    if (link && where && !/^(#(?![^?]*\/)|javascript:)/i.test(where)) {
+      try {
+        const url = new URL(link.href);
+        web = /^https?:$/.test(url.protocol);
+        if (web) {
+          const params = (list) => { for (const [k, v] of list) names.push(k, /^(action|act|do|op|cmd|mode|method|task|func)$/i.test(k) ? v : ""); };
+          const read = (path, query) => {
+            for (const part of path.split("/")) {
+              const [name, ...rest] = part.split(";");                      // /doc;lang=zh/2：分號後面是這一段的參數
+              names.push(name);                                             // 有連字號的多半是文章名稱（cancel-policy），整段比對就不會誤認
+              names.push(name.match(/^(delete|remove|purge|destroy)(?=-)/i)?.[0] || "");      // 只有刪除類的看開頭：/delete-order
+              params(new URLSearchParams(rest.join("&")));
+            }
+            params(new URLSearchParams(query));
+          };
+          read(url.pathname, url.search);
+          if (/^#[^?]*\//.test(url.hash)) read(...url.hash.slice(1).split(/\?(.*)/s));      // 單頁網站把網址寫在 # 後面
+        }
+      } catch { /* 不是網址 */ }
+    }
+    return { web, does: [...new Set(names.flatMap(wordsIn).filter((w) => LINK_DOES.test(w)))] };
+  };
+  // 示範的是一格時，按下去會碰到格子裡的連結
+  const doesOf = (el) => [...new Set([el, ...(el.matches("td, th") ? el.querySelectorAll(ACTIONS) : [])].flatMap((x) => linkOf(x).does))];
+  // 名稱：和示範在同一個位置，前面的文字段數、這一列能按的個數都要一樣。
+  const slotOf = (row, act, ctx) => {
+    const root = cellOf(row, act.col);
+    if (!root || (act.col !== null && root.colSpan !== act.span)) return null;
+    const other = (el) => {
+      const link = linkOf(el), verb = verbOf(el);
+      // 「取消訂單作業須知」連到一般的網址、裡面沒有動作：是名稱
+      if (act.named && (isDoing(el) || (verb && !(act.verbs || []).includes(verb) && !(act.web && link.web)))) return true;
+      return (act.file && !fileLike(el)) || (act.saves && !saves(el));
+    };
+    const pool = poolOf(root, act.pool).filter((el) => !act.not.includes(keyOf(el, row, ctx)));
+    if (pool.length !== act.count) return null;
+    const el = follow(root, act.parts);
+    if (el && el.tagName === act.tag && pool.includes(el) && classesFit(el, act.classes) && before(root, el) === act.before) return other(el) ? null : el;
+    // 前面多了徽章之類的字：靠 class 認，而且只能有一個
+    const named = act.only
+      ? pool.filter((x) => x.tagName === act.tag && stableClasses(x).size && classesFit(x, act.classes)) : [];
+    return named.length === 1 && act.count === 1 && !other(named[0]) ? named[0] : null;
+  };
+  const pickAct = (row, act, ctx) => {
+    const el = pickOne(row, act, ctx);
+    // 不管用哪種方式認出來的，連結裡有示範時沒有的動作就不按：按鈕還是寫「檢視」，也可能已經連到刪除
+    if (el && act?.does && doesOf(el).some((w) => !act.does.includes(w))) return null;
+    if (!el || !act || !act.kind) return el;
+    const kind = kindOf(el, row, ctx);         // 示範時每一列都是 PDF，這一列卻寫 Excel：不拿
+    return kind && kind !== act.kind ? null : el;
+  };
+  const pickOne = (row, act, ctx) => {
+    if (!act || act.by === "row") return row;
+    const root = cellOf(row, act.col);
+    if (!root) return null;
+    if (act.by === "cell") return root.colSpan === act.span ? root : null;
+    if (act.by === "name") return slotOf(row, act, ctx);
+    const hits = poolOf(root, act.pool).filter((el) => act.texts.includes(keyOf(el, row, ctx)));
+    if (act.by === "label") {
+      const ok = act.texts[0].startsWith(ICON) ? hits
+        : hits.filter((el) => { const x = looseSigns(el, act.texts[0], row, ctx); return x.length === act.signs.length && x.every((v) => act.signs.includes(v)); });
+      if (act.hint) {
+        const same = ok.filter((el) => HINTS[act.hint[0]](el, row, ctx) === act.hint[1]);
+        return same.length === 1 ? same[0] : null;
+      }
+      return ok.length === act.total ? ok[act.nth] : null;
+    }
+    if (hits.length === 1) return hits[0];
+    const slot = hits.length ? slotOf(row, act, ctx) : null;
+    return hits.includes(slot) ? slot : null;
+  };
+  const actSpec = (all, clicked, more = [], asName = false) => {
+    const found = chooseAct(all, clicked, more, asName);
+    const pressed = [clicked, ...more].map((el) => el.closest(ACTIONS) || el);
+    const act = found && { ...found, does: [...new Set(pressed.flatMap(doesOf))] };
+    // 檔案種類只看按鈕（「PDF：下載」）。項目名稱不看：選了整排，下週的投影片也要；只要 PDF 有另外的選項
+    if (!act || act.by !== "label" || act.hint) return act;
+    const ctx = contextOf(all);
+    const kinds = new Set();
+    for (const row of all.slice(0, 400)) {
+      const el = pickOne(row, act, ctx);
+      if (el) kinds.add(kindOf(el, row, ctx));
+    }
+    return kinds.size === 1 && !kinds.has("") ? { ...act, kind: [...kinds][0] } : act;
+  };
+  const chooseAct = (all, clicked, more, asName) => {
+    const target = clicked.closest(ACTIONS) || clicked;
+    const rows = all.filter((r) => r.contains(target) || !all.some((o) => o !== r && r.contains(o)));
+    const row = rows.filter((r) => r.contains(target)).pop();                // 巢狀時是最裡面那一列
+    if (!row) return null;
+    if (row === target && !target.matches(ACTIONS)) return { by: "row" };
+    const ctx = contextOf(all);
+    const cell = target.closest("td, th");
+    const inTable = row.cells && cell && cell.parentElement === row;
+    const col = inTable ? columnsOf(row).indexOf(cell) : null;
+    const span = inTable ? cell.colSpan : 1;
+    if (inTable && cell === target) return { by: "cell", col, span };
+    const root = cellOf(row, col);
+    const pool = target.matches(ACTIONS) ? null : tagOf(target);
+    const mine = poolOf(root, pool);
+    if (!mine.includes(target)) return null;
+    const some = [row, ...rows.filter((r) => r !== row && !r.contains(row)).slice(0, 400)];
+    const share = (test) => some.filter((r) => { const c = cellOf(r, col); return c && poolOf(c, pool).some((el) => test(keyOf(el, r, ctx))); }).length;
+    const key = keyOf(target, row, ctx);
+    const base = { pool, col, span, tag: target.tagName, classes: [...stableClasses(target)], parts: relPath(root, target), before: before(root, target) };
+    const often = share((k) => k === key);
+    // 使用者另外點的、也要的：同一種按鈕的另一種說法（下載、已下載）
+    const also = more.map((el) => el.closest(ACTIONS) || el).map((el) => [el, rows.filter((r) => r.contains(el)).pop()])
+      .filter(([, r]) => r).map(([el, r]) => keyOf(el, r, ctx)).filter((k) => k !== key && k !== NAME);
+    // 「合約 1、合約 2、說明」是有編號的名稱，不是按鈕字；「甲方　附件 1」才是帶數字的按鈕字
+    const says = some.flatMap((r) => { const c = cellOf(r, col); return c ? poolOf(c, pool).filter((el) => keyOf(el, r, ctx) === key)
+      .map((el) => stripOf(el, r, ctx).reduce((text, name) => text.split(name).join(""), squash(rawText(el)))) : []; });
+    const numbered = says.length > 1 && new Set(says).size * 2 > says.length && !key.startsWith(ICON) &&
+      (mine.length === 1 || !stripOf(target, row, ctx).length);
+    const asLabel = () => {
+      const signs = key.startsWith(ICON) ? [] : looseSigns(target, key, row, ctx);
+      const alike = (r) => { const c = cellOf(r, col); return !c ? [] : poolOf(c, pool).filter((el) => keyOf(el, r, ctx) === key &&
+        (key.startsWith(ICON) || looseSigns(el, key, r, ctx).join() === signs.join())); };
+      const hits = alike(row);
+      let hint = null;
+      if (hits.length > 1) {
+        const rest = some.map((r) => [r, alike(r)]);
+        for (const name of ["said", "file", "after"]) {
+          const mark = HINTS[name](target, row, ctx);
+          const has = ([r, els]) => els.filter((el) => HINTS[name](el, r, ctx) === mark).length === 1;
+          if (mark && has([row, hits]) && rest.filter(has).length * 2 >= rest.length) { hint = [name, mark]; break; }
+        }
+      }
+      return { by: "label", pool, col, texts: [key], signs, nth: hits.indexOf(target), total: hits.length, hint };
+    };
+    if (key !== NAME && !numbered && often >= 2 && often * 2 >= some.length && !also.length) return asLabel();
+    // 同一個位置上，各列寫的是什麼：多半不重複是名稱；就那幾種說法（下載、已下載）是按鈕字
+    const place = (r) => { const c = cellOf(r, col); const el = c && follow(c, base.parts); return el && el.tagName === base.tag ? el : null; };
+    const said = some.map((r) => [r, place(r)]).filter(([, el]) => el).map(([r, el]) => keyOf(el, r, ctx));
+    const times = (list) => list.reduce((m, k) => m.set(k, (m.get(k) || 0) + 1), new Map());
+    const at = times(said);
+    const main = [...at].find(([k, n]) => k !== NAME && n >= 2 && n * 2 >= said.length);
+    const repeated = [...at].filter(([k, n]) => n >= 2 && k !== NAME).map(([k]) => k);
+    // 「訂單甲　核准」「訂單乙　刪除」：前面已經有名稱，這裡寫的就是按鈕字，只認示範的那一種。
+    // 「已下載」和「下載」是同一種的兩種說法。
+    const plain = (k) => k.replace(/^(已經|已|重新|再次|re-?(?=[a-z]{4}))/i, "").replace(/ed$/i, "").replace(/e$/i, "");
+    const titled = (ctx.leaves.get(row) || []).some((x) => /[a-z\u3400-\u9fff]/i.test(x.text) && x.text.length >= 2 && ctx.times.get(x.text) < 2 &&
+      !target.contains(x.node) && (x.node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING));
+    // 示範的就是「核准」這種動作，或是名稱後面一顆寫著短字的按鈕：每一列都不同也只認這一種
+    const raw = squash(rawText(target));
+    const doing = DOING.test(key) || isDoing(target);
+    // 名稱後面一顆寫著短字的按鈕，每一列都不同：可能是沒聽過的動作（會簽、催辦），也可能是客戶名稱。
+    // 別列多半是動作就當動作；看不出來時兩種都列，讓使用者選
+    const others = some.map(place).filter((el) => el && el !== target);
+    const actions = others.filter(isDoing).length * 2 >= others.length && others.length > 0;
+    const short = titled && target.matches("button,input,[role=button]") && !fileLike(target) && (/^[\u3400-\u9fff]{1,4}$/.test(raw) || /^[a-z]+$/i.test(raw));
+    const maybe = short && !doing && !actions;
+    if (key !== NAME && !numbered && !also.length && (doing || (titled && actions) || (maybe && !asName) || (titled && (at.size * 2 <= said.length || main))) &&
+      !(main && plain(main[0]) === plain(key))) return { ...asLabel(), ...(maybe && at.size * 2 > said.length && !main ? { maybe: true } : {}) };
+    const words = key === NAME || numbered ? [] : also.length && (often >= 2 || doing) ? [key, ...also]
+      : main ? [...new Set([main[0], key])]                                 // 多數寫「下載」，示範的這一筆寫「已下載」
+      : at.size * 2 <= said.length && repeated.includes(key) ? repeated : [];
+    // 別的位置上重複出現的字，都是別的按鈕
+    const elsewhere = times(some.flatMap((r) => {
+      const c = cellOf(r, col), here = place(r);
+      return c ? [...new Set(poolOf(c, pool).filter((el) => el !== here).map((el) => keyOf(el, r, ctx)))] : [];
+    }));
+    const not = [...elsewhere].filter(([k, n]) => n >= 2 && k !== NAME && k !== key && !words.includes(k)).map(([k]) => k).slice(0, 30);
+    const count = mine.filter((el) => !not.includes(keyOf(el, row, ctx))).length;
+    // 這個 class 在示範的列裡是不是只有它有：是的話，前面多了徽章也認得出來
+    const steady = base.classes.filter((c) => !CHANGING.test(c));
+    base.only = steady.length > 0 && mine.filter((el) => stableClasses(el).size && classesFit(el, base.classes)).length === 1 && mine.length > 1;
+    base.named = !doing;
+    base.web = linkOf(target).web;
+    base.verbs = [target, ...more.map((el) => el.closest(ACTIONS) || el)].map(verbOf).filter(Boolean);
+    const here = some.map(place).filter(Boolean);
+    const most = (test) => test(target) && here.filter(test).length * 5 >= here.length * 3;
+    base.file = most(fileLike) && here.every((el) => fileLike(el) || isDoing(el));
+    base.saves = most(saves) && here.every((el) => saves(el) || isDoing(el));
+    if (words.includes(key)) return { by: "words", ...base, texts: words, not, count };
+    return { by: "name", ...base, not, count };
+  };
+  const setRows = (set) => window.__webrelayCollect.queryAllDeep(set.row).filter(window.__webrelayCollect.isDataRow);
+  const setEntries = (set, m) => {
+    const rows = setRows(set);
+    const ctx = contextOf(rows);
+    const parents = new Map();
+    const owner = new Map();
+    const out = { items: [], columns: [], isTable: false, missing: [], hidden: [] };
+    const seen = (el) => el.checkVisibility({ visibilityProperty: true });
+    for (const at of set.rows || rows.keys()) {
+      const row = rows[at];
+      if (!row) continue;
+      if (!seen(row) && ![...row.children].some(seen)) { out.hidden.push(at); continue; }
+      const el = pickAct(row, set.act, ctx);
+      const r = el && seen(el) && el.getBoundingClientRect();
+      if (!r || r.width <= 0 || r.height <= 0) { out.missing.push(at); continue; }
+      const box = row.parentElement;
+      if (box && !parents.has(box)) parents.set(box, [cssPath(box), childNthMap(box)]);
+      const [prefix, nth] = parents.get(box) || [null, new Map()];
+      // 巢狀的清單會讓裡外兩列都對到同一個按鈕：只算最裡面那一列
+      if (owner.has(el)) {
+        if (!owner.get(el).contains(row)) continue;
+        out.items.splice(out.items.findIndex((x) => x.el === el), 1);
+      }
+      owner.set(el, row);
+      const inView = r.bottom > 0 && r.right > 0 && r.left < m.innerWidth && r.top < m.innerHeight;
+      out.items.push({ el, rowNode: row, at, visible: true, rect: inView ? [r.x, r.y, r.width, r.height] : null,
+        css: cssPathWithContainer(el, row, prefix, nth.get(row) || null) });
+    }
+    return out;
+  };
+  const listOf = (el, m, wide, set) => (set ? setEntries(set, m) : similarOf(el, m, wide));
+  if (mode === "setRows") return setRows(arg.set).length;
+  if (mode === "setSummary") {               // 每一種組合真的會按到哪些：個數、前幾個的文字、是不是同一批
+    const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
+    const more = (arg.also || []).map((ref) => document.querySelector(`[data-webrelay-ref="${CSS.escape(ref)}"]`)).filter(Boolean);
+    const order = new Map();
+    const idOf = (el) => { if (!order.has(el)) order.set(el, order.size); return order.get(el); };
+    const m = metrics();
+    const summary = (set, act) => {
+      const { items, missing } = setEntries({ ...set, act }, m);
+      const texts = items.slice(0, 5).map((x) => flat(rawText(x.el)));
+      const plain = texts.every(Boolean) && new Set(texts).size === texts.length;
+      return { act, count: items.length, missing: missing.length, same: items.map((x) => idOf(x.el)).join(","),
+        sample: plain ? texts : items.slice(0, 5).map((x) => flat(x.rowNode.innerText || texts[0]).slice(0, 80)) };
+    };
+    return arg.sets.map((set) => {
+      const act = actSpec(setRows(set), clicked, more);
+      if (!act) return [];
+      return act.maybe ? [summary(set, act), summary(set, actSpec(setRows(set), clicked, more, true))] : [summary(set, act)];
+    });
+  }
+  if (mode === "setCount") {
+    const { items, missing, hidden } = setEntries(arg.set, metrics());
+    return { count: items.length, missing, hidden };
+  }
   if (mode === "detailPath") {
     const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     return target && pathFor(document.body, target, false, stripList(arg.strip));
@@ -1082,9 +1449,9 @@
   };
   if (mode === "recordPath") {
     const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
-    if (!anchor) return null;
+    if (!anchor && !arg.set) return null;
     const target = arg.target.closest(SELECTOR) || arg.target;
-    const entries = similarOf(anchor, metrics(), !!arg.wide).items;
+    const entries = listOf(anchor, metrics(), !!arg.wide, arg.set).items;
     const index = entries.findIndex(x => (x.rowNode || x.el).contains(target));
     if (index < 0) return null;
     const { el } = entries[index];
@@ -1092,7 +1459,7 @@
   }
   if (mode === "resolveItem") {
     const el = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
-    const entries = !arg.detail && el ? similarOf(el, metrics(), !!arg.path.wide).items : [];
+    const entries = !arg.detail && el ? listOf(el, metrics(), !!arg.path.wide, arg.set).items : [];
     const index = entries.findIndex(x => x.el === el);
     const root = arg.detail ? document.body : index >= 0 && (entries[index].rowNode || entries[index].el);
     if (!root) return null;
@@ -1111,12 +1478,12 @@
   }
   if (mode === "similar") {
     const target = arg.element || (arg.ref ? document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`) : null);
-    if (!target) return null;
+    if (!target && !arg.set) return null;
     const state = { next: arg.next || 1, seen: new Set() };
     const m = metrics();
     const forLabels = buildForLabels();
-    const found = similarOf(target, m, !!arg.wide);
-    if (arg.wide && (found.isTable || !found.items.length)) return null;
+    const found = listOf(target, m, !!arg.wide, arg.set);
+    if (!arg.set && arg.wide && (found.isTable || !found.items.length)) return null;
     const items = [];
     const keys = [];
     const keySet = new Set();
@@ -1131,6 +1498,7 @@
       const key = itemText(entry.el);
       item.key = key;
       item.row = [];
+      item.at = entry.at;
       if (!key || keySet.has(key)) hasDupOrEmpty = true;
       keySet.add(key);
       keys.push(key);
@@ -1146,11 +1514,20 @@
         }
       }
     }
+    if (arg.set && hasDupOrEmpty) {          // 每一列都叫「下載」：把那一列的各段文字給上層挑一段來稱呼
+      const all = found.items.map((x) => leavesOf(x.rowNode));
+      const times = new Map();
+      for (const list of all) for (const t of new Set(list.map((x) => x.text))) times.set(t, (times.get(t) || 0) + 1);
+      // 先用只有這一列才有的字：做完後前面多了「已處理」，還是叫同一個名稱
+      const own = all.map((list) => list.filter((x) => times.get(x.text) < 2 && /[a-z\u3400-\u9fff]/i.test(x.text)));
+      const use = own.every((list) => list.length) ? own : all;
+      use.forEach((list, i) => { items[i].row = list.slice(0, 8).map((x) => x.shown); });
+    }
     // Batch DOM writes AFTER all reads to avoid layout thrashing
     for (let i = 0; i < found.items.length; i++) {
       items[i].ref = assign(found.items[i].el, state);
     }
-    const out = { items, columns: found.columns, next: state.next, metrics: m };
+    const out = { items, columns: found.columns, next: state.next, metrics: m, missing: found.missing, hidden: found.hidden };
     if (arg.clicked) {
       const clicked = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.clicked)}"]`);
       const index = found.items.findIndex(x => (x.rowNode || x.el).contains(clicked));

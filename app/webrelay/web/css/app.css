@@ -340,7 +340,8 @@ html[data-view="dialog"] body { background: var(--ss-surface); }
 .dialog__tools { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
 .dialog__progress { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
 .dialog__steps { font-size: 11px; color: var(--ss-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.dialog__msg { font-size: 13px; line-height: 1.55; }
+/* 視窗只有 220px 高：說明太長時捲動說明，回答的按鈕要一直看得到（扣掉標題、兩排按鈕與間距） */
+.dialog__msg { font-size: 13px; line-height: 1.55; max-height: max(82px, calc(100vh - 138px)); overflow-y: auto; }
 .dialog__msg--idle { color: var(--ss-text); }
 .dialog__msg .msg-card { padding: 10px; }
 .dialog__msg .shot-thumb img { max-height: 64px; }

@@ -46,12 +46,44 @@ def _describe(option: ItemSet) -> str:
     return where
 
 
+# 縮小範圍的說法，越容易看懂的越先列
+PLAIN = {"ext": 0, "label": 1, "class": 2}
+
+
+def alternatives(sets: list[ItemSet], current: ItemSet) -> list[tuple[str, ItemSet]]:
+    """已經選了一種時，旁邊列出的另外兩種：換範圍（這一組／整頁）、換種類（只要 PDF／全部）。
+
+    這樣每一種組合都換得到，又不用一次列出全部。
+    """
+    def first(match):
+        found = [s for s in sets if s is not current and s.probability >= LEAST / 10 and match(s)]
+        return min(found, key=lambda s: (PLAIN.get(s.kind, -1), -s.probability), default=None)
+
+    same_unit = [s for s in sets if (s.unit, s.row) == (current.unit, current.row) or s.group == current.group]
+    out = []
+    for option in (first(lambda s: s in same_unit and s.reach == current.reach and s.kind != current.kind),
+                   first(lambda s: s in same_unit and s.reach != current.reach and (s.kind, s.value) == (current.kind, current.value)),
+                   *sets):
+        if option is None or option is current or (option.probability < LEAST and len(out) >= 2):
+            continue
+        text = describe(option)
+        if text != describe(current) and all(text != other for other, _ in out):
+            out.append((text, option))
+        if len(out) == MAX_CHOICES - 1:
+            break
+    return out
+
+
 def offer(sets: list[ItemSet]) -> Offer:
     """選項最多三個，說法不重複。不夠確定時不預選。"""
     choices: list[tuple[str, ItemSet]] = []
-    for option in sets:
-        if choices and option.probability < LEAST:
-            break
+    # 差不多可能的縮小方式，先列看得懂的：「只要 PDF」比「只要和點的同一種」清楚
+    ranked = sorted(sets, key=lambda s: (s.kind != "all" and s is not sets[0], PLAIN.get(s.kind, -1) if s is not sets[0] else -1,
+                                         -s.probability))
+    for option in ranked:
+        # 「只要 PDF」一看就懂，機率低一點也值得列
+        if choices and option.probability < (LEAST / 3 if option.kind in ("ext", "label") else LEAST):
+            continue
         text = describe(option)
         if all(text != other for other, _ in choices):
             choices.append((text, option))

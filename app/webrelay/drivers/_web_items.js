@@ -257,7 +257,13 @@
       }
 
       // 範圍：整頁、點的那一組
-      const grouped = groupsOf(rows);
+      // 整組藏起來的空白範本沒有組名，不能因為它就當成沒有分組
+      const seen = rows.filter((r) => r.checkVisibility({ visibilityProperty: true }));
+      const grouped = groupsOf(seen.length >= 2 ? seen : rows);
+      if (grouped && seen.length !== rows.length) {
+        const cache = new Map();
+        grouped.names = rows.map((r) => groupName(r, grouped.spec, cache));
+      }
       const reaches = [{ reach: "page", keep: rows.map(() => true) }];
       if (grouped) {
         reaches.push({ reach: "group", keep: grouped.names.map((n) => same(n) === same(grouped.names[at[0]])), name: grouped.names[at[0]] });

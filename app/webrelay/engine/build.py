@@ -13,6 +13,7 @@ from ..contracts.driver import DriverError, UserAction
 from ..contracts.messages import FormField, Mark
 from ..contracts.model import Anchor, Check, Flow, ITEM, Output, Rule, Source, Start, Step, TableFill, Value, Variable
 from ..logs import log
+from ..rules import alternatives, describe, offer
 from . import text as T
 from .run import RECOVERABLE, human_detail
 from .util import (Stopped, anchor_matches, complete_steps, find_step, looks_like_save, make_flow_id, next_step_id,
@@ -21,6 +22,11 @@ from .util import (Stopped, anchor_matches, complete_steps, find_step, looks_lik
 ACTION_KEY = {"click": T.CLICK, "input": T.INPUT, "key": T.KEY, "read": T.READ, "download": T.DOWNLOAD,
               "copy_table": T.COPY, "wait": T.WAIT, "check": T.CHECK}
 OPS = [">=", "<=", "==", "!=", ">", "<"]
+
+
+def _short(text: str) -> str:
+    text = text or "（沒有文字）"
+    return text if len(text) <= 14 else text[:13] + "…"
 
 
 class BuildMixin:
@@ -83,6 +89,18 @@ class BuildMixin:
         if el is None or isinstance(el, str):
             self.say(T.REPOINT_CANCELLED, step=step.id)
             return
+        if step.action == "loop" and (step.args or {}).get("set"):
+            try:
+                chosen = self._choose_set(el)
+                anchor = self.driver.list_anchor(el)
+            except DriverError as exc:
+                self.say(T.SET_LOST.format(reason=human_detail(exc)))
+                chosen = None
+            if not isinstance(chosen, tuple):       # 沒有選到清單就維持原樣，不能說已經更新
+                self.say(T.REPOINT_CANCELLED, step=step.id)
+                return
+            el = anchor
+            step.args = {**step.args, "set": chosen[1]}
         name = self.name_element(el, step=step.id)
         if step.action == "loop" and step.loop == "elements":
             step.item = name
@@ -637,8 +655,11 @@ class BuildMixin:
         recording = self.active_item and hasattr(self.driver, "record_list") and self.driver.list_location() == (self._list_page, self._list_url)
         if recording:
             wide = self.active_loop.args.get("scope") == "page"
-            finder = self.driver.similar_page if wide else self.driver.items_with_fields
-            self._record_items = finder(self.active_item.ref)
+            if self.active_loop.args.get("set"):
+                self._record_items = self.driver.items_in_set(self.active_loop.args["set"])
+            else:
+                finder = self.driver.similar_page if wide else self.driver.items_with_fields
+                self._record_items = finder(self.active_item.ref)
             self.driver.record_list(self.active_item.ref, wide)
         try:
             _, actions = self.ask_point(T.ASK_MANUAL, options=T.MANUAL_OPTIONS, record=True,
@@ -750,8 +771,68 @@ class BuildMixin:
         except DriverError:
             return []
 
+    def _choose_set(self, el):
+        """列出點到的東西可能是哪幾種組合，讓使用者挑（0.5.0 §2.1）。
+
+        回傳（示範的項目, 存進流程的組合）、T.AGAIN、T.LIST；這個驅動或網頁不適用時回 None，改用同一排的做法。
+        """
+        if not el.ref or not hasattr(self.driver, "item_choices"):
+            return None
+        wanted, unwanted = [el], []
+        known, known_sets = None, []
+        while True:
+            try:
+                sets = self.driver.item_choices([e.ref for e in wanted], [e.ref for e in unwanted])
+            except DriverError:
+                sets = []
+            found = offer(sets)
+            if not found.choices:
+                if known is None:
+                    return None
+                self.say(T.SET_NONE)
+                wanted, unwanted, found = known
+                sets = known_sets
+            known, known_sets = (list(wanted), list(unwanted), found), sets
+            shown = found.preselected
+            reply = None
+            while reply not in ("also", "not"):
+                reply = self._show_sets(sets, found, shown)
+                if reply == T.YES:
+                    texts = [[(e.label or e.cues.text or "")[:80] for e in group] for group in (wanted, unwanted)]
+                    return el, shown.saved(*texts)
+                if reply in (T.AGAIN, T.LIST):
+                    return reply
+                if not isinstance(reply, str):
+                    shown = reply
+            got = self.ask_point(T.ASK_ALSO if reply == "also" else T.ASK_NOT, step=next_step_id(self.flow))
+            picked = got.element if isinstance(got, UserAction) else None
+            if picked is not None and picked.ref:
+                (wanted if reply == "also" else unwanted).append(picked)
+
+    def _show_sets(self, sets, found, shown):
+        """框出目前這一種並問對不對；還沒決定時列出每一種的前幾個。回傳選項，或換成的那一種。"""
+        choices = found.choices if shown is None else alternatives(sets, shown)
+        others = [T.opt(f"s{i}", text) for i, (text, _) in enumerate(choices)]
+        more = T.opt("more", "其他…")
+        if shown is None:
+            lines = [f"・{text}：{'、'.join(_short(t) for t in option.sample[:2])}…" for text, option in found.choices]
+            reply = self.choose(T.SET_UNSURE.format(items="\n".join(lines)), [*others, more])
+        else:
+            items = self.driver.items_in_set(shown.saved())
+            self.set_marks([Mark(id=f"i{n}", kind="box", box=tuple(e.box), text=str(n), tone="accent")
+                            for n, e in enumerate(items, start=1) if e.box])
+            preview = "\n".join(f"{n}. {e.label or e.cues.text or e.kind}" for n, e in enumerate(items[:20], start=1))
+            if len(items) > 20:
+                preview += f"\n…共 {len(items)} 個"
+            preview = "\n".join([*self.left_out(), preview])
+            reply = self.choose(T.SET_FOUND.format(what=describe(shown), items=preview), [T.opt(T.YES, "對", "primary"), *others, more])
+            self.set_marks([])
+        if reply == "more":
+            reply = self.choose(T.ASK_SET_MORE, T.SET_MORE)
+        return choices[int(reply[1:])][1] if reply[0] == "s" and reply[1:].isdigit() else reply
+
     def _start_elements_loop(self) -> None:
-        el = None
+        el = saved = None
         items = []
         while True:
             if el is None:
@@ -768,6 +849,24 @@ class BuildMixin:
                 found = self._refind(el)
                 if found is not None:
                     el = found
+            try:
+                chosen = self._choose_set(el)
+                if isinstance(chosen, tuple):
+                    self.driver.list_anchor(chosen[0])      # 回清單時要認得出來，認不出就重新點
+            except DriverError as exc:          # 問答期間網頁變了，例如登入過期
+                self.set_marks([])
+                self.say(T.SET_LOST.format(reason=human_detail(exc)))
+                chosen = T.AGAIN
+            if chosen == T.AGAIN:
+                el = None
+                continue
+            if chosen == T.LIST:
+                el = self.choose_from_scan()
+                continue
+            if chosen is not None:
+                el, saved = chosen
+                whole_page = False
+                break
             try:
                 items = self.driver.similar(el.ref) if el.ref else [el]
             except DriverError:
@@ -801,6 +900,8 @@ class BuildMixin:
                     pick=pick, back="auto", anchor=self._current_anchor(marker=item_name))
         if whole_page:
             loop.args = {**(loop.args or {}), "scope": "page"}
+        if saved is not None:
+            loop.args = {**(loop.args or {}), "set": saved}
         self._add(loop)
         self.active_loop = loop
         self.active_item = el

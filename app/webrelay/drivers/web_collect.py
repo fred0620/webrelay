@@ -33,7 +33,7 @@ from ..contracts.batch import (
     InferredList,
     Item,
     ItemsSpec,
-    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet, Level,
+    ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet, Level, PickSpec,
     OpenAction, QueryScope,
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
@@ -147,6 +147,59 @@ def _typed_fields(raw_fields, rows, *, grouped=False):
     return fields, key
 
 
+def inject_collect(scope: Any) -> None:
+    if not scope.evaluate("() => Boolean(window.__webrelayCollect)"):
+        scope.evaluate(COLLECT_JS)
+
+
+def rank_items_in(scope: Any, yes: list[str], no: list[str] | None, frame: str | None) -> list[ItemSet]:
+    """在這個框架裡排序。一步一步的流程（web.py）也用這一份。"""
+    inject_collect(scope)
+    if not scope.evaluate("() => Boolean(window.__webrelayItems)"):
+        scope.evaluate(ITEMS_JS)
+    data = _eval_json(scope, "([yes, no]) => window.__webrelayItems.rank(yes, no)", [list(yes), list(no or [])])
+    if data.get("error"):
+        raise DriverError("找不到剛剛點選的元素，請再點一次")
+    out, collected = [], {}
+    for raw in data["sets"]:
+        group = GroupSpec.from_dict(raw["group"]) if raw["group"] else None
+        spec = ItemsSpec(row=raw["row"], group=group,
+                         fields={k: FieldSpec(css=v["css"], attr=v.get("attr")) for k, v in raw["fields"].items()})
+        reads = {**spec.reads(), WHOLE_ROW: {"css": ""}}
+        seen = json.dumps([spec.row, reads], sort_keys=True)
+        if seen not in collected:
+            collected[seen] = _eval_json(scope, _COLLECT_BATCH, [spec.row, reads, 0, 1_000_000]).get("rows") or []
+        rows = collected[seen]
+        fields, key = _typed_fields(raw["fields"], rows, grouped=group is not None)
+        option = ItemSet(
+            row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
+            group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
+            unit=raw["unit"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
+        # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
+        level = Level(name="", items=option.items(), pick=option.pick())
+        option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
+        option.unclear = max(0, raw["count"] - option.count)
+        if option.count >= 2 or option.unclear:
+            out.append(option)
+    total = sum(option.probability for option in out)
+    for option in out:
+        option.probability /= total
+    return out
+
+
+def rows_in_set(scope: Any, saved: dict[str, Any]) -> tuple[list[tuple[int, dict[str, str]]], list[int], int]:
+    """照存好的組合讀清單：（第幾列, 欄位值）、讀不到組別的是第幾列、篩選前的列數。"""
+    inject_collect(scope)
+    spec = replace(ItemsSpec.from_dict(saved["items"]), key=[])      # 不去重：畫面上每一個都是一筆
+    rows = _eval_json(scope, _COLLECT_BATCH, [spec.row, spec.reads(), 0, 1_000_000]).get("rows") or []
+    where = [Condition.from_dict(c) for c in saved.get("where") or []]
+    if not where:
+        return list(enumerate(rows)), [], len(rows)
+    level = Level(name="", items=spec, pick=PickSpec(mode="rules", where=where))
+    picked = evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level)
+    return [(e.item.index, e.item.raw) for e in picked.selected], [e.item.index for e in picked.undecided], len(rows)
+
+
 class WebCollectDriver:
     """包住現有 WebDriver 的批次收集驅動，不改動既有 0.3 行為。"""
 
@@ -229,9 +282,7 @@ class WebCollectDriver:
         return self._web.page
 
     def _inject(self, scope: Any) -> None:
-        ready = scope.evaluate("() => Boolean(window.__webrelayCollect)")
-        if not ready:
-            scope.evaluate(COLLECT_JS)
+        inject_collect(scope)
 
     def _row_identity(self, scope, item):
         spec = self._spec
@@ -657,38 +708,7 @@ class WebCollectDriver:
 
     def rank_items(self, yes: list[str], no: list[str] | None = None, *, frame: str | None = None) -> list[ItemSet]:
         """§2.1：點選的項目可能是哪幾種組合，最可能的在前面。計分在 _web_items.js。"""
-        scope = self._target_frame(self._active_page(False), frame)
-        self._inject(scope)
-        if not scope.evaluate("() => Boolean(window.__webrelayItems)"):
-            scope.evaluate(ITEMS_JS)
-        data = _eval_json(scope, "([yes, no]) => window.__webrelayItems.rank(yes, no)", [list(yes), list(no or [])])
-        if data.get("error"):
-            raise DriverError("找不到剛剛點選的元素，請再點一次")
-        out, collected = [], {}
-        for raw in data["sets"]:
-            group = GroupSpec.from_dict(raw["group"]) if raw["group"] else None
-            spec = ItemsSpec(row=raw["row"], group=group,
-                             fields={k: FieldSpec(css=v["css"], attr=v.get("attr")) for k, v in raw["fields"].items()})
-            reads = {**spec.reads(), WHOLE_ROW: {"css": ""}}
-            seen = json.dumps([spec.row, reads], sort_keys=True)
-            if seen not in collected:
-                collected[seen] = _eval_json(scope, _COLLECT_BATCH, [spec.row, reads, 0, 1_000_000]).get("rows") or []
-            rows = collected[seen]
-            fields, key = _typed_fields(raw["fields"], rows, grouped=group is not None)
-            option = ItemSet(
-                row=spec.row, fields=fields, count=0, where=[Condition.from_dict(c) for c in raw["where"]],
-                group=group, group_name=raw["groupName"], reach=raw["reach"], kind=raw["kind"], value=raw["value"],
-                unit=raw["unit"], mixed=raw["mixed"], frame=frame, key=key, sample=raw["sample"], probability=raw["probability"])
-            # 說出來的數量要等於之後真的會處理的，所以用同一套挑選規則算
-            level = Level(name="", items=option.items(), pick=option.pick())
-            option.count = len(evaluate_pick([Item(i, r) for i, r in enumerate(rows)], level).selected)
-            option.unclear = max(0, raw["count"] - option.count)
-            if option.count >= 2 or option.unclear:
-                out.append(option)
-        total = sum(option.probability for option in out)
-        for option in out:
-            option.probability /= total
-        return out
+        return rank_items_in(self._target_frame(self._active_page(False), frame), yes, no, frame)
 
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
