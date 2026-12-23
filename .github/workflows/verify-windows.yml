@@ -12,11 +12,11 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        executable: [chrome.exe]
+        executable: [chrome.exe, msedge.exe]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3db0d9fffed878829486ffca2c4bad6c455b74e0
+          ref: 459cae4bfadd9f7f456790eb37d7d7263161c9a4
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
