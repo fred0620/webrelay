@@ -28,7 +28,7 @@ START_KEYS = frozenset({"url"})
 ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts", "group", "examples"})
 GROUP_KEYS = frozenset({"css", "name", "before"})
 EXAMPLES_KEYS = frozenset({"wanted", "unwanted", "chosen"})
-FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "shape"})
+FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "tag", "section", "shape"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
 MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
 SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
@@ -176,9 +176,11 @@ class _Validator:
             attr = spec["attr"]
             if not isinstance(attr, str) or (attr not in ALLOWED_ATTRS and not attr.startswith("data-")):
                 self.add(f"{path}.attr", f"不支援的屬性「{attr}」", "可用：href、src、title、value、alt 或 data-*")
-        for key in ("label", "shape"):
+        for key in ("label", "tag", "section", "shape"):
             if spec.get(key) is not None and not isinstance(spec[key], str):
                 self.add(f"{path}.{key}", f"{key} 必須是文字")
+        if isinstance(spec.get("tag"), str) and not re.fullmatch(r"[a-z][a-z0-9-]*", spec["tag"]):
+            self.add(f"{path}.tag", "tag 必須是標籤名稱，例如 td")
         f_type = spec.get("type", "text")
         if not isinstance(f_type, str) or f_type not in FIELD_TYPES:
             self.add(f"{path}.type", f"不認得的欄位型別「{f_type}」", "可用：text、number、integer、date")
@@ -561,9 +563,11 @@ class _Validator:
         ok = (isinstance(want, dict) and isinstance(want.get("tag"), str) and re.fullmatch(r"[a-z][a-z0-9-]*", want["tag"])
               and isinstance(want.get("text"), str) and isinstance(want.get("file"), bool)
               and all(isinstance(want.get(k), list) and all(isinstance(x, str) for x in want[k]) for k in lists)
+              and all(type(find.get(k, False)) is bool for k in ("self", "direct"))
               and isinstance(find.get("strip", []), list) and all(isinstance(x, str) for x in find.get("strip", []))
               and isinstance(rules, list) and all(isinstance(r, dict) and (
-                  r.get("by") in ("name", "heading") and isinstance(r.get("text"), str) and r["text"]
+                  r.get("by") in ("name", "heading", "exact") and isinstance(r.get("text"), str) and r["text"]
+                  or r.get("by") == "any"
                   or r.get("by") == "nth" and type(r.get("index")) is int and r["index"] >= 0) for r in rules))
         if not ok:
             self.add(f"{path}.find", "這一段是工具產生的，內容不完整", "刪掉這個流程步驟，重新指一次")

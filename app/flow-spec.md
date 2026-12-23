@@ -101,7 +101,7 @@ Each step has one key. Supply a CSS selector, optional iframe selector (`frame`)
 - `download`: `{css: "a.pdf"}` or `{field: 連結}`, with optional `filename: "{原檔名}_{日期時間}"` and `then: download | same | tab | none`.
 
 - `read` field names must be unique across list and read fields. Missing selectors are flagged. An existing empty value stays empty.
-- `find` (in `open` and `download`) and `label`, `shape` (in `read` fields) are written by the tool while the user points at the page. Keep them unchanged; never write or edit `find` yourself. If you change the `css` of such a step, remove its `find`, `label` and `shape`.
+- `find` (in `open` and `download`) and `label`, `tag`, `section`, `shape` (in `read` fields) are written by the tool while the user points at the page. Keep them unchanged; never write or edit `find` yourself. If you change the `css` of such a step, remove its `find`, `label`, `tag`, `section` and `shape`.
 - `download: {css: "a.pdf", all: true, filename: "{代碼}_{檔序}_{原檔名}"}` collects every match in order. Set `empty: ok` to allow zero files.
 - `read_table: {name: 月營收, row: "#monthly tbody tr", fields: {月份: {css: "td:first-child"}}}` accepts optional `frame` and `more`. Use a unique name. Alongside `output.table`, set `output.tables: [{from: 月營收, sheet: 月營收, columns: [代碼, 月份]}]` to include parent values on the detail sheet.
 

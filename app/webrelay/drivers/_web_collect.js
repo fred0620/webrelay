@@ -601,15 +601,33 @@
   }
 
   /** 旁邊寫的名稱：表頭、標籤、「上傳日：」。 */
-  function nameBeside(el) {
+  function nameBeside(el, cells = true) {
     const flat = (s) => String(s || "").replace(/\s+/g, " ").trim().replace(/[：:]$/, "").trim();
     const cell = el.closest("td,dd");
     const before = (at) => at && at.previousElementSibling;
     if (cell && cell.tagName === "DD") return before(cell)?.tagName === "DT" ? flat(before(cell).textContent).slice(0, 30) : "";
     if (cell && before(cell) && before(cell).tagName === "TH") return flat(before(cell).textContent).slice(0, 30);
+    // 用一般儲存格寫名稱的表格：「資本額｜100」。有表頭的是資料表，前一格是別的資料
+    if (cells && cell && before(cell) && cell.tagName === "TD" && !cell.closest("table")?.querySelector("th")) {
+      const text = flat(before(cell).textContent);
+      if (text && text.length <= 20 && !/\d/.test(text)) return text;
+    }
     const label = before(el);
     return label && /[：:]\s*$/.test(label.textContent) ? flat(label.textContent).slice(0, 30) : "";
   }
+
+  /** 在哪個小標題底下：「本期」「前期」。 */
+  function sectionOf(el) {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const above = [...node.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,caption,[role=heading]")]
+        .filter((x) => !x.contains(el) && (x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (above.length) return above[above.length - 1].textContent.replace(/\s+/g, " ").trim().slice(0, 40);
+    }
+    return "";
+  }
+
+  /** 旁邊寫著同一個名稱的，同一種標籤。 */
+  const namedLike = (tag, label, root) => queryAllDeep(tag, root).filter((x) => nameBeside(x, root === document) === label);
 
   /** 路徑上每一層有幾個同類的。多一欄、少一欄時就不一樣，同一個位置不能當成同一個東西。 */
   function shapeOf(el, root) {
@@ -626,10 +644,11 @@
   function findValue(spec, root) {
     const el = queryAllDeep(spec.css, root)[0] || null;
     if (spec.label) {
-      if (el && nameBeside(el) === spec.label) return el;
-      const tag = (spec.css.match(/([a-z][a-z0-9]*)[^\s>]*$/i) || [])[1];
-      const same = tag ? queryAllDeep(tag, root).filter((x) => nameBeside(x) === spec.label) : [];
-      return same.length === 1 ? same[0] : null;
+      let same = namedLike(spec.tag || "*", spec.label, root);
+      if (spec.section != null) same = same.filter((x) => sectionOf(x) === spec.section);
+      if (same.length === 1) return same[0];
+      // 小標題也分不出來（指的時候就有好幾個）：位置與結構都要一樣
+      return spec.section != null && spec.shape && el && same.includes(el) && shapeOf(el, root) === spec.shape ? el : null;
     }
     return el && spec.shape && shapeOf(el, root) !== spec.shape ? null : el;
   }
@@ -644,10 +663,14 @@
     if (row && !row.contains(el)) return JSON.stringify(null);
     const css = pathWithin(el, row || document);
     const same = row ? Object.entries(fields || {}).filter(([, f]) => (queryAllDeep(f.css || ":scope", row)[0] || (f.css ? null : row)) === el) : [];
+    const name = nameBeside(el, !row);
+    const tag = el.tagName.toLowerCase();
+    const twins = name ? namedLike(tag, name, row || document).length : 0;
     return JSON.stringify({
+      tag, section: twins > 1 ? sectionOf(el) : null,
       row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
       href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
-      name: nameBeside(el), shape: css && !css.startsWith("#") ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
+      name, shape: css && !css.startsWith("#") ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
     });
   }
 

@@ -69,6 +69,8 @@ class FieldSpec:
     format: str | None = None
     clean: list[Any] = field(default_factory=list)
     label: str | None = None           # 旁邊寫的名稱（「金額」）。對不上時改找同名的，找不到就是找不到
+    tag: str | None = None             # 有 label 時，要的是哪一種標籤
+    section: str | None = None         # 同一頁有好幾個同名的：在哪個小標題底下
     shape: str | None = None           # 沒有名稱時，路徑上的結構；多一欄少一欄時不拿同位置的
 
     def to_dict(self) -> dict[str, Any]:
@@ -83,6 +85,10 @@ class FieldSpec:
             out["clean"] = list(self.clean)
         if self.label:
             out["label"] = self.label
+        if self.tag:
+            out["tag"] = self.tag
+        if self.section is not None:
+            out["section"] = self.section
         if self.shape:
             out["shape"] = self.shape
         return out
@@ -95,7 +101,7 @@ class FieldSpec:
             type=data.get("type") or "text",
             format=data.get("format"),
             clean=list(data.get("clean") or []),
-            label=data.get("label"), shape=data.get("shape"),
+            label=data.get("label"), tag=data.get("tag"), section=data.get("section"), shape=data.get("shape"),
         )
 
 

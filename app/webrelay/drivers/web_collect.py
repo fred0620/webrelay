@@ -356,7 +356,7 @@ class WebCollectDriver:
             finally:
                 self._clear_mark(scope, row)
             if found["count"] == 1 and (not on_detail or before == found or timeout == 0):      # 明細頁要連兩次一樣，內容才算到齊
-                return scope.locator(f'[data-webrelay-target="{token}"]').first, token, found["url"]
+                return scope.locator(f'[data-webrelay-target="{token}"]').first, token, found["url"] if find.get("direct") else ""
             before = found
             if time.monotonic() >= deadline or (not on_detail and found["count"] != 1):
                 self._clear_mark(scope, token)
@@ -1218,7 +1218,7 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
-        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "shape": v.shape} for k, v in fields.items()}
+        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "section": v.section, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:
             identity = self._row_identity(scope, item)
