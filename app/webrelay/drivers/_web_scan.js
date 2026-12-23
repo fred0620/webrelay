@@ -899,9 +899,7 @@
   const fixedOf = (el, text, strip) => {
     let out = squash(text);
     if (out.search(FILE_NAME) >= 0) for (const name of fileNames(el)) out = out.split(name).join("\u0001");
-    const fixed = fixedText(cut(out, strip));
-    // 按鈕上只寫著「這一筆專屬」的字（會簽、催辦、撥款）：那是動作，不是名稱，不能當成空白，不然每一種都符合
-    return fixed || !strip.keepButtons || el.closest("a[href]") ? fixed : fixedText(squash(out));
+    return fixedText(cut(out, strip));
   };
   // class 裡的檔案類型（icon-pdf、fa-file-word）和檔案一樣可以不同；狀態與長編號也去掉。
   const KINDS = { doc: "word", xls: "excel", ppt: "powerpoint", zip: "archive" };
@@ -1453,7 +1451,7 @@
   };
   // 0.5 起的流程（web_collect.py）：找法存在流程檔的 find，元素用 data-webrelay-target 標出來
   // 每一筆專屬的字（項目名稱）由清單的欄位提供。看起來是動作的字不去掉，不然「下載」和「刪除」會變成一樣
-  const ownWords = (list) => Object.assign(stripList(list).filter((x) => !DOING.test(sayOf(x))), { keepButtons: true });
+  const ownWords = (list) => stripList(list).filter((x) => !DOING.test(sayOf(x)));
   // 只差在數字的按鈕：照寫的字認。別筆只是數字不同時，問要不要算同一種
   const byNumber = (root, target, path, strip, peers) => {
     const text = exactText(target, strip);
@@ -1463,7 +1461,8 @@
     const mine = texts(root, strip), others = peers.map(([box, own]) => texts(box, own));
     const twice = [mine, ...others].some((list) => list.length > 1 && new Set(list).size === list.length);
     if (twice) return { ...path, choose: [exact], choices: [exact, ...path.choices.filter((c) => c.by === "heading")], count: 1 };
-    if (mine.length > 1 || !others.some((list) => list.length && !list.includes(text))) return path;
+    // 打開的那一頁看不到別筆，所以有數字就問
+    if (mine.length > 1 || (peers.length && !others.some((list) => list.length && !list.includes(text)))) return path;
     return { ...path, choose: [exact], choices: [{ by: "any" }, exact], count: 2 };
   };
   if (mode === "targetPath") {
@@ -1480,8 +1479,22 @@
       // 整張卡片就是連結：按的就是這一筆自己
       if (row === target) return { want: features(target, own(items[index])), choose: [], choices: [], count: 1, self: true };
       path = byNumber(row, target, pathFor(row, target, false, own(items[index]), peers), own(items[index]), peers);
+      path.alone = peers.length > 0 && !peers.some(([box, words]) => candidatesOf(box, path.want, words).length);
+      // 去掉這一筆專屬的字就沒有字了：可能是名稱，也可能每一筆是不同的動作（會簽、催辦）。列出來給人看
+      const said = flat(rawText(target));
+      if (!path.want.text && said && !path.want.file) {
+        const alike = [target, ...peers.map(([box, words]) => candidatesOf(box, path.want, words)).filter((x) => x.length === 1).map((x) => x[0])].slice(0, 200);
+        path.named = alike.map((x) => flat(rawText(x)));
+        // 網址只差編號（/news/1、/news/2）：連到同一種頁面，是名稱。/sign/1、/remind/2 不一樣，是不同的動作
+        const shapes = new Set(alike.map((x) => {
+          const link = x.closest("a[href]");
+          return link && /^https?:/.test(link.href) && !link.hasAttribute("onclick") && !link.getAttribute("href").startsWith("#")
+            ? decoded(link.href).split("#")[0].replace(/\d+/g, "#") : null;
+        }));
+        path.sameLink = shapes.size === 1 && !shapes.has(null) && alike.length > 1;
+      }
     } else path = byNumber(document.body, target, pathFor(document.body, target, false, ownWords(arg.strip)), ownWords(arg.strip), []);
-    return { want: path.want, choose: path.choose, choices: path.choices, count: path.count };
+    return { want: path.want, choose: path.choose, choices: path.choices, count: path.count, named: path.named || null, alone: !!path.alone, sameLink: !!path.sameLink };
   }
   if (mode === "targetMark") {
     const root = arg.in ? window.__webrelayCollect.queryAllDeep(`[data-webrelay-target="${CSS.escape(arg.in)}"]`)[0] : document.body;

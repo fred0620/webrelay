@@ -560,7 +560,7 @@
       else {
         target = findValue(spec, root);
       }
-      if (target && target.type !== "password") out[name] = resolveAttr(target, attr);
+      if (target && target.type !== "password") out[name] = attr === "@section" ? sectionOf(target) : resolveAttr(target, attr);
     }
     return JSON.stringify(out);
   }
@@ -670,6 +670,7 @@
       tag, section: twins > 1 ? sectionOf(el) : null,
       row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
       href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
+      in_field: row ? (Object.entries(fields || {}).find(([, f]) => { const x = !f.attr && f.css && queryAllDeep(f.css, row)[0]; return x && (x.contains(el) || el.contains(x)); }) || [null])[0] : null,
       name, shape: css && !css.startsWith("#") ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
     });
   }

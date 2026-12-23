@@ -156,7 +156,7 @@ def site():
 
     companies = [f"{n}公司" for n in "甲乙丙丁"]
     lists = {
-        "verbs": _table([("甲案", act("會簽", 1)), ("乙案", act("催辦", 2)), ("丙案", act("撥款", 3))]),
+        "verbs": _table([("甲案", act("會簽", "")), ("乙案", act("催辦", "")), ("丙案", act("撥款", ""))]),
         "quarter": _table([("甲公司", link("a1.pdf", "第1季") + link("a2.pdf", "第2季")), ("乙公司", link("b2.pdf", "第2季")),
                            ("丙公司", link("c1.pdf", "第1季") + link("c2.pdf", "第2季"))]),
         "years": _table([(n, link(f"{y}.pdf", f"{y} 年報")) for n, y in zip(companies, (2023, 2024, 2025))]),
@@ -166,6 +166,14 @@ def site():
         "cards": "<div>" + "".join(f'<a class="card" href="/x/p{i}"><h3>{n}</h3><p>說明{i}</p></a>' for i, n in enumerate(companies, 1)) + "</div>",
         "script": "<ul>" + "".join(f'<li><a class="go" data-id="{i}" href="/nope/{i}">{n}公告</a></li>' for i, n in enumerate(companies, 1)) + """</ul>
             <script>document.querySelectorAll(".go").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); location.href = "/x/p" + a.dataset.id; }))</script>""",
+        "todo": "<table><thead><tr><th>待辦</th><th>名稱</th></tr></thead><tbody>" + "".join(
+            f"""<tr><td><a href="#" onclick="fetch('/delete/{w}', {{method: 'POST'}}); location.href='/f/{i}.pdf'; return false">{w}</a></td><td>{n}</td></tr>"""
+            for i, (w, n) in enumerate(zip(("會簽", "催辦", "撥款", "用印"), companies))) + "</tbody></table>",
+        "news": "<table><thead><tr><th>日期</th><th>公司</th><th>主旨</th></tr></thead><tbody>" + "".join(
+            f'<tr><td>2026-01-0{i}</td><td>{n}</td><td><a href="/x/p{i}">公告{n}董事會決議內容</a></td></tr>' for i, n in enumerate(companies, 1)) + "</tbody></table>",
+        "notes": _table([(n, look(f"n{i}")) for i, n in enumerate(companies, 1)]),
+        "late": _table([(n, look(f"l{i}")) for i, n in enumerate(companies, 1)]),
+        "reports": _table([(n, look(f"q{i}")) for i, n in enumerate(companies, 1)]),
         "sections": _table([(n, look(f"s{i}")) for i, n in enumerate(companies, 1)]),
         "cells": _table([(n, look(f"t{i}")) for i, n in enumerate(companies, 1)]),
         "longer": _table([(n, look(f"r{i}")) for i, n in enumerate(companies, 1)]),
@@ -185,6 +193,12 @@ def site():
         if kind == "t":                                    # 第 4 筆少「電話」、多「備註」，列數一樣
             middle = row("電話", "02") + row("資本額", f"{i}00") if i != 4 else row("資本額", "400") + row("備註", "停業")
             return page(f"<table>{row('編號', which)}{middle}</table>")
+        if kind == "n":                                    # 只有第 1 筆有資本額，其他筆同一列是備註
+            return page(f"<table>{row('編號', which)}{row('資本額', '100') if i == 1 else row('備註', f'停業{i}')}</table>")
+        if kind == "l":                                    # 每頁都只有一個金額，第 4 筆的是前期
+            return page(f"<h3>{'本期' if i != 4 else '前期'}</h3><dl><dt>金額</dt><dd>{i}00</dd></dl>")
+        if kind == "q":                                    # 第 1 筆是第 1 季，其他只有第 2 季
+            return page(f"<h1>財報</h1><a href='/f/q{i}.pdf' download>第{1 if i == 1 else 2}季財報</a>")
         if kind == "r":                                    # 每一筆的列數都不同
             return page(f"<table>{row('編號', which)}{row('資本額', f'{i}00')}{''.join(row(f'董事{n}', '某') for n in range(i))}</table>")
         return page(f"<h1>第{i}份</h1><p id=v>內容{i}</p>")
@@ -539,14 +553,13 @@ def start(user, site, kind, first="tbody tr td"):
 
 
 @pytest.mark.parametrize("kind, css, done", [
-    ("verbs", "tbody button", ["ok", "failed", "failed"]),          # 會簽、催辦、撥款：只按示範的那種
     ("quarter", "tbody a", ["ok", "failed", "ok"]),                 # 乙只有第 2 季，不能拿來當第 1 季
     ("icons", "tbody a i", ["ok", "failed", "ok"]),                 # 沒有字的按鈕看圖示
 ])
 def test_only_the_same_button_is_pressed(user, site, kind, css, done):
     start(user, site, kind).do("add", kind="download").click(css).do("next", "next")
     assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == done, user.now
-    assert site.deleted in ([], ["會簽1"]) and not list(user.tmp.glob("output/試做/*/del*"))
+    assert not list(user.tmp.glob("output/試做/*/del*"))
 
 
 @pytest.mark.parametrize("choice, done", [("any", ["ok", "ok", "ok"]), ("exact", ["ok", "failed", "failed"])])
@@ -560,10 +573,13 @@ def test_buttons_that_differ_only_in_a_number_are_asked(user, site, choice, done
 @pytest.mark.parametrize("kind, first, link", [
     ("same_name", "tbody tr td", "tbody a"),                        # 有兩筆都叫「月報」
     ("cards", "a.card h3", "a.card h3"),                            # 整張卡片就是連結
+    ("news", "tbody tr td", "tbody a"),                             # 日期｜公司｜主旨：點的是主旨
     ("script", "li a", "li a"),                                     # 網站自己處理點擊，連結寫的網址是壞的
 ])
 def test_common_lists_can_be_opened(user, site, kind, first, link):
-    start(user, site, kind, first).do("add", kind="open").click(link).do("add", kind="read").click("#v")
+    start(user, site, kind, first).do("add", kind="open").click(link)
+    assert user.card == "actions", user.now                         # 網址只差編號，一定是名稱，不用問
+    user.do("add", kind="read").click("#v")
     assert [r[1] for r in user.data["preview"]] == ["內容1", "內容2", "內容3"], user.now
     user.do("next", "next", "next")
     assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok"] * 3, user.now
@@ -573,6 +589,8 @@ def test_common_lists_can_be_opened(user, site, kind, first, link):
     ("sections", "dd", "金額", ["100", "200", "300", None]),         # 不能拿「前期」的金額
     ("cells", "tr:nth-child(3) td:nth-child(2)", "資本額", ["100", "200", "300", "400"]),
     ("longer", "tr:nth-child(2) td:nth-child(2)", "資本額", ["100", "200", "300", "400"]),
+    ("notes", "tr:nth-child(2) td:nth-child(2)", "資本額", ["100", None, None, None]),       # 沒有就是沒有，不拿同一列的備註
+    ("late", "dd", "金額", ["100", "200", "300", None]),             # 前幾筆都在「本期」，第 4 筆只有「前期」
 ])
 def test_values_come_from_the_right_place(user, site, kind, css, name, values):
     start(user, site, kind).do("add", kind="open").click("tbody a").do("add", kind="read").click(css)
@@ -580,3 +598,22 @@ def test_values_come_from_the_right_place(user, site, kind, css, name, values):
     user.do("next", "next", "next", "run")
     results = {r.key_values[0]: r for r in user.session.cards.summary.results}
     assert [r.values.get(name) or None for r in results.values()] == values
+
+
+@pytest.mark.parametrize("choice, pressed", [("w0", ["會簽", "催辦", "撥款"]), ("w1", ["會簽"])])
+@pytest.mark.parametrize("kind, css", [("todo", "tbody a"), ("verbs", "tbody button")])
+def test_names_or_actions_is_for_the_user_to_say(user, site, kind, css, choice, pressed):
+    """每一筆寫的是「會簽、催辦、撥款」，在第一欄的連結或最後一欄的按鈕：分不出是名稱還是動作，列出來問，不自己猜。"""
+    start(user, site, kind, "tbody tr td:nth-child(2)").do("add", kind="download").click(css)
+    assert user.now["kind"] == "choices" and "「會簽」、「催辦」、「撥款」" in user.now["text"], user.now
+    assert [o["label"] for o in user.now["options"]] == ["這是各筆的名稱，每一筆都按", "只按寫著「會簽」的"]
+    assert site.deleted == []
+    user.do(choice).do("next", "next")
+    assert user.card == "trial" and site.deleted == pressed, user.now
+
+
+def test_numbers_on_the_opened_page_are_asked(user, site):
+    start(user, site, "reports").do("add", kind="open").click("tbody a").do("add", kind="download").click("a")
+    assert "只要寫著「第1季財報」的" in [o["label"] for o in user.now["options"]], user.now
+    user.do("w1").do("next", "next")
+    assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok", "failed", "failed"], user.now
