@@ -544,7 +544,7 @@
     let el = arg.target;
     if (el && el.nodeType !== 1) el = el.parentElement;
     if (!el) return null;
-    el = el.closest(SELECTOR) || el;
+    if (!arg.exact) el = el.closest(SELECTOR) || el;
     if (arg.token) el.setAttribute("data-webrelay-pick", arg.token);   // 錄製時標記，之後用 pick 找回
     return { item: describe(el), metrics: metrics() };
   }

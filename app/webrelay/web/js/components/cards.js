@@ -144,10 +144,11 @@ function Mover({ name, list, i, onChange }) {
 
 function WhereCard({ id, data, set }) {
   const examples = data.examples || ["", ""];
+  const kinds = [
+    { id: "page", label: "在一個網頁上", hint: "網頁上有清單、表格或一排檔案" },
+    { id: "list", label: "有一份代碼或網址清單", hint: "照清單一筆一筆查，例如基金代碼" }].filter((o) => !data.sources || data.sources.includes(o.id));
   return h("div", { className: "c-body" },
-    h(Pick, { label: "要抓的東西在哪裡", value: data.from, onChange: (from) => set({ from }), options: [
-      { id: "page", label: "在一個網頁上", hint: "網頁上有清單、表格或一排檔案" },
-      { id: "list", label: "有一份代碼或網址清單", hint: "照清單一筆一筆查，例如基金代碼" }] }),
+    kinds.length > 1 ? h(Pick, { label: "要抓的東西在哪裡", value: data.from, onChange: (from) => set({ from }), options: kinds }) : null,
     data.from === "page" ? h("div", { className: "c-body" },
       h(SelectField, { id: `${id}-tab`, label: "從哪個分頁開始", value: data.tab, onChange: (tab) => set({ tab }),
         options: [...(data.tabs || []).map((t) => ({ value: t.id, label: `${t.title}（${t.host}）` })), { value: "url", label: "貼上網址…" }] }),
@@ -272,7 +273,7 @@ function PickCard({ id, data, set, act }) {
   const opsOf = (name) => (fields.find((f) => f.name === name) || { ops: [] }).ops;
   return h("div", { className: "c-body" },
     h(Seg, { label: "要哪幾筆", value: data.mode, onChange: (mode) => set({ mode }), options: [
-      { value: "all", label: "全部" }, { value: "where", label: "照條件" }, { value: "ask", label: "我自己勾" }] }),
+      { value: "all", label: "全部" }, { value: "where", label: "照條件" }, { value: "ask", label: "我自己勾" }].filter((o) => !data.modes || data.modes.includes(o.value)) }),
     data.mode === "where" ? h("div", { className: "c-body" },
       (data.where || []).map((c, i) => h("div", { key: c.id, className: "c-cond", role: "group", "aria-label": `條件 ${i + 1}` },
         h(SelectField, { id: `${id}-f${c.id}`, value: c.field, options: fields.map((f) => f.name), label: i ? null : "欄位", ariaLabel: "欄位",
@@ -318,7 +319,7 @@ function ActionsCard({ data, set, act }) {
       a.inner || a.kind === "read" ? h(Btn, { size: "small", variant: "ghost", onClick: () => act("open", { id: a.id }), "aria-label": `打開「${a.title}」` }, "打開") : null,
       h(More, { label: `「${a.title}」的其他選項`, items: [
         ...(a.inner ? [] : [{ label: "重新指一次", onPick: () => act("point", { id: a.id }) }]),
-        { label: a.optional ? "每一筆都會有" : "有些筆沒有", onPick: () => set({ actions: changed(actions, a.id, { optional: !a.optional }) }) },
+        ...(a.always ? [] : [{ label: a.optional ? "每一筆都會有" : "有些筆沒有", onPick: () => set({ actions: changed(actions, a.id, { optional: !a.optional }) }) }]),
         { label: "刪除", danger: true, onPick: () => act("remove", { id: a.id }) }] })))) : null,
     data.suggest ? h("div", { className: "c-soft c-between" },
       h("span", null, data.suggest.text),
@@ -327,7 +328,7 @@ function ActionsCard({ data, set, act }) {
       h(Label, null, actions.length ? "還要做什麼？" : "點進去之後要做什麼？"),
       h("div", { className: "c-adds" },
         (data.add || []).map((o) => h(Btn, { key: o.id, size: "small", icon: KIND_ICON[o.id], onClick: () => act("add", { kind: o.id }) }, o.label)),
-        h(Btn, { size: "small", variant: "ghost", "aria-expanded": more, onClick: () => setMore(!more) }, "其他…")),
+        (data.more || []).length ? h(Btn, { size: "small", variant: "ghost", "aria-expanded": more, onClick: () => setMore(!more) }, "其他…") : null),
       more ? h("div", { className: "c-list" }, (data.more || []).map((o) => h("button", { key: o.id, type: "button", className: "c-pick", onClick: () => act("add", { kind: o.id }) },
         h("span", { className: "c-row__icon", "aria-hidden": true }, h(Icon, { name: KIND_ICON[o.id] || "cursor", size: 13 })),
         h("span", { className: "c-pick__text" }, h("span", { className: "c-pick__label" }, o.label), h("span", { className: "c-pick__hint" }, o.hint))))) : null));
@@ -369,7 +370,7 @@ function OutputCard({ id, data, set }) {
         h(CheckBox, { id: `${id}-${s.id}-${c.id}`, label: c.name, hint: c.from, checked: c.on,
           onChange: (on) => setSheet(s.id, { columns: changed(s.columns, c.id, { on }) }) }),
         h(Mover, { name: c.name, list: s.columns, i, onChange: (columns) => setSheet(s.id, { columns }) })))) : null)),
-    h("div", null, h(Btn, { size: "small", variant: "ghost", "aria-expanded": other, onClick: () => setOther(!other) }, "其他…")),
+    data.template != null ? h("div", null, h(Btn, { size: "small", variant: "ghost", "aria-expanded": other, onClick: () => setOther(!other) }, "其他…")) : null,
     other ? h(TextField, { id: `${id}-tpl`, label: "用我的樣板", value: data.template, placeholder: "樣板.xlsx",
       hint: "把樣板放進這個流程的資料夾，填檔名就好", onChange: (template) => set({ template }) }) : null);
 }

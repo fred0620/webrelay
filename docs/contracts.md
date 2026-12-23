@@ -189,6 +189,8 @@
 
 `adjust` 和示範一筆的 `steps` 答完就設 `replaced`：結果已經在 `list`、`actions` 裡，要改從那裡再打開。`actions` 的 `open` 帶著原來的內容打開，答完更新同一個動作，順序不變。`remove` 刪掉動作時，它的 `value` 卡片或裡面各層的卡片也設 `replaced`，移出佇列。
 
+刪掉的動作裡包含原來那一則時（例如停在裡面那層，回來把整層刪掉）：原來那一則跟著收掉，不用回去，佇列問完後從最後答的那張照平常往下走。
+
 `waiting` 是 null（引擎正在做事）時不能打開：回錯誤「等這一步做完，再改前面的。」，什麼都不變。
 
 所以除了原來那一則和正在問的那一張，其他卡片都是 `answered: true`，都能按「修改」。
@@ -232,6 +234,8 @@
 | `output` | `filename`（沒有下載時是 null）、`filename_preview`、`vars: ["{公司}"]`、`sheets: [{id, name, on, columns: [{id, name, on, from?}]}]`、`template` |
 | `trial` | `rows: [{text, depth, status: ok／partial／failed／skipped／running, detail?}]`、`notes: [文字]`、`estimate` |
 
+引擎還做不到的選項不要列出來，前端就不會顯示：`where` 的 `sources?: ["page"]`、`pick` 的 `modes?: ["all", "where"]`（沒給就是全部都有）；`output` 的 `template` 是 null 時沒有樣板欄；`actions` 裡 `always: true` 的動作不能設成「有些筆沒有」。`before` 這張也可以整張跳過，`n`、`total` 只算會出現的。`pick.items` 最多列 200 筆，數量看 `counts`。
+
 卡片內容裡的按鈕（不在 `options`）：
 
 | `card` | `option` | `values` |
@@ -255,7 +259,7 @@
 | POST | `/api/flows/<id>/parse` | `{text}`（從 Excel 貼上的 TSV） | `{columns, rows, errors: [{row, column, message}]}` |
 | GET | `/api/dictionary` | — | `{elements: {名稱: Element}, pending: [PendingUpdate], usage: {名稱: [flow id]}}` |
 | POST | `/api/dictionary/pending/<id>` | `{approve: bool}` | `{ok}` |
-| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素）、`{kind: "collect", flow?}`（0.5.0 網頁抓資料；PR 6 才接上，目前只有假伺服器支援）或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
+| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素）、`{kind: "collect", flow?}`（0.5.0 網頁抓資料；`flow` 還沒支援）或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
 | POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |

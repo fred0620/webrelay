@@ -710,6 +710,47 @@ class WebCollectDriver:
         """§2.1：點選的項目可能是哪幾種組合，最可能的在前面。計分在 _web_items.js。"""
         return rank_items_in(self._target_frame(self._active_page(False), frame), yes, no, frame)
 
+    # ---------- 建立流程時用（engine/collect.py） ----------
+
+    def adopt(self) -> None:
+        """從使用者已經開著的分頁開始：把它當成清單頁。"""
+        self._list_page = self._web.page
+        self._detail_page = None
+
+    def on_list(self) -> None:
+        """使用者接下來要點的是清單頁。"""
+        if self._list_page is not None and not self._list_page.is_closed():
+            self._web._page = self._list_page
+
+    def on_detail(self) -> None:
+        """使用者接下來要點的是打開的那一頁。"""
+        if self._detail_page is not None and not self._detail_page.is_closed():
+            self._web._page = self._detail_page
+
+    def title(self) -> str:
+        return self._web.page.title()[:120]
+
+    def has_next_page(self) -> bool:
+        """清單頁上有沒有還能按的「下一頁」。"""
+        return bool(self._web.page.evaluate("""() => [...document.querySelectorAll("a,button")].some((el) =>
+            /^(下一頁|下頁|next|next page|›|»|>)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim())
+            && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getClientRects().length)"""))
+
+    def choices(self, wanted: list[str], unwanted: list[str] | None = None) -> list[ItemSet]:
+        """點到的元素（ref）可能是哪幾種清單，最可能的在前面。"""
+        frame, selector = self._web._frame_for_ref(wanted[0])
+        if any(self._web._ref_frames.get(ref) != selector for ref in [*wanted, *(unwanted or [])]):
+            raise DriverError("這幾個在不同的框架裡，不能算同一份清單")
+        css = [[f'[data-webrelay-ref="{ref}"]' for ref in refs] for refs in (wanted, unwanted or [])]
+        return rank_items_in(frame, *css, selector)
+
+    def describe(self, ref: str, spec: ItemsSpec | None = None, *, work: bool = False) -> dict[str, Any] | None:
+        """使用者點的元素怎麼記。給 spec 時找它在清單的哪一列、列裡的路徑；沒在列裡時 row 是 None、css 從整頁算。"""
+        frame, _ = self._web._frame_for_ref(ref)
+        self._inject(frame)
+        fields = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()} if spec else {}
+        return _eval_json(frame, "args => window.__webrelayCollect.describeTarget(args)", [ref, spec.row if spec else None, fields, work])
+
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
         fields_payload = spec.reads()

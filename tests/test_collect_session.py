@@ -1,0 +1,303 @@
+"""0.5.0 建立「網頁抓資料」：真的瀏覽器走一次（engine/collect.py）。
+
+不開工作執行緒：測試自己扮演使用者，回答用 handle()，點網頁用 click()。
+"""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright")
+
+import webrelay.server as server
+from webrelay.contracts.messages import Answer
+from webrelay.drivers.browser import BrowserHost
+from webrelay.drivers.web import WebDriver
+from webrelay.engine import Engine
+from webrelay.engine.collect import CollectSession
+from webrelay.model.folders import FlowFolderStore, HistoryStore
+from webrelay.outputs.batch import write_batch_table, write_result_workbook
+from webrelay.wiring import make_collector
+
+
+@pytest.fixture(scope="module")
+def demo_url():
+    from werkzeug.serving import make_server
+
+    httpd = make_server("127.0.0.1", 0, server.app, threaded=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}/demo"
+    httpd.shutdown()
+
+
+class User:
+    def __init__(self, tmp: Path, host):
+        self.folders = FlowFolderStore(tmp / "flows", tmp / "state", tmp / "trash", tmp / "settings.json", tmp / "output")
+        self.history = HistoryStore(tmp / "state")
+        self.engine = Engine(None, lambda system: WebDriver(output_dir=tmp / "output", headless=True, host=host), None, tmp / "runs", tmp / "output",
+                             collector=make_collector, folders=self.folders, history=self.history,
+                             table_writer=write_batch_table, result_writer=write_result_workbook)
+        self.events = []
+        self.asked = []
+        self.session = s = CollectSession(self.engine, lambda name, data: self.events.append((name, data)))
+        s.ask_now = lambda text, choices: self.asked.append(text) or choices[0]["id"]
+        s.driver = s.make_driver("web")
+        s.collector = self.engine.collector(s.driver)
+        s.cards.start()
+
+    @property
+    def now(self):
+        return self.session.shown[self.session.state.waiting]
+
+    @property
+    def card(self):
+        return self.now["payload"]["card"] if self.now["kind"] == "card" else self.now["kind"]
+
+    @property
+    def data(self):
+        return self.now["payload"]["data"]
+
+    def send(self, **body):
+        self.session.handle(Answer.from_dict({"message": self.session.state.waiting, **body}))
+        return self
+
+    def edit(self, **values):
+        return self.send(draft=True, values=values)
+
+    def do(self, *options, **values):
+        for option in options:
+            self.send(option=option, values=values)
+        return self
+
+    def click(self, css, nth=0):
+        assert self.now["kind"] == "point", self.now
+        s = self.session
+        s.driver.page.locator(css).nth(nth).click()
+        for _ in range(20):
+            s.guard(s.look)
+            if self.session.state.waiting != s.watching:
+                break
+        return self
+
+    def reopen(self, card):
+        mid = [m["id"] for m in self.session.shown.values() if m["kind"] == "card" and m["payload"]["card"] == card and not m["payload"].get("replaced")][-1]
+        self.session.handle(Answer(message=mid, reopen=True))
+        return self
+
+    def open(self, url):
+        return self.edit(tab="url", url=url).do("next")
+
+
+@pytest.fixture()
+def user(tmp_path):
+    host = BrowserHost(headless=True, root=tmp_path / "browser")
+    u = User(tmp_path, host)
+    u.tmp = tmp_path
+    yield u
+    u.session._close_driver()
+    host.close()
+
+
+def test_download_from_a_page_with_a_list(user, demo_url):
+    """A1 的主要路徑：點一筆 → 清單 → 條件 → 點進去 → 下載 → 試做 → 存起來。"""
+    user.open(f"{demo_url}/02-list.html").click("#doc-body tr td", 1)
+    assert user.card == "list" and user.now["text"] == "找到 5 筆，對嗎？"
+    assert user.session.marks                                      # 網頁上框起來
+    user.do("yes")
+    assert user.card == "pick" and not user.session.marks
+    names = [f["name"] for f in user.data["fields"]]
+    assert "名稱" in names and "項目日期" in names and "日期" not in names       # {日期} 是執行當天，不能同名
+    user.edit(mode="where", where=[{"id": "w1", "field": "名稱", "op": "starts_with", "value": "客戶"}])
+    assert user.data["counts"] == {"in": 2, "out": 3, "unknown": 0}
+    assert [i["text"] for i in user.data["items"] if i["state"] == "in"] == ["客戶訂單彙總表", "客戶對帳通知書"]
+    user.do("next").do("add", kind="open").click("a.open-doc")
+    assert user.card == "actions" and user.now["payload"]["blocked"].startswith("打開之後")
+    user.do("add", kind="download")
+    user.click("#dl-pdf")
+    assert [a["title"] for a in user.data["actions"]] == ["點進去", "下載檔案"] and not user.data["more"]
+    user.do("next")
+    assert user.card == "output" and not user.data["sheets"][0]["on"]
+    user.edit(filename="{名稱}_{沒有}")
+    assert "{沒有}" in user.now["payload"]["blocked"]
+    user.edit(filename="{名稱}_{日期:YYYY}")
+    assert user.data["filename_preview"].startswith("客戶訂單彙總表_20") and user.now["options"][0]["label"] == "先試做 2 筆"
+    user.do("next")
+    assert user.card == "trial", user.now
+    assert [(r["text"], r["status"]) for r in user.data["rows"]] == [("客戶訂單彙總表", "ok"), ("客戶對帳通知書", "ok")], user.data
+    files = sorted(p.name for p in user.tmp.glob("output/試做/*/*.pdf"))
+    assert [f[:7] for f in files] == ["客戶對帳通知書", "客戶訂單彙總表"]
+    user.do("save")
+    assert user.card == "form"
+    user.send(values={"name": "", "group": ""})
+    assert user.card == "form"                                     # 名稱沒填：留在同一題
+    user.send(values={"name": "客戶文件", "group": "每月"})
+    assert user.session.cards.finished
+    entry = next(e for e in user.folders.scan() if e.name == "客戶文件")
+    assert entry.group == "每月" and not entry.broken
+    assert entry.flow.pick.where[0].to_dict() == {"field": "名稱", "op": "starts_with", "value": "客戶"}
+    assert user.history.count(entry.id) == 2
+    # 存好的流程自己再跑一次，結果一樣
+    from webrelay.engine.batch_run import BatchRunner
+    again = BatchRunner(user.session.collector).run(entry.flow, run_id="again", runs_dir=user.tmp / "runs", output_dir=user.tmp / "again")
+    assert (again.status, again.ok, again.failed) == ("done", 2, 0)
+
+
+def test_read_values_from_the_opened_page(user, demo_url):
+    user.open(f"{demo_url}/02-list.html").click("#doc-body tr td", 1).do("yes", "next")
+    user.do("add", kind="open").click("a.doc-link").do("add", kind="read").click("#doc-meta")
+    assert user.card == "value"
+    assert [row[0] for row in user.data["preview"]] == ["客戶訂單彙總表", "月度庫存盤點單", "客戶對帳通知書"]
+    assert len({row[1] for row in user.data["preview"]}) == 3       # 三筆各讀自己的
+    user.edit(name="發布", clean=[{"id": "k", "op": "after", "label": "", "arg": "發布日期"}, {"id": "k2", "op": "date", "label": ""}])
+    assert [row[2] for row in user.data["preview"]] == ["2026-12-01", "2026-12-05", "2026-12-10"]
+    user.do("next")
+    aid = user.data["actions"][1]["id"]
+    user.do("open", id=aid)
+    assert user.data["name"] == "發布" and len(user.data["clean"]) == 2
+    user.edit(name="名稱")
+    assert "已經有了" in user.now["payload"]["blocked"]
+    user.edit(name="發布日").do("next", "next")
+    assert user.card == "output" and user.data["filename"] is None
+    assert [c["name"] for c in user.data["sheets"][0]["columns"] if c["on"]]== ["文件編號", "名稱", "項目日期", "發布日"]      # 每筆都一樣的「操作」與網址不勾
+    user.do("next")
+    assert user.card == "trial" and all("發布日：2026-12-" in r["detail"] for r in user.data["rows"]), user.data
+    user.do("run")
+    done = [m for m in user.session.shown.values() if m["kind"] == "done"][-1]
+    assert "成功 5 筆" in done["text"] and len(done["payload"]["files"]) == 2
+    from openpyxl import load_workbook
+    table = next(p for p in user.tmp.glob("output/網頁抓資料/*/*.xlsx") if p.name != "結果.xlsx")
+    rows = list(load_workbook(table).active.values)
+    assert rows[0][-1] == "發布日" and len(rows) == 6 and str(rows[1][-1]).startswith("2026-12-01")
+
+
+def test_pointing_at_the_wrong_place_says_why_and_asks_again(user, demo_url):
+    user.open(f"{demo_url}/02-list.html").click("h1")
+    assert user.now["kind"] == "point" and "找不到同一種" in user.now["text"]
+    user.click("#doc-body tr td", 1).do("yes", "next").do("add", kind="read").click("#list-summary")
+    assert user.now["kind"] == "point" and "不在清單裡面" in user.now["text"]
+    user.click("#doc-body tr td", 2)
+    assert user.now["kind"] == "point" and "「項目日期」清單裡已經有了" in user.now["text"]
+    user.do("cancel")
+    assert user.card == "actions" and not user.now["payload"]["error"]
+
+
+def test_changing_an_earlier_answer(user, demo_url):
+    """回頭換網頁：清單在新網頁上重讀，之後試做用的是新的。"""
+    user.open(f"{demo_url}/02-list.html").click("#doc-body tr td", 1).do("yes", "next")
+    held = user.session.state.waiting
+    user.reopen("where").edit(url=f"{demo_url}/02-list.html?count=3").do("next")
+    assert user.card == "list" and user.now["text"] == "找到 3 筆，對嗎？" and user.now["payload"]["stale"]
+    user.do("yes")
+    assert user.card == "pick" and user.data["counts"]["in"] == 3
+    user.do("next")
+    assert user.session.state.waiting == held
+    user.do("add", kind="open").click("a.doc-link").do("add", kind="read").click("#doc-title").do("next", "next", "next")
+    assert user.card == "trial" and len(user.data["rows"]) == 3
+    # 試做之後回頭改條件：重新試做
+    user.reopen("pick").edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "is", "value": "月度庫存盤點單"}]).do("next")
+    assert user.card == "trial" and [r["text"] for r in user.data["rows"]] == ["月度庫存盤點單"]
+    # 試做之後再加一個要點的：清單頁會自己重新打開
+    user.reopen("actions").do("add", kind="read").click("#doc-meta")
+    assert user.card == "value"
+
+
+def test_groups_become_a_condition(user, demo_url):
+    user.open(f"{demo_url}/27-weeks.html")
+    user.click("li a", 0)
+    assert user.card == "list"
+    group = next((c for c in user.data["choices"] if "「" in c["label"]), None)
+    assert group, user.data
+    user.edit(chosen=group["id"]).do("yes")
+    assert user.data["mode"] == "where" and user.data["where"][0]["field"] == "組別"
+    assert user.data["counts"]["in"] == group["count"]
+    user.edit(where=[])
+    assert user.data["counts"]["in"] > group["count"]                # 之後可以改成整頁
+
+
+def test_bad_answers_are_refused_on_the_card(user, demo_url):
+    user.edit(url="reports")
+    user.do("next")
+    assert user.card == "where" and "http://" in user.now["payload"]["error"]
+    user.send(option="run", rev={"id": "x", "n": 5})
+    assert user.now["payload"]["error"] and user.now["payload"]["seen"] == {"x": 5}
+    user.open("http://127.0.0.1:9/none")
+    assert user.card == "where" and user.now["payload"]["error"]     # 打不開：留在這張說明
+    user.open(f"{demo_url}/02-list.html").click("#doc-body tr td", 1).do("yes")
+    user.edit(where="壞掉的內容", mode="where")
+    assert user.data["where"] == [] and "還原" in user.now["payload"]["error"]
+    user.edit(mode="where", where=[{"id": "a", "field": "項目日期", "op": "within", "value": "很久"}])
+    assert "3 個月" in user.now["payload"]["blocked"]
+    user.edit(where=[{"id": "a", "field": "項目日期", "op": "within", "value": "100 個月"}])
+    assert user.data["counts"]["in"] == 5
+
+
+def test_removing_open_blocks_what_depends_on_it(user, demo_url):
+    user.open(f"{demo_url}/02-list.html").click("#doc-body tr td", 1).do("yes", "next")
+    user.do("add", kind="open").click("a.doc-link").do("add", kind="download").click("#dl-pdf")
+    user.do("remove", id=user.data["actions"][0]["id"])
+    assert "要打開之後才做得到" in user.now["payload"]["blocked"]
+    user.do("add", kind="open").click("a.doc-link")
+    assert [a["kind"] for a in user.data["actions"]] == ["open", "download"] and not user.now["payload"]["blocked"]
+
+
+def test_start_from_a_tab_that_is_open(user, demo_url):
+    host = user.session.driver._driver._host
+    first = host.fresh_page()
+    first.goto(f"{demo_url}/02-list.html")
+    second = first.context.new_page()
+    host.track(second)
+    second.goto(f"{demo_url}/27-weeks.html")
+    cards = user.session.cards
+    cards.current("where", 0)["data"]["tabs"] = cards.list_tabs()
+    tabs = {t["title"][:4]: t["id"] for t in cards.current("where", 0)["data"]["tabs"]}
+    assert len(tabs) == 2, tabs
+    user.edit(tab=tabs["文件清單"]).do("next").click("#doc-body tr td", 1).do("yes")
+    held = user.session.state.waiting
+    user.reopen("where")
+    assert {t["title"][:4]: t["id"] for t in user.data["tabs"]} == tabs      # 代號不變，沒改就不用重新確認
+    user.do("next")
+    assert user.session.state.waiting == held
+    user.do("next").do("add", kind="open").click("a.doc-link").do("add", kind="read").click("#doc-title").do("next", "next", "next")
+    assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok"] * 3, user.now
+
+
+def test_buttons_that_open_a_new_tab(user, demo_url):
+    user.open(f"{demo_url}/13-newtab-list.html").click("tbody tr td", 0).do("yes", "next")
+    user.do("add", kind="open").click("tbody tr button, tbody tr a")
+    assert user.card == "actions", user.now
+    user.do("add", kind="read").click("h1")
+    assert user.card == "value" and len(user.data["preview"]) == 3
+    user.do("next", "next", "next")
+    assert user.card == "trial" and all(r["status"] == "ok" for r in user.data["rows"]), user.data
+    assert len(user.session.driver._driver._context.pages) <= 3               # 試做完不留一堆分頁
+
+
+def test_wiring_gives_the_plain_web_driver():
+    from webrelay.engine.timing import TimedDriver, Timings
+    from webrelay.wiring import PlacedDriver
+
+    raw = WebDriver.__new__(WebDriver)
+    assert make_collector(TimedDriver(PlacedDriver(raw), Timings()))._web is raw
+
+
+def test_login_then_download_from_the_rows(user, demo_url):
+    """要登入的清單：停下來等，登入後接著做。檔案直接在清單那一列上，不用點進去。"""
+    session = user.session
+
+    def login(text, choices):
+        user.asked.append(text)
+        session.driver.page.click("#login-btn")
+        return choices[0]["id"]
+
+    session.ask_now = login
+    user.open(f"{demo_url}/16-login-list.html")
+    assert "先登入" in user.asked[0]
+    user.click("#course-body a.doc-name").do("yes")
+    user.edit(mode="where", where=[{"id": "a", "field": "名稱" if "名稱" in {f["name"] for f in user.data["fields"]} else user.data["fields"][0]["name"],
+                                    "op": "starts_with", "value": "A"}])
+    assert user.data["counts"]["in"] == 4
+    user.do("next").do("add", kind="download").click("#course-body a.dl-link").do("next", "next")
+    assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok"] * 3, user.now
+    assert sorted(p.name for p in user.tmp.glob("output/試做/*/*.pdf")) == ["doc-01.pdf", "doc-02.pdf", "doc-03.pdf"]

@@ -1,0 +1,1151 @@
+"""0.5.0 建立「網頁抓資料」的引導（docs/specs/0.5.0.md §3，合約在 docs/contracts.md 第 5.1 節）。
+
+- CollectSession 是一次建立：收回答、等使用者在網頁上點、問要馬上回答的問題（登入）。
+- Builder 是每張卡片的內容與下一步。「改前面的卡片」的規則在 cards.py，和假引擎共用。
+
+這一版走得完的是「一個網頁上的清單」：選清單、挑幾筆、下載／抓值／點進去、試做、存起來。
+還沒有的選項不會出現在卡片上（data 的 sources、modes、add、more）。
+"""
+from __future__ import annotations
+
+import json
+import queue
+import re
+import time
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime
+from typing import Any
+
+from ..contracts.batch import (GROUP_FIELD, BatchFlow, Condition, DownloadAction, FieldSpec, Item, ItemSet, ItemsSpec, OnlyNewSpec, OpenAction,
+                               OutputSpec, PickSpec, Problem, ReadAction, StartSpec, TableOutputSpec)
+from ..contracts.driver import DriverError
+from ..contracts.errors import UserError
+from ..contracts.messages import Answer, Mark, SessionState
+from ..contracts.model import Start
+from ..logs import log
+from ..rules.clean import apply_clean, format_value_for_display
+from ..rules.conditions import build_key_text, evaluate_item, evaluate_pick
+from ..rules.dates import parse_date, parse_within
+from ..rules.item_sets import describe, offer
+from ..rules.validate import validate
+from ..rules.variables import expand_filename, extract_vars
+from ..rules.yaml_loader import dump_yaml
+from .batch_run import BatchRunner, commit_trial_history
+from .cards import PRIMARY, CardFlow, opt
+from .session import SessionBase
+from .util import Stopped
+
+TRIAL_ID = "trial0000000"      # 試做還沒有存，用固定的代號；存檔時才給真的
+LATER = "等這一步做完，再改前面的。"
+SHOWN = 200                    # 卡片最多列出幾筆；數量照全部算
+FRAMED = 60                    # 網頁上最多框幾個
+IN_CARD = {"actions": {"add", "open", "remove", "point"}, "pick": {"clear_history"}}
+
+TEXT_OPS = [("contains", "包含"), ("not_contains", "不包含"), ("is", "是"), ("not_is", "不是"), ("starts_with", "開頭是"), ("ends_with", "結尾是")]
+DATE_OPS = [("within", "最近"), ("after", "晚於"), ("before", "早於")]
+NUMBER_OPS = [("gte", "至少"), ("lte", "最多"), ("gt", "大於"), ("lt", "小於")]
+CLEAN = [("digits", "只留數字", None), ("trim", "去掉前後空白", None), ("after", "只留這個字後面的", ""), ("before", "只留這個字前面的", ""),
+         ("number", "當成數字", None), ("date", "當成日期", None)]
+UNITS = {"天": "days", "日": "days", "週": "weeks", "周": "weeks", "星期": "weeks", "個月": "months", "月": "months"}
+FILE_VARS = {"原檔名", "日期", "時間", "日期時間", "序號", "流程名", "檔序", "date", "time"}
+STATUS = {"ok": "ok", "partial": "partial", "failed": "failed", "running": "running"}
+
+
+def options(pairs) -> list[dict]:
+    return [{"value": v, "label": label} for v, label in pairs]
+
+
+def to_within(text: str) -> str:
+    """「3 個月」→「3 months」。看不懂就原樣交回去，由條件判斷說它不對。"""
+    found = re.fullmatch(r"\s*(\d+)\s*(\S+?)\s*", text)
+    return f"{found[1]} {UNITS[found[2]]}" if found and found[2] in UNITS else text
+
+
+def from_within(text: str) -> str:
+    amount = parse_within(text)
+    return f"{amount[0]} {dict(day='天', week='週', month='個月')[amount[1]]}" if amount else str(text)
+
+
+class Builder(CardFlow):
+    numbers = {"where": 1, "list": 2, "pick": 3, "actions": 4, "value": 4, "output": 5, "trial": 6}
+    total = 6
+
+    def __init__(self, session: "CollectSession") -> None:
+        super().__init__(session.id)
+        self.session = session
+        self.tab_ids: dict[tuple, str] = {}                # 分頁 → 固定的代號，重新列一次也不變
+        self.tab_keys: dict[str, str] = {}                 # 代號 → 驅動給的鑰匙，用一次就失效
+        self.opened: tuple | None = None                   # 目前打開的是哪一個來源
+        self.url = ""
+        self.title_text = ""
+        self.stale_page = False                            # 試做過，清單頁要重新打開
+        self.detail: str | None = None                     # 正停在某一筆打開的頁面（怎麼打開的）
+        self.wanted: list[tuple[str, str]] = []            # 點過的例子：(ref, 文字)
+        self.sets: dict[str, ItemSet] = {}
+        self.set_count = 0
+        self.spec: ItemsSpec | None = None
+        self.items: list[Item] = []
+        self.specs: dict[str, Any] = {}                    # 動作 id → OpenAction／DownloadAction／抓值的來源
+        self.inside: set[str] = set()                      # 哪些動作要打開之後才做得到
+        self.picked = None                                 # 使用者剛點的元素
+        self.source_of_value: dict | None = None
+        self.summary = None                                # 最近一次執行的結果
+        self.snapshots: list[dict] = []
+        self.finished = False
+
+    @property
+    def web(self):
+        return self.session.collector
+
+    def emit(self, name: str, data: Any) -> None:
+        self.session.show(name, data)
+
+    def view(self) -> str:
+        return self.session.state.view
+
+    def level_name(self, depth: int) -> str:
+        return "項目"
+
+    # ---------- 開始與下一步 ----------
+
+    def start(self) -> None:
+        self.state("running")
+        self.say("把要做的事做一次給我看，我會照著做完全部。")
+        tabs = self.list_tabs()
+        self.ask("where", 0, "要抓的東西在哪裡？", [opt("next", "下一步", PRIMARY)],
+                 {"from": "page", "sources": ["page"], "tabs": tabs, "tab": tabs[0]["id"] if tabs else "url", "url": ""})
+
+    def list_tabs(self) -> list[dict]:
+        out, seen = [], {}
+        self.tab_keys = {}
+        for tab in self.session.driver.list_tabs():
+            place = (tab["title"], tab["host"])
+            seen[place] = seen.get(place, 0) + 1
+            tid = self.tab_ids.setdefault((*place, seen[place]), f"t{len(self.tab_ids) + 1}")
+            self.tab_keys[tid] = tab["id"]
+            out.append({"id": tid, "title": tab["title"] or tab["host"], "host": tab["host"]})
+        return out
+
+    def open_again(self, card: dict) -> None:
+        if card["name"] == "where":
+            card["data"]["tabs"] = self.list_tabs()
+        super().open_again(card)
+
+    def leave(self, card: dict, option: str) -> str | None:
+        name, data = card["name"], card["data"]
+        if name == "where" and option == "next":
+            with self.session.busy(self):
+                self.open_page(data)
+        if name == "list" and option == "yes":
+            with self.session.busy(self):
+                self.use_set(self.sets[data["chosen"]])
+        return None
+
+    def advance(self, card: dict, option: str) -> None:
+        name = card["name"]
+        if name == "where":
+            self.point("list", "請在網頁上點其中一筆，例如清單裡的一個名稱。")
+        elif name == "list" and option == "more":
+            self.point("list", "請再點一個也要的。" if self.wanted else "網頁重新打開過了，請重新點一筆。", "more")
+        elif name == "list":
+            self.ask_pick()
+        elif name == "pick":
+            self.ask_actions()
+        elif name == "value":
+            self.save_value(card)
+            self.ask_actions()
+        elif name == "actions":
+            self.ask_output()
+        elif name == "output":
+            if self.held:
+                self.changed = True
+                self.resume()
+            else:
+                self.trial()
+        elif name == "trial" and option == "save":
+            self.ask_save()
+        elif name == "trial":
+            self.run_all()
+
+    def replied(self, tag: str, extra: Any, asker: dict | None, option: str | None, body: dict) -> None:
+        if option == "cancel":
+            self.return_to(asker)
+        elif tag == "list":
+            self.found_list(more=extra == "more")
+        elif tag == "again":
+            self.point_value(self.latest(extra) or extra)
+        elif tag == "action":
+            self.add_pointed(extra)
+        elif tag == "repoint":
+            self.point_action(extra, asker)
+        elif tag == "save":
+            self.save(body.get("values") or {})
+        elif tag == "keep":
+            if option == "save":
+                self.ask_save()
+            else:
+                self.end("這次的流程沒有存。")
+
+    def return_to(self, asker: dict | None, error: str | None = None) -> None:
+        """回到問這件事的那張卡片。"""
+        card = asker and (self.latest(asker) or asker)
+        if not card:
+            self.say(error or "")
+            return
+        card["payload"]["error"] = error
+        self.ask_again(card) if "before" in card else self.reask(card)
+
+    def failed(self, text: str) -> None:
+        """做到一半不行：收掉問到一半的訊息，回到上一張卡片說明原因。"""
+        now = self.waiting
+        if now in self.pointing:
+            asker = self.pointing.pop(now)[2]
+            self.put(dict(self.messages[now], answered=True))
+            self.return_to(asker, text)
+        elif now is None:
+            self.return_to(self.asker, text)
+        else:
+            card = self.cards.get(now)
+            if card:
+                card["payload"]["error"] = text
+                self.put(card["message"])
+                self.state("waiting")
+            else:
+                self.say(text)
+
+    # ---------- 1 資料在哪裡 ----------
+
+    def compute_where(self, payload, data, card) -> None:
+        tab = next((t for t in data["tabs"] if t["id"] == data["tab"]), None)
+        payload["summary"] = tab["title"] if tab else data["url"] or "貼上網址"
+        if data["tab"] == "url":
+            if not re.match(r"https?://[^/\s]+", str(data["url"]).strip()):
+                payload["blocked"] = "請貼上 http:// 或 https:// 開頭的網址。"
+        elif not tab:
+            payload["blocked"] = "這個分頁已經關掉了，請選別的。"
+
+    def open_page(self, data: dict) -> None:
+        source = (data["tab"], data["url"].strip() if data["tab"] == "url" else "")
+        if source == self.opened and not self.stale_page:
+            return
+        self.leave_detail()
+        driver = self.session.driver
+        if data["tab"] == "url":
+            driver.open(Start(system="web", url=source[1]))
+            url = source[1]
+        else:
+            if data["tab"] not in self.tab_keys:
+                data["tabs"] = self.list_tabs()
+            key = self.tab_keys.pop(data["tab"], None)
+            if key is None:
+                raise UserError("這個分頁已經關掉了，請選別的。")
+            url = driver.select_tab(key)
+        self.web.adopt()
+        self.session.login()
+        self.opened, self.url, self.stale_page = source, url, False
+        self.title_text = next((t["title"] for t in data["tabs"] if t["id"] == data["tab"]), "") or self.web.title()
+        self.wanted = []
+        if self.spec:                                      # 換了網頁：照原來的清單在新網頁上再找一次
+            self.collect()
+            for card in self.cards.values():
+                if card["name"] == "list" and not card["payload"].get("replaced"):
+                    data = card["data"]
+                    data["choices"] = [dict(c, count=len(self.items), sample=self.names(3)) for c in data["choices"] if c["id"] == data["chosen"]]
+
+    def ensure_list(self) -> None:
+        """清單頁在眼前，而且是剛讀過的。"""
+        self.leave_detail()
+        if self.stale_page:
+            self.web.open_url(self.url)
+            self.session.login()
+            self.stale_page, self.wanted = False, []
+            if self.spec:
+                self.collect()
+        self.web.on_list()
+
+    def leave_detail(self) -> None:
+        if self.detail:
+            then, self.detail = self.detail, None
+            self.web.close_item(then)
+            self.web.on_list()
+
+    # ---------- 等使用者在網頁上點 ----------
+
+    def pick_soon(self, mid: str) -> None:
+        tag, extra = self.pointing[mid][:2]
+        with self.session.busy(self):
+            if tag == "list":
+                self.ensure_list()
+            else:
+                self.show_item(before=extra if tag == "repoint" else (extra or {}).get("action") if tag == "again" else None)
+        self.session.watch(mid)
+
+    def pointed(self, mid: str, element) -> None:
+        self.picked = element
+        tag, extra, asker, _ = self.pointing[mid]
+        self.pointing[mid] = (tag, extra, asker, f"點了「{(element.label or element.cues.text or '這裡')[:30]}」")
+        try:
+            self.answer({"message": mid, "option": "picked"})
+        except (DriverError, UserError) as exc:
+            if self.waiting is not None:
+                raise
+            self.asker = asker                             # 點錯地方：說明原因，留在同一題再點一次
+            self.point(tag, str(exc) or "看不出你點的是什麼，請再點一次。", extra)
+
+    # ---------- 2 清單 ----------
+
+    def found_list(self, more: bool) -> None:
+        if not self.picked.ref:
+            raise UserError("看不出你點的是什麼，請再點一次。")
+        one = (self.picked.ref, (self.picked.label or self.picked.cues.text or "")[:80])
+        wanted = [*self.wanted, one] if more else [one]
+        sets = self.web.choices([ref for ref, _ in wanted])
+        found = offer(sets)
+        if not found.choices:
+            raise UserError(f"{found.question}。")
+        self.wanted = wanted
+        choices, chosen = [], ""
+        for text, option in found.choices:
+            self.set_count += 1
+            sid = f"s{self.set_count}"
+            self.sets[sid] = option
+            label, _, hint = text.partition("（")
+            choices.append({"id": sid, "label": re.sub(r"(，?共 | ?的 )\d+ 個$", "", label), "count": option.count,
+                            "sample": [t[:40] for t in option.sample[:3]], **({"hint": hint.rstrip("）")} if hint else {})})
+            if option is found.preselected:
+                chosen = sid
+        self.ask("list", 0, "", [opt("yes", "對", PRIMARY), opt("more", "再點一個也要的")],
+                 {"label": "項目", "choices": choices, "chosen": chosen}, title="清單", edit=False)
+        if self.web.has_next_page() and not more:
+            self.say("這份清單好像不只一頁。目前只會做這一頁的項目。")
+
+    def compute_list(self, payload, data, card) -> None:
+        now = next((c for c in data["choices"] if c["id"] == data["chosen"]), None)
+        payload["summary"] = f"{now['label']}，{now['count']} 筆" if now else "還沒選"
+        payload["blocked"] = "請選一種。" if not now else None if now["count"] else "這個網頁上找不到這份清單，請按「再點一個也要的」重新點。"
+        text = f"找到 {now['count']} 筆，對嗎？" if now else "有幾種可能，你要哪一種？"
+        if card.get("message"):
+            card["message"]["text"] = text
+        else:
+            payload["text"] = text
+
+    def use_set(self, chosen: ItemSet) -> None:
+        self.ensure_list()
+        spec = chosen.items([text for _, text in self.wanted])
+        # 清單的「日期」和檔名的 {日期}（執行當天）會混在一起，所以改叫「項目日期」
+        names = {k: k if k not in FILE_VARS else next(n for n in (f"項目{k}", f"項目{k}2") if n not in spec.fields) for k in spec.fields}
+        spec.fields = {names[k]: v for k, v in spec.fields.items()}
+        spec.key = [names.get(k, k) for k in spec.key]
+        self.base = [{**c.to_dict(), "field": names.get(c.field, c.field)} for c in chosen.where]
+        self.spec = spec
+        self.collect()
+        if not self.items:
+            raise UserError("現在讀不到這份清單，請重新點一筆。")
+
+    def collect(self) -> None:
+        self.items = []
+        for batch in self.web.collect(self.spec):
+            for raw in batch.rows:
+                keys = [str(raw.get(k, "")) for k in (self.spec.key or raw)]
+                self.items.append(Item(len(self.items), dict(raw), build_key_text(keys), keys, page_url=batch.page_url, page=batch.page,
+                                       row_ref=len(self.items)))
+
+    def name_fields(self) -> list[str]:
+        """卡片上怎麼稱呼一筆：每筆不同的文字，有連結的優先。"""
+        fields = [k for k, v in self.spec.fields.items() if v.attr not in ("href", "src")] or list(self.spec.fields)
+        good = [k for k in fields if len({i.raw.get(k, "") for i in self.items}) > len(self.items) / 2 and self.spec.fields[k].type == "text"]
+        links = {v.css for v in self.spec.fields.values() if v.attr == "href"}
+        good.sort(key=lambda k: self.spec.fields[k].css not in links)       # 本身就是連結的通常是名稱，不是編號
+        return good[:1] + [k for k in fields if k not in good[:1]]
+
+    def name_of(self, item: Item) -> str:
+        return next((text for k in self.name_fields() if (text := " ".join(item.raw.get(k, "").split()))), item.key_values[0] if item.key_values else "")[:80]
+
+    def names(self, n: int) -> list[str]:
+        return [self.name_of(i) for i in self.items[:n]]
+
+    def frame_items(self) -> None:
+        """把目前選的那一種在網頁上框起來。"""
+        card = self.cards.get(self.waiting)
+        chosen = card and card["name"] == "list" and not self.stale_page and self.sets.get(card["data"]["chosen"])
+        marks = []
+        if chosen:
+            try:
+                found = self.session.driver.items_in_set(chosen.saved())
+                marks = [Mark(id=f"i{n}", kind="box", box=tuple(e.box), text=str(n)) for n, e in enumerate(found[:FRAMED], 1) if e.box]
+            except DriverError:
+                pass                                       # 框不出來不影響選擇，數量與名稱卡片上都有
+        self.session.set_marks(marks)
+
+    # ---------- 3 要哪幾筆 ----------
+
+    def pick_fields(self) -> list[dict]:
+        ops = {"date": DATE_OPS, "number": NUMBER_OPS, "integer": NUMBER_OPS}
+        fields = [{"name": k, "ops": options(ops.get(v.type, TEXT_OPS))} for k, v in self.spec.fields.items()]
+        if self.spec.group:
+            fields.insert(0, {"name": GROUP_FIELD, "ops": options(TEXT_OPS)})
+        return fields
+
+    def ask_pick(self) -> None:
+        self.ask("pick", 0, "要哪幾筆？", [opt("next", "下一步", PRIMARY)], self.pick_data(None), title="要哪幾筆")
+
+    def pick_data(self, old: dict | None) -> dict:
+        fields = self.pick_fields()
+        names = {f["name"] for f in fields}
+        where = [w for w in old["where"] if w["field"] in names] if old else []
+        for n, c in enumerate(self.base):                  # 選清單時的「只要這一組、只要 PDF」就是條件，之後可以改
+            if not any((w["field"], w["op"]) == (c["field"], c["op"]) for w in where):
+                where.append({"id": f"b{n}", "field": c["field"], "op": c["op"], "value": str(c["value"])})
+        keys = self.key_options()
+        data = {"modes": ["all", "where"], "mode": "where" if where else "all", "fields": fields, "where": where, "counts": {}, "items": [],
+                "only_new": False, "retry_failed": True, "history": 0, "note": "還沒有紀錄，第一次會全部做",
+                "identify": {"value": keys[0]["value"], "options": keys, "note": ""}}
+        if old:
+            data.update(only_new=old["only_new"], retry_failed=old["retry_failed"])
+            if old["identify"]["value"] in {k["value"] for k in keys}:
+                data["identify"]["value"] = old["identify"]["value"]
+        return data
+
+    def key_options(self) -> list[dict]:
+        own = json.dumps(self.spec.key, ensure_ascii=False)
+        out = [{"value": own, "label": "、".join(self.spec.key) or "整列的內容"}]
+        for name in self.spec.fields:
+            value = json.dumps([name], ensure_ascii=False)
+            if value != own:
+                out.append({"value": value, "label": name})
+        return out
+
+    def pick_items(self, depth: int = 0) -> list[dict]:
+        return []                                          # compute_pick 會整份重算
+
+    def renew(self, card: dict) -> None:
+        if card["name"] == "pick":
+            card["data"].update(self.pick_data(card["data"]))
+        if card["name"] == "output":
+            self.renew_output(card["data"])
+
+    def pick_spec(self, data: dict) -> PickSpec:
+        where = []
+        if data["mode"] == "where":
+            for c in data["where"]:
+                value = str(c["value"]).strip()
+                where.append(Condition(c["field"], c["op"], to_within(value) if c["op"] == "within" else value))
+        return PickSpec(mode="rules" if where else "all", where=where,
+                        only_new=OnlyNewSpec(retry_failed=bool(data["retry_failed"])) if data["only_new"] else None)
+
+    def flow_for(self, data: dict) -> BatchFlow:
+        spec = deepcopy(self.spec)
+        spec.key = json.loads(data["identify"]["value"]) if data["identify"]["value"] in {o["value"] for o in data["identify"]["options"]} else spec.key
+        return BatchFlow(id=TRIAL_ID, items=spec, pick=self.pick_spec(data))
+
+    def compute_pick(self, payload, data, card) -> None:
+        flow = self.flow_for(data)
+        flow.pick.only_new = None
+        result = evaluate_pick(self.items, flow)
+        groups = [("in", result.selected), ("out", result.excluded), ("unknown", result.undecided)]
+        data["counts"] = {state: len(rows) for state, rows in groups}
+        fields = self.name_fields()
+        data["items"] = [{"id": str(e.item.index), "text": self.name_of(e.item), "state": state,
+                          "meta": e.reason if state == "unknown" else next((v for k in fields[1:] if (v := " ".join(e.item.raw.get(k, "").split())[:60])
+                                                                            and v != self.name_of(e.item)), "")}
+                         for state, rows in groups for e in rows[:SHOWN]]
+        chosen = len(result.selected)
+        payload["summary"] = f"全部 {chosen} 筆" if data["mode"] == "all" else f"{len(self.items)} 筆中要 {chosen} 筆"
+        if data["only_new"]:
+            payload["summary"] += "，只做新增的"
+        same = result.duplicate_count
+        data["identify"]["note"] = f"有 {same} 筆的內容一樣，只會做第一筆" if same else f"有 {result.empty_key_count} 筆是空白的" if result.empty_key_count else "沒有重複，也沒有空白"
+        payload["blocked"] = self.pick_problem(data) or (None if chosen else "沒有符合的項目。")
+
+    def pick_problem(self, data: dict) -> str | None:
+        if data["mode"] != "where":
+            return None
+        types = {k: v.type for k, v in self.spec.fields.items()}
+        for c in data["where"]:
+            value = str(c["value"]).strip()
+            if not value:
+                return "條件的內容還沒填。"
+            if c["op"] == "within" and not parse_within(to_within(value)):
+                return "「最近」要寫成「7 天」「2 週」或「3 個月」。"
+            if c["op"] in ("after", "before") and not parse_date(value):
+                return "日期請寫成 2026-12-23 這樣。"
+            if types.get(c["field"]) in ("number", "integer") and apply_clean(value, [], "number")[1]:
+                return f"「{c['field']}」的條件請填數字。"
+        return None
+
+    def chosen_items(self) -> list[Item]:
+        data = self.current("pick", 0)["data"]
+        flow = self.flow_for(data)
+        flow.pick.only_new = None
+        return [self.items[e.item.index] for e in evaluate_pick(self.items, flow).selected]
+
+    # ---------- 4 每一筆要做什麼 ----------
+
+    def open_action(self, before: str | None = None) -> tuple[str, OpenAction] | None:
+        """要先點進去嗎。before：只看排在這個動作前面的。"""
+        for action in self.actions[0]:
+            if action["id"] == before:
+                return None
+            if action["kind"] == "open":
+                return action["id"], self.specs[action["id"]]
+        return None
+
+    def show_item(self, before: str | None = None) -> None:
+        """準備好讓使用者點的那一頁：清單頁，或第一筆打開的頁面。"""
+        self.ensure_list()
+        found = self.open_action(before)
+        if found:
+            self.open_item(self.chosen_items()[0], found[1])
+
+    def open_item(self, item: Item, action: OpenAction) -> None:
+        self.leave_detail()
+        self.web.on_list()
+        then = self.web.open_item(item, action)
+        if then == "none":
+            raise UserError("點了以後沒有打開新的一頁，請點別的連結。")
+        self.detail = action.then = then
+        self.web.on_detail()
+        self.session.login()
+
+    def ask_actions(self) -> None:
+        first = self.chosen_items()
+        self.ask("actions", 0, "每一筆要做什麼？", [opt("next", "下一步", PRIMARY)], {
+            "item": self.name_of(first[0]) if first else "", "actions": self.actions[0],
+            "add": [{"id": "download", "label": "下載檔案"}, {"id": "read", "label": "抓一個值"}],
+            "more": []}, title="每一筆要做的事")
+
+    def compute_actions(self, payload, data, card) -> None:
+        stored = {a["id"]: a for a in self.actions[0]}
+        wanted = {a["id"]: a for a in data["actions"] if a.get("id") in stored}
+        for aid, action in stored.items():                 # 畫面只能改「有些筆沒有」；順序與內容以引擎為準
+            if aid in wanted and not action.get("always"):
+                action["optional"] = bool(wanted[aid].get("optional"))
+                self.specs[aid].optional = action["optional"]
+        self.specs = {aid: spec for aid, spec in self.specs.items() if aid in stored}
+        data["actions"] = self.actions[0]
+        opened = self.open_action()
+        data["more"] = [] if opened else [{"id": "open", "label": "先點進去", "hint": "打開這一筆，再決定要做什麼"}]
+        lost = None if opened else next((a for a in self.actions[0] if a["id"] in self.inside), None)
+        payload["summary"] = "、".join(a["title"] for a in data["actions"]) or "還沒有"
+        work = any(a["kind"] != "open" for a in data["actions"])
+        payload["blocked"] = None if work else "打開之後還要做什麼？請再加一件事。" if data["actions"] else "請先選一件要做的事。"
+        if lost:
+            payload["blocked"] = f"「{lost['title']}」要打開之後才做得到。請刪掉它，或在「其他…」加回「先點進去」。"
+
+    ASKS = {"download": "請在網頁上按你要下載的檔案。", "read": "請點你要抓的值。", "open": "請點要打開的連結。"}
+
+    def action_step(self, card: dict, option: str, values: dict) -> str | None:
+        action = next((a for a in self.actions[0] if a["id"] == values.get("id")), None)
+        if option == "add":
+            kind = values.get("kind")
+            if kind not in {o["id"] for o in [*card["data"]["add"], *card["data"]["more"]]}:
+                return "這個選項現在不能用。"
+            self.finish(card)
+            self.point("action", self.ASKS[kind], kind)
+        elif not action or option == "suggest":
+            return "這個動作已經不在了。"
+        elif option == "point":
+            self.finish(card)
+            self.point("repoint", self.ASKS[action["kind"]], action["id"])
+        elif action["kind"] == "read":
+            self.finish(card)
+            self.ask_value(deepcopy(self.specs[action["id"]]["data"]), self.specs[action["id"]], action["id"])
+        else:
+            return "這個動作沒有可以打開的內容，要改請按「重新指一次」。"
+        return None
+
+    def target(self, kind: str) -> dict:
+        """使用者點的元素怎麼記。點錯地方就說明。"""
+        if not self.picked.ref:
+            raise UserError("點了之後網頁換掉了，請再試一次。")
+        info = self.web.describe(self.picked.ref, None if self.detail else self.spec, work=kind != "read")
+        if not info or info["css"] is None:
+            raise UserError("這個地方沒有辦法記住，請點旁邊的文字或連結。")
+        if not self.detail and info["row"] is None:
+            raise UserError("你點的不在清單裡面。請點某一筆那一列裡的東西；要點別頁的內容，請先選「先點進去」。")
+        return info
+
+    def build_action(self, kind: str) -> tuple[Any, str, str | None]:
+        info = self.target(kind)
+        text = info["text"] or info["name"]
+        by_field = None if self.detail else info["href_field"]
+        if kind == "open":
+            action = OpenAction(field=by_field) if by_field else OpenAction(css=info["css"])
+            self.open_item(self.chosen_items()[0], action)      # 先打開一次：知道是新分頁還是同一頁
+            return action, "點進去", "點每一筆自己的連結"
+        if not info["css"] and not by_field:
+            raise UserError("請點檔案的連結或按鈕，不要點整列。")
+        action = DownloadAction(css=info["css"] or None, field=None if info["css"] else by_field)
+        return action, "下載檔案", f"按「{text}」" if text and self.detail else "按每一筆自己的檔案"
+
+    def add_pointed(self, kind: str) -> None:
+        if kind == "read":
+            self.source_of_value = self.read_source()
+            self.ask_value(self.value_data(), self.source_of_value, None)
+            return
+        with self.session.busy(self):
+            spec, title, detail = self.build_action(kind)
+        aid = self.new_id()
+        self.specs[aid] = spec
+        action = {"id": aid, "kind": kind, "title": title, "detail": detail, "optional": False}
+        if kind == "open":
+            action["always"] = True
+        at = len(self.actions[0])
+        if kind == "open":                                 # 打開之後才做的事要排在後面
+            at = next((n for n, a in enumerate(self.actions[0]) if a["id"] in self.inside), at)
+        elif self.detail:
+            self.inside.add(aid)
+        self.actions[0] = [*self.actions[0][:at], action, *self.actions[0][at:]]
+        self.ask_actions()
+
+    def new_id(self) -> str:
+        self.seq += 1
+        return f"a{self.seq}"
+
+    def point_action(self, aid: str, asker: dict | None) -> None:
+        action = next(a for a in self.actions[0] if a["id"] == aid)
+        with self.session.busy(self):
+            if action["kind"] == "read":
+                source = self.read_source()
+                source["data"] = self.specs[aid]["data"]
+                self.specs[aid] = source
+                card = next((c for c in self.cards.values() if c.get("action") == aid and not c["payload"].get("replaced")), None)
+                if card:
+                    card["source"] = source
+                    self.refresh(card["message"]["id"])
+                action["detail"] = self.example(source)
+            else:
+                spec, _, action["detail"] = self.build_action(action["kind"])
+                if hasattr(spec, "optional"):
+                    spec.optional = action["optional"]
+                self.specs[aid] = spec
+        self.return_to(asker)
+
+    # ---------- 抓一個值 ----------
+
+    def read_source(self) -> dict:
+        info = self.target("read")
+        if not self.detail and info["text_field"]:
+            raise UserError(f"「{info['text_field']}」清單裡已經有了，交出 Excel 時直接勾選就好。")
+        if not info["css"]:
+            raise UserError("請點要抓的那個字，不要點整列。")
+        source = {"css": info["css"], "name": info["name"], "detail": bool(self.detail), "data": None}
+        with self.session.busy(self):
+            source["raw"] = self.samples(source)
+        return source
+
+    def samples(self, source: dict) -> list[tuple[str, str]]:
+        """前三筆各讀一次，使用者才看得出整理得對不對。"""
+        field = {"值": FieldSpec(css=source["css"])}
+        found, out = self.open_action(), []
+        for item in self.chosen_items()[:3]:
+            if source["detail"]:
+                self.open_item(item, found[1])
+            read = self.web.read_fields(field, on_detail=source["detail"], item=None if source["detail"] else item)
+            out.append((self.name_of(item), read.get("值", "")))
+        self.leave_detail()
+        return out
+
+    def value_data(self) -> dict:
+        used = {*self.spec.fields, *(s["data"]["name"] for s in self.specs.values() if isinstance(s, dict) and s["data"]), GROUP_FIELD, *FILE_VARS}
+        base = name = re.sub(r"[{}]", "", self.source_of_value["name"]).strip() or "值"
+        n = 1
+        while name in used:
+            n += 1
+            name = f"{base}{n}"
+        return {"name": name, "clean": [], "ops": [{"value": v, "label": label, **({"arg": arg} if arg is not None else {})} for v, label, arg in CLEAN], "preview": []}
+
+    def ask_value(self, data: dict, source: dict, action: str | None) -> None:
+        self.source_of_value = source
+        self.ask("value", 0, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], data, title="抓一個值", action=action)
+
+    def point_value(self, card: dict) -> None:
+        source = self.read_source()
+        source["data"] = card["source"]["data"]
+        card["source"] = source
+        self.return_to(card)
+
+    @staticmethod
+    def field_spec(source: dict, data: dict) -> FieldSpec:
+        clean, kind = [], "text"
+        for step in data["clean"]:
+            if step["op"] in ("number", "date"):
+                kind = step["op"]
+            else:
+                clean.append(step["op"] if step.get("arg") is None else {step["op"]: step["arg"]})
+        return FieldSpec(css=source["css"], type=kind, clean=clean)
+
+    def compute_value(self, payload, data, card) -> None:
+        source = card.setdefault("source", self.source_of_value)
+        spec = self.field_spec(source, data)
+        data["preview"], bad = [], 0
+        for name, raw in source["raw"]:
+            value, flagged, _ = apply_clean(raw, spec.clean, spec.type, field_name=data["name"])
+            bad += flagged
+            data["preview"].append([name, " ".join(raw.split())[:80] or "（空白）", "整理不出來" if flagged else format_value_for_display(value)[:80]])
+        name = str(data["name"]).strip()
+        payload["summary"] = f"{name}：{data['preview'][0][2]}" if data["preview"] else name
+        others = {*self.spec.fields, GROUP_FIELD, *FILE_VARS, *(s["data"]["name"] for aid, s in self.specs.items() if isinstance(s, dict) and s["data"] and aid != card.get("action"))}
+        if not name:
+            payload["blocked"] = "請給這個欄位一個名稱。"
+        elif name in others:
+            payload["blocked"] = f"「{name}」已經有了，請換一個名稱。"
+        elif re.search(r"[{}:]", name):
+            payload["blocked"] = "名稱裡不能有 {、} 或 : 。"
+        elif any(s["op"] in ("after", "before") and not s.get("arg") for s in data["clean"]):
+            payload["blocked"] = "整理方式要填是哪個字。"
+        elif bad and bad == len(source["raw"]):
+            payload["blocked"] = "這樣整理之後，每一筆都沒有值。"
+
+    def example(self, source: dict) -> str:
+        value = next((raw for _, raw in source["raw"] if raw.strip()), "")
+        return f"例如 {' '.join(value.split())[:30]}" if value else "前幾筆都是空白"
+
+    def value_action(self, card: dict) -> dict:
+        card["source"]["data"] = deepcopy(card["data"])
+        return {"kind": "read", "title": f"抓「{card['data']['name'].strip()}」", "detail": self.example(card["source"]), "always": True}
+
+    def save_value(self, card: dict) -> None:
+        if card.get("action"):
+            self.specs[card["action"]] = card["source"]
+            self.update_action(card)
+            return
+        action = {"id": self.new_id(), **self.value_action(card), "optional": False}
+        self.specs[action["id"]] = card["source"]
+        card["action"] = action["id"]
+        if card["source"]["detail"]:
+            self.inside.add(action["id"])
+        self.actions[0] = [*self.actions[0], action]
+
+    # ---------- 5 交出什麼 ----------
+
+    def columns(self) -> list[dict]:
+        own = [GROUP_FIELD] if self.spec.group else []
+        links = {k for k, v in self.spec.fields.items() if v.attr in ("href", "src")}
+        reads = [self.specs[a["id"]]["data"]["name"].strip() for a in self.actions[0] if a["kind"] == "read"]
+        same = {k for k in self.spec.fields if len(self.items) > 1 and len({i.raw.get(k, "") for i in self.items}) == 1}      # 每筆都寫「檢視」的欄
+        return [*({"id": k, "name": k, "on": k not in links | same, "from": "網址" if k in links else "清單"} for k in [*own, *self.spec.fields]),
+                *({"id": k, "name": k, "on": True, "from": "每一筆抓的"} for k in reads)]
+
+    def ask_output(self) -> None:
+        if self.current("output", 0):                      # 走過一次了：留著選過的
+            data = deepcopy(self.current("output", 0)["data"])
+        else:
+            data = {"filename": None, "filename_preview": "", "vars": [], "sheets": [], "template": None}
+        self.renew_output(data)
+        count = min(3, len(self.chosen_items()))
+        self.ask("output", 0, "要交出什麼？", [opt("next", f"先試做 {count} 筆", PRIMARY)], data)
+
+    def renew_output(self, data: dict) -> None:
+        columns = self.columns()
+        files = any(a["kind"] == "download" for a in self.actions[0])
+        reads = any(a["kind"] == "read" for a in self.actions[0])
+        data["vars"] = [f"{{{v}}}" for v in ("原檔名", "日期", "序號")] + [f"{{{c['name']}}}" for c in columns if c["from"] != "網址"]
+        data["filename"] = (data["filename"] or "{原檔名}") if files else None
+        old = data["sheets"][0] if data["sheets"] else None
+        if old:
+            fresh = {c["id"]: c for c in columns}
+            kept = [{**fresh[c["id"]], "on": c["on"]} for c in old["columns"] if c["id"] in fresh]
+            columns = kept + [c for c in columns if c["id"] not in {k["id"] for k in kept}]
+        data["sheets"] = [{"id": "main", "name": "資料", "on": old["on"] if old else reads or not files, "columns": columns}]
+
+    def compute_output(self, payload, data, card) -> None:
+        sheet = data["sheets"][0]
+        if card.get("message"):
+            card["message"]["options"][0]["label"] = f"先試做 {min(3, len(self.chosen_items()))} 筆"
+        columns = [c for c in sheet["columns"] if c["on"]]
+        parts = []
+        payload["blocked"] = None
+        if data["filename"] is not None:
+            parts.append("檔案")
+            known = {c["name"] for c in sheet["columns"]} | FILE_VARS
+            unknown = next((v for v, _ in extract_vars(data["filename"]) if v not in known), None)
+            if not data["filename"].strip():
+                payload["blocked"] = "請填檔名。"
+            elif unknown is not None:
+                payload["blocked"] = f"檔名裡的「{{{unknown}}}」不是可以用的欄位。"
+            else:
+                first = self.chosen_items()[:1]
+                values = dict(evaluate_item(first[0], self.flow_for(self.current("pick", 0)["data"])).cleaned) if first else {}
+                for spec in self.specs.values():
+                    if isinstance(spec, dict) and spec["data"] and spec["data"]["preview"]:
+                        values[spec["data"]["name"].strip()] = spec["data"]["preview"][0][2]
+                try:
+                    data["filename_preview"] = expand_filename(data["filename"], values, now=datetime.now(), seq=1, orig_filename="檔案.pdf")
+                except (UserError, ValueError) as exc:
+                    payload["blocked"] = str(exc) or "檔名的寫法不對。"
+        if sheet["on"]:
+            parts.append(f"Excel 的 {len(columns)} 個欄位")
+            if not columns:
+                payload["blocked"] = payload["blocked"] or "Excel 至少要勾一個欄位。"
+        payload["summary"] = "、".join(parts)
+        if not parts:
+            payload["blocked"] = "請至少勾一樣要交出的東西。"
+
+    def flow(self) -> BatchFlow:
+        pick, output = self.current("pick", 0)["data"], self.current("output", 0)["data"]
+        flow = self.flow_for(pick)
+        flow.start = StartSpec(self.url)
+        reads: dict[str, FieldSpec] = {}
+        for action in self.actions[0]:
+            spec = self.specs[action["id"]]
+            if action["kind"] == "read":
+                if not reads:                              # 連著抓的值放在同一步
+                    flow.each.append(ReadAction(reads))
+                reads[spec["data"]["name"].strip()] = self.field_spec(spec, spec["data"])
+                continue
+            reads = {}
+            spec = deepcopy(spec)
+            if action["kind"] == "download":
+                spec.filename = output["filename"]
+            flow.each.append(spec)
+        sheet = output["sheets"][0]
+        if sheet["on"]:
+            flow.output = OutputSpec(TableOutputSpec("{流程名}_{日期}.xlsx", [c["name"] for c in sheet["columns"] if c["on"]]))
+        checked = validate(dump_yaml(flow))
+        if not isinstance(checked, BatchFlow):
+            log.warning("建立的流程沒有通過檢查 problems=%s", [p.path for p in checked if isinstance(p, Problem)])
+            raise UserError(checked[0].message)
+        return checked
+
+    # ---------- 6 試做、全部執行、存檔 ----------
+
+    def runner(self, progress) -> BatchRunner:
+        engine, session = self.session.engine, self.session
+
+        def same(message: str) -> bool:
+            return session.ask_now(message, [opt("go", "這是對的，繼續", PRIMARY), opt("stop", "停下來")]) == "go"
+
+        def timeout(message: str, count: int) -> str:
+            return session.ask_now(message, [opt("retry", "再試一次", PRIMARY), opt("partial", f"只做已經找到的 {count} 筆")])
+
+        def many(count: int) -> str:
+            return session.ask_now(f"已經找到 {count} 筆，還會更多。要繼續嗎？", [opt("all", "全部做完", PRIMARY), opt("stop", "停止")])
+
+        return BatchRunner(self.web, emit=progress, table_writer=engine.table_writer, result_writer=engine.result_writer,
+                           on_login_needed=lambda _item: session.ask_login(), on_same_content=same, on_page_timeout=timeout, on_confirm_count=many,
+                           on_snapshot=lambda snapshot, _trial: self.snapshots.append(snapshot), stop_event=session._stop)
+
+    def run_flow(self, trial: bool):
+        flow = self.flow()
+        self.leave_detail()
+        self.web.on_list()
+        progress = self.message("progress", "正在試做…" if trial else "開始全部執行…")
+        started = time.monotonic()
+
+        def tell(name: str, data: Any) -> None:
+            self.session.refuse()
+            if name == "progress" and "done" in data:
+                bad = f"，失敗 {data['failed']}" if data["failed"] else ""
+                self.put(dict(progress, text=f"{'試做' if trial else '執行'}中：{data['done']}／{data['total']}{bad}"))
+
+        folder = self.session.engine.output_dir / ("試做" if trial else "網頁抓資料") / datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        self.stale_page = True
+        self.snapshots = []
+        with self.session.busy(self):
+            summary = self.runner(tell).run(flow, run_id=f"{self.sid}-{self.seq}", runs_dir=self.session.engine.runs_dir, output_dir=folder,
+                                            flow_name=self.title_text or "網頁抓資料", trial=trial)
+        self.session.check_stop()
+        self.put(dict(progress, text=f"{'試做' if trial else '執行'}好了。", answered=True))
+        self.summary = summary
+        return summary, time.monotonic() - started
+
+    def trial(self) -> None:
+        self.state("running")
+        summary, seconds = self.run_flow(trial=True)
+        rows = []
+        for result in summary.results:
+            if result.status in ("undecided", "skipped"):
+                continue
+            item = self.items[result.index] if result.index < len(self.items) else None
+            detail = [*(f"{k}：{format_value_for_display(v) or '（空白）'}" for k, v in result.values.items() if k not in self.spec.fields and k != GROUP_FIELD),
+                      *result.files, *(f"「{k}」{v}" for k, v in result.flagged.items()), *result.notes]
+            if result.reason:
+                detail.insert(0, result.reason)
+            rows.append({"text": self.name_of(item) if item else " ".join(result.key_values)[:80], "depth": 0, "status": STATUS.get(result.status, "failed"),
+                         "detail": "；".join(detail)[:300]})
+        notes = list(dict.fromkeys(summary.warnings))
+        if summary.stop_reason:
+            notes.insert(0, summary.stop_reason)
+        total = len(self.chosen_items())
+        each = seconds / max(1, len(rows))
+        good = any(r["status"] in ("ok", "partial") for r in rows)
+        if not good:
+            notes.append("沒有一筆成功。按上面的「修改」改好，再試一次。")
+        choices = [opt("run", "全部執行", PRIMARY), opt("change", "修改"), opt("save", "存起來")] if good else [opt("change", "怎麼修改", PRIMARY)]
+        spent = f"大約 {max(1, round(total * each / 60))} 分鐘" if total * each >= 60 else "不到 1 分鐘"
+        self.ask("trial", 0, "試做完成" if good else "試做沒有成功", choices, {"rows": rows, "notes": notes, "estimate": f"全部是 {total} 筆，{spent}。" if good else ""}, edit=False)
+
+    def compute_trial(self, payload, data, card) -> None:
+        good = sum(r["status"] == "ok" for r in data["rows"])
+        payload["summary"] = f"{len(data['rows'])} 筆中 {good} 筆完成"
+
+    def run_all(self) -> None:
+        self.state("running")
+        summary, _ = self.run_flow(trial=False)
+        text = f"做完了：成功 {summary.ok} 筆"
+        for word, n in (("失敗", summary.failed), ("部分完成", summary.partial), ("無法判斷", summary.undecided)):
+            text += f"，{word} {n} 筆" if n else ""
+        if summary.stop_reason:
+            text = f"停下來了：{summary.stop_reason}。成功 {summary.ok} 筆，失敗 {summary.failed} 筆"
+        files = []
+        for path in summary.output_files:
+            try:
+                files.append({**self.session.engine.files.register(path), "manual": False})
+            except ValueError:
+                log.warning("登記結果檔失敗")
+        self.message("done", f"{text}。", payload={"outputs": [], "files": files})
+        self.choose("keep", "要把這個流程存起來，下次直接執行嗎？", [opt("save", "存起來", PRIMARY), opt("no", "不用")])
+
+    def ask_save(self, name: str = "", group: str = "") -> None:
+        self.expect(self.message("form", "存起來，下次就能直接執行。", fields=[
+            {"name": "name", "label": "流程名稱", "type": "text", "value": name or self.title_text[:40], "required": True},
+            {"name": "group", "label": "分組", "type": "text", "value": group, "hint": "可以不填"}]), "save", None)
+
+    def save(self, values: dict) -> None:
+        name, group = str(values.get("name") or "").strip(), str(values.get("group") or "").strip()
+        engine = self.session.engine
+        data = self.flow().to_dict()
+        data.pop("id")
+        try:
+            entry = engine.folders.save(dump_yaml(data), name=name, group=group)
+        except UserError as exc:
+            self.say(str(exc))
+            self.ask_save(name, group)
+            return
+        try:
+            for snapshot in self.snapshots[-1:]:
+                engine.folders.save_snapshot(entry.id, snapshot, True)
+            if self.summary and engine.history:
+                commit_trial_history(entry.id, self.summary, engine.history.record)
+        except (OSError, UserError):
+            log.warning("存網頁紀錄或做過的紀錄失敗 id=%s", entry.id)
+            self.say("流程存好了，但「做過哪些」的紀錄沒有存到，下次會從頭做。")
+        self.end(f"存好了：「{entry.name}」。")
+
+    def end(self, text: str) -> None:
+        self.message("done", text, payload={"outputs": []})
+        self.waiting = None
+        self.finished = True
+        self.state("done")
+
+
+class CollectSession(SessionBase):
+    def __init__(self, engine, emit):
+        super().__init__(engine, emit, "build")
+        self.state = SessionState(id=self.id, kind="build", status="running", view="sidebar", guide="collect", flow_name="網頁抓資料")
+        self.collector = None
+        self.download_files: list = []
+        self.outputs: list = []
+        self.watching: str | None = None
+        self.shown: dict[str, dict] = {}                   # 最後一次送出去的樣子，新開的頁面照這個重播
+        self.cards = Builder(self)
+
+    # ---------- 送出去 ----------
+
+    def show(self, name: str, data: Any) -> None:
+        """送出去的是當下的一份：工作執行緒之後再改，不會影響正在送的。"""
+        data = json.loads(json.dumps(data, ensure_ascii=False, default=str))
+        with self._lock:
+            if name == "message":
+                self.shown[data["id"]] = data
+            elif name == "state":
+                self.state.status, self.state.waiting = data["status"], data["waiting"]
+                data = self.state.to_dict()
+            self._send(name, data)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"state": self.state.to_dict(), "messages": list(self.shown.values()), "steps": [], "marks": [m.to_dict() for m in self.marks]}
+
+    def say(self, text: str, step: str | None = None, **kw):
+        self.cards.say(text)
+
+    # ---------- 主迴圈 ----------
+
+    def _main(self) -> None:
+        self.driver = self.make_driver("web")
+        self.collector = self.engine.collector(self.driver)
+        self.cards.start()
+        while not self.cards.finished:
+            self.check_stop()
+            try:
+                answer = self._q.get(timeout=self.POLL)
+            except queue.Empty:
+                answer = None
+            if answer is not None:
+                self.handle(answer)
+            elif self.watching:
+                self.guard(self.look)
+            else:
+                self.engine.pump()
+
+    def look(self) -> None:
+        action = self.driver.watch_user(timeout=self.WATCH)
+        if action is None:
+            return
+        mid = self.watching
+        if action.element is None:
+            self.cards.say("看不出你點的是什麼，請再點一次。")
+            return
+        self.unwatch()
+        self.cards.pointed(mid, action.element)
+        self.cards.frame_items()
+
+    def watch(self, mid: str) -> None:
+        self.unwatch()
+        self.driver.start_watch(intercept=True, exact=True)
+        self.watching = mid
+
+    def unwatch(self) -> None:
+        if self.watching:
+            self.watching = None
+            self.driver.stop_watch()
+
+    def guard(self, run, *args) -> None:
+        """做一件事；做不到就回到上一張卡片說明，不讓整個引導停掉。"""
+        try:
+            run(*args)
+        except Stopped:
+            raise
+        except (DriverError, UserError) as exc:
+            self.check_stop()
+            log.info("建立引導做不到 session=%s err=%s", self.id, type(exc).__name__)
+            self.cards.failed(str(exc) or "這一步沒有做成，請再試一次。")
+        if self.watching and self.watching != self.cards.waiting:
+            self.unwatch()
+
+    def handle(self, answer: Answer) -> None:
+        try:
+            self.guard(self.take, answer.to_dict())
+            if not self.cards.finished:
+                self.cards.frame_items()
+        finally:
+            self._mark_handled()
+
+    def take(self, body: dict) -> None:
+        cards, mid = self.cards, body.get("message", "")
+        card = cards.cards.get(mid)
+        message = cards.messages.get(mid)
+        if message is None:
+            return
+        problem = self.unknown_option(message, card, body)
+        before = deepcopy(card["data"]) if card else None
+        if not problem:
+            if card:
+                card["payload"]["error"] = None
+            try:
+                problem = cards.answer(body)
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+                if not card or not body.get("draft"):
+                    raise
+                log.warning("卡片內容不對 card=%s err=%s", card["name"], type(exc).__name__)
+                card["data"].clear()
+                card["data"].update(before)
+                problem = "剛才改的內容不對，已經還原。"
+        if problem:
+            self.refused(body, problem)
+
+    @staticmethod
+    def unknown_option(message: dict, card: dict | None, body: dict) -> str | None:
+        if body.get("draft") or body.get("reopen"):
+            return None if card else "這則訊息不能改。"
+        option = body.get("option")
+        if message["kind"] == "form":
+            missing = next((f["label"] for f in message["fields"] if f.get("required") and not str((body.get("values") or {}).get(f["name"]) or "").strip()), None)
+            return f"「{missing}」一定要填。" if missing else None
+        allowed = {o["id"] for o in message.get("options") or []} | (IN_CARD.get(card["name"], set()) if card else set())
+        return None if option in allowed else "這個選項現在不能用。"
+
+    def refused(self, body: dict, problem: str) -> None:
+        """拒絕：卡片上寫原因，並回報處理到哪一次編輯，前端才不會一直等。"""
+        card = self.cards.cards.get(body.get("message", ""))
+        if not card:
+            self.cards.say("還在準備，請等一下再按。" if problem == LATER else problem)
+            return
+        rev = body.get("rev") or {}
+        if rev:
+            seen = card["payload"]["seen"]
+            seen[rev["id"]] = max(rev["n"], seen.get(rev["id"], 0))
+        card["payload"]["error"] = problem
+        self.cards.refresh(card["message"]["id"])
+
+    # ---------- 正在做事 ----------
+
+    @contextmanager
+    def busy(self, cards: Builder):
+        """正在開網頁、讀清單：沒有人在等回答。做完把這段時間按的都退回去。"""
+        waiting, cards.waiting = cards.waiting, None
+        cards.state("running")
+        try:
+            yield
+        finally:
+            if cards.waiting is None:
+                cards.waiting = waiting
+            if cards.waiting:
+                cards.state("waiting")
+            self.refuse()
+
+    def refuse(self) -> None:
+        while True:
+            try:
+                answer = self._q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self.refused(answer.to_dict(), LATER)
+            finally:
+                self._mark_handled()
+
+    def ask_now(self, text: str, choices: list[dict]) -> str:
+        """做到一半要馬上回答的問題（登入、內容一樣）。停在這裡等，其他的回答先退回去。"""
+        cards = self.cards
+        waiting = cards.waiting
+        message = cards.message("choices", text, options=choices)
+        cards.wait(message)
+        while True:
+            self.check_stop()
+            try:
+                answer = self._q.get(timeout=self.POLL)
+            except queue.Empty:
+                self.engine.pump()
+                continue
+            try:
+                picked = next((o for o in choices if o["id"] == answer.option), None)
+                if answer.message != message["id"] or not picked:
+                    self.refused(answer.to_dict(), "請先回答最下面的問題。")
+                    continue
+                cards.put(dict(message, answered=True))
+                cards.user(picked["label"])
+                cards.waiting = waiting
+                self.state.waiting = None
+                cards.emit("state", {"status": "running", "waiting": None})
+                return picked["id"]
+            finally:
+                self._mark_handled()
+
+    def ask_login(self) -> bool:
+        return self.ask_now("看起來要先登入。請在瀏覽器登入，好了按「繼續」。", [opt("go", "繼續", PRIMARY), opt("stop", "停止")]) == "go"
+
+    def login(self) -> None:
+        if self.collector.login_needed():
+            target = self.collector.login_target()
+            if not self.ask_login():
+                raise UserError("還沒有登入，沒有辦法繼續。")
+            self.collector.wait_for_login(target)
+
+    # ---------- 結束 ----------
+
+    def _on_stopped(self) -> None:
+        self.set_marks([])
+        self.cards.waiting = None
+        self.cards.say("已經停止。這次的流程沒有存。")
+        self.cards.state("stopped")
+
+    def _close_driver(self) -> None:
+        try:
+            self.unwatch()
+        except DriverError:
+            pass
+        super()._close_driver()

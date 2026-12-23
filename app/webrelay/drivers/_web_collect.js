@@ -565,6 +565,69 @@
     return JSON.stringify(out);
   }
 
+  // ---------- 建立流程時：使用者點的東西怎麼記（0.5.0 §3.2） ----------
+
+  function closestDeep(el, test) {
+    for (let at = el; at; at = at.parentElement || (at.getRootNode && at.getRootNode().host) || null) if (test(at)) return at;
+    return null;
+  }
+
+  /** 從 root 到 el 的路徑。每一段都確認找得回同一個元素，找不回就說做不到。 */
+  function pathWithin(el, root) {
+    if (el === root) return "";
+    const found = (css) => { try { return queryAllDeep(css, root)[0] === el; } catch { return false; } };
+    if (root === document) {
+      const own = stableContainerSelector(el);
+      if (own && found(own)) return own;
+    }
+    const parts = [];
+    for (let at = el; at && at !== root && at !== document.documentElement; at = at.parentElement) {
+      const parent = at.parentElement;
+      const box = root === document && at !== el ? stableContainerSelector(at) : "";
+      if (box) {
+        parts.unshift(box);
+        const css = parts.join(" > ");
+        return found(css) ? css : null;
+      }
+      const tag = at.tagName.toLowerCase();
+      const alike = parent ? Array.from(parent.children).filter((x) => x.tagName === at.tagName) : [at];
+      const name = semanticClasses(at).find((c) => alike.filter((x) => x.classList.contains(c)).length === 1);
+      parts.unshift(alike.length === 1 ? tag : name ? `${tag}.${cssEscapeIdent(name)}` : `${tag}:nth-of-type(${alike.indexOf(at) + 1})`);
+    }
+    const css = root === document ? parts.join(" > ") : `:scope > ${parts.join(" > ")}`;
+    if (found(css)) return css;
+    const loose = parts.join(" > ");
+    return found(loose) ? loose : null;
+  }
+
+  /** 旁邊寫的名稱：表頭、標籤、「上傳日：」。 */
+  function nameBeside(el) {
+    const flat = (s) => String(s || "").replace(/\s+/g, " ").trim().replace(/[：:]$/, "").trim();
+    const cell = el.closest("td,dd");
+    const before = (at) => at && at.previousElementSibling;
+    if (cell && cell.tagName === "DD") return flat(before(cell)?.textContent).slice(0, 30);
+    if (cell && before(cell) && before(cell).tagName === "TH") return flat(before(cell).textContent).slice(0, 30);
+    const label = before(el);
+    return label && /[：:]\s*$/.test(label.textContent) ? flat(label.textContent).slice(0, 30) : "";
+  }
+
+  /** 使用者點的元素：在清單的哪一列、用什麼路徑找得到。work：要按的是連結或按鈕，不是裡面的字。 */
+  function describeTarget([ref, rowSelector, fields, work]) {
+    let el = queryAllDeep(`[data-webrelay-ref="${cssEscapeIdent(String(ref))}"]`)[0];
+    if (!el) return JSON.stringify(null);
+    const rows = rowSelector ? queryAllDeep(rowSelector).filter(isDataRow) : [];
+    const row = rows.length ? closestDeep(el, (x) => rows.includes(x)) : null;
+    if (work) el = closestDeep(el, (x) => x.matches("a[href],button,[role=button],[role=link],input[type=submit],input[type=button]")) || el;
+    if (row && !row.contains(el)) return JSON.stringify(null);
+    const css = pathWithin(el, row || document);
+    const same = row ? Object.entries(fields || {}).filter(([, f]) => (queryAllDeep(f.css || ":scope", row)[0] || (f.css ? null : row)) === el) : [];
+    return JSON.stringify({
+      row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
+      href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
+      name: nameBeside(el), text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
+    });
+  }
+
   function hashText(str) {
     let h = 2166136261;
     for (let i = 0; i < str.length; i++) {
@@ -665,6 +728,6 @@
     queryAllDeep,
     // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
     isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
-    guessFields, resolveAttr, groupName, collectBatch,
+    guessFields, resolveAttr, groupName, collectBatch, describeTarget,
   };
 })();

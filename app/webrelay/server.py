@@ -751,6 +751,8 @@ def session_start():
                 session = engine.start_build(hub.emit, flow_id, step_id=step_id)
             else:
                 session = engine.start_build(hub.emit, flow_id)
+        elif kind == "collect":
+            session = engine.start_collect(hub.emit)
         elif kind == "run":
             flow = _get_flow(str(body.get("flow", "")))
             rows = body.get("rows") or [{}]
