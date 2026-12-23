@@ -6,6 +6,7 @@
 
 - 只有畫面與假資料，首頁沒有入口（規格：PR 6 才出現）。自己試：`uv run --project app python scripts/dev_mock.py`，開 <http://127.0.0.1:8766> 後在主控台執行 `fetch("/api/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: '{"kind":"collect"}'})`。
 - 合約在 `docs/contracts.md` 第 5.1 節：卡片是一則訊息，內容在對話裡、按鈕固定在底部；編輯用 `draft: true` 送回引擎重算，改前面的用 `reopen: true`。前端（`web/js/components/cards.js`）不判斷下一張。
+- 改前面的卡片：引擎記「原來那一則」與「佇列」，寫在 5.1「改前面的卡片」，假引擎 `scripts/dev_collect.py` 照同一套做。`tests/test_card_contract_doc.py` 隨機亂按，檢查不會卡住、問完沒有漏掉的、改過的都有送出去。PR 6 的真引擎照這節寫，也要過同一種測試。
 - 假引擎在 `scripts/dev_collect.py`，走「公司 › 報告 › 附件」三層與代碼清單。截圖是 `tests/ui/screens/card-*.png`，測試是 `tests/ui/test_collect_cards.py`。
 - 畫面以使用者打的為準，直到引擎用 `payload.seen` 說處理到那一次編輯（`store.js`）。真的引擎會晚一點才回，假引擎不會，所以另有 `tests/ui/test_card_contract.py`：照合約寫的慢速小引擎，加上每張卡片的最小資料。改合約時兩邊一起改。`tests/test_card_contract_doc.py` 直接讀第 5.1 節的範例與表格，和假引擎對照；接真的引擎時，把 `Collect` 換成真的再跑一次同一份。
 - 示範一筆（規格 §3.3）的畫面有了：`示範一次給我看` → `steps` 卡片 → 同名按鈕有好幾個時問要哪一個。`已換成用這一筆示範` 用 `data.note` 顯示，假引擎沒有演。

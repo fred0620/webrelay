@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 from datetime import datetime
@@ -48,14 +49,16 @@ class Collect:
         self.mock, self.session = mock, session
         self.seq = 0
         self.waiting: str | None = None
+        self.asker: dict | None = None                     # 最近答完的卡片
         self.cards: dict[str, dict] = {}                   # 訊息 id → {name, depth, message}
-        self.redo: list[str] = []                          # 改了前面的卡片後，還要再問的
-        self.rebuild = False                               # 換成另一種來源：前半段重新建立，再回到 redo
-        self.later: str | None = None                      # 改前面的卡片時，先放著的那一張
+        self.queue: list[str] = []                         # 要再確認的卡片，照對話裡的順序問
+        self.held: str | None = None                       # 改前面的卡片時，原來在等的那一則
+        self.changed = False                               # 這次回頭有沒有真的改到東西
+        self.rebuild = False                               # 換成另一種來源：前半段重新建立，再回到 held
         self.timers: list[threading.Timer] = []
         self.actions: dict[int, list[dict]] = {0: [], 1: [], 2: []}
-        self.source = "page"
-        self.pointing: tuple[str, Any] | None = None
+        self.source = self.shape = "page"
+        self.pointing: dict[str, tuple] = {}               # 對話訊息 id → (用途, 對象, 問的那張卡片, 點了什麼)
         self.sid = f"x{id(self)}"                          # 每次都不同：訊息 id 會重複，前端靠這個分辨
 
     # ---------- 送訊息 ----------
@@ -87,34 +90,67 @@ class Collect:
     def wait(self, message: dict) -> None:
         self.waiting = message["id"]
         self.state("waiting")
+        card = self.cards.get(message["id"])
+        if card and card["name"] == "steps" and card["data"]["recording"]:
+            if card["data"]["steps"]:                      # 回到還在錄的這張：重新開始錄
+                card["data"]["steps"] = []
+                self.refresh(message["id"])
+            self.record(message["id"])
 
-    def ask(self, name: str, depth: int, text: str, options: list[dict], data: dict, *, title: str = "", edit: bool = True) -> None:
-        for old in self.cards.values():
-            if (old["name"], old["depth"]) == (name, depth) and not old["payload"].get("replaced"):
-                old["payload"]["replaced"] = True
-                self.mock.emit("message", old["message"])
-                if old["message"]["id"] == self.later:
-                    self.later = None                      # 正好重問到原來那一張：由新的接手
-        card = {"name": name, "depth": depth, "data": data}
+    def ask(self, name: str, depth: int, text: str, options: list[dict], data: dict, *, title: str = "", edit: bool = True, demo: bool = False,
+            changed: bool = False, action: str | None = None) -> None:
+        old = self.current(name, depth, demo)
+        card = {"name": name, "depth": depth, "data": data, "demo": demo, "asker": self.asker, "action": action}
+        if changed:                                        # 因為改了前面的卡片才問的：答完一律當作有改
+            card["before"] = ""
+        if old:
+            self.replace(old)
         payload = {"card": name, "data": data, "level": LEVELS[:depth + 1] if depth else [], "edit": edit, "title": title, "seen": {},
-                   "n": None if depth else NUMBER["actions"] if data.get("demo") else NUMBER.get(name), "total": TOTAL}
+                   "n": None if depth else NUMBER["actions"] if demo else NUMBER.get(name), "total": TOTAL}
         card["payload"] = payload
         self.compute(card)
         card["message"] = self.message("card", payload.pop("text", None) or text, options=options, payload=payload)
         self.cards[card["message"]["id"]] = card
+        if old:
+            self.take_over(old, card)
+        if self.held == card["message"]["id"]:             # 走到原來那一則了：還有要確認的先問，沒有就從這裡繼續
+            self.resume()
+            return
         self.wait(card["message"])
 
+    def current(self, name: str, depth: int, demo: bool = False) -> dict | None:
+        return next((c for c in self.cards.values() if (c["name"], c["depth"], c["demo"]) == (name, depth, demo) and not c["payload"].get("replaced")), None)
+
+    def replace(self, card: dict) -> None:
+        card["payload"]["replaced"] = True
+        self.mock.emit("message", card["message"])
+
+    def take_over(self, old: dict, card: dict) -> None:
+        """同一張重問：新的接手舊的角色（正在改的、排隊中的、原來那一張）。"""
+        was, now = old["message"]["id"], card["message"]["id"]
+        if "before" in old:
+            card.setdefault("before", old["before"])
+        self.queue = [mid for mid in self.queue if mid != was]
+        if self.held == was:
+            self.held = now
+            card.pop("before", None)
+
     def choose(self, tag: str, text: str, options: list[dict], extra: Any = None) -> None:
-        self.pointing = (tag, extra)
-        self.wait(self.message("choices", text, options=options))
+        self.expect(self.message("choices", text, options=options), tag, extra)
+
+    def expect(self, message: dict, tag: str, extra: Any, hit: str = "") -> None:
+        """記下這則訊息問的是什麼，以及是哪張卡片問的（「先不要」要回到那裡）。"""
+        self.pointing[message["id"]] = (tag, extra, self.asker, hit)
+        self.wait(message)
 
     def point(self, tag: str, text: str, extra: Any = None, hit: str = "") -> None:
-        """請使用者在網頁上點；假裝過一下就點好了。"""
-        self.pointing = (tag, extra)
-        self.hit = f"點了「{hit}」" if hit else "點好了"
         message = self.message("point", text, payload={"waiting": True}, options=[opt("cancel", "先不要")])
-        self.wait(message)
-        self.after(self.mock.point_delay, lambda: self.answer({"message": message["id"], "option": "picked"}) if self.waiting == message["id"] else None)
+        self.expect(message, tag, extra, f"點了「{hit}」" if hit else "點好了")
+        self.pick_soon(message["id"])
+
+    def pick_soon(self, mid: str) -> None:
+        """請使用者在網頁上點；假裝過一下就點好了。"""
+        self.after(self.mock.point_delay, lambda: self.answer({"message": mid, "option": "picked"}) if self.waiting == mid else None)
 
     def after(self, seconds: float, run) -> None:
         def go():
@@ -146,12 +182,9 @@ class Collect:
         if body.get("reopen"):
             if not card or not card["message"]["answered"]:
                 return "這張卡片還沒有答完"
-            if self.later is None and self.waiting:
-                self.later = self.waiting
-            card["message"]["answered"] = False
-            card["before"] = repr(card["data"])
-            self.mock.emit("message", card["message"])
-            self.wait(card["message"])
+            if self.waiting is None:
+                return "等這一步做完，再改前面的。"
+            self.open_again(card)
             return None
         if mid != self.waiting:
             return "這則訊息已經回答過了"
@@ -165,10 +198,11 @@ class Collect:
         self.mock.emit("message", dict(message, answered=True))
         option = body.get("option")
         label = next((o["label"] for o in message.get("options", []) if o["id"] == option), None)
-        self.user(self.hit if option == "picked" else body.get("text") or label or "、".join(str(v) for v in (body.get("values") or {}).values() if v))
+        tag, extra, asker, hit = self.pointing.pop(mid)
+        self.user(hit if option == "picked" else body.get("text") or label or "、".join(str(v) for v in (body.get("values") or {}).values() if v))
         self.waiting = None
         self.state("running")
-        self.replied(option, body)
+        self.replied(tag, extra, asker, option, body)
         return None
 
     def edit(self, card: dict, values: dict, option: str | None) -> None:
@@ -186,11 +220,14 @@ class Collect:
         self.compute(card)
         self.mock.emit("message", card["message"])
         self.waiting = None
+        self.asker = card
 
     def card_done(self, mid: str, card: dict, option: str, values: dict) -> str | None:
         name, depth, data = card["name"], card["depth"], card["data"]
         if card["payload"].get("blocked") and option in ("next", "yes"):
             return card["payload"]["blocked"]
+        if name == "before":
+            data["choice"] = option
         # 卡片裡的動作：還留在這張
         if option == "clear_history":
             data["history"] = 0
@@ -199,8 +236,9 @@ class Collect:
         if name == "steps":
             if option == "arrived":
                 data["recording"] = False
-                if data.get("demo"):
+                if card.get("demo"):
                     self.finish(card)
+                    self.replace(card)                   # 示範的結果會變成要做的事
                     self.choose("which", "這一頁有 3 個「下載」，要哪一個？",
                                 [opt("name", "名稱有「合併」的", PRIMARY), opt("first", "第 1 個"), opt("all", "全部下載")], depth)
                     return None
@@ -228,6 +266,7 @@ class Collect:
         if name == "actions" and option in ("remove", "add", "open", "point", "suggest"):
             if option == "remove":
                 self.actions[depth] = data["actions"] = [a for a in data["actions"] if a["id"] != values.get("id")]
+                self.drop_cards(depth, values.get("id"))
                 self.refresh(mid)
                 return None
             return self.action_step(card, option, values)
@@ -236,100 +275,217 @@ class Collect:
             self.point("again", "請在網頁上再點一次那個地方。", card)
             return None
         self.finish(card)
-        side = (name in ("adjust", "value") or (name, option) in (("list", "more"), ("list", "adjust"), ("before", "record")))
-        if self.later is not None and not side:          # 改的是前面的卡片，而且改完了（不是還要再點、再調整）
-            self.back(card)
+        if name == "adjust":                             # 結果都在清單裡，要改從清單再按一次「進階調整」
+            self.replace(card)
+        if "before" in card and (name, option) not in (("list", "more"), ("list", "adjust")):
+            self.confirmed(card, option)                 # 改的是前面的卡片，或正在重新確認
             return None
         self.state("running")
-        self.advance(card, option, side)
+        self.advance(card, option)
         return None
 
-    def back(self, card: dict) -> None:
-        """前面的卡片改好了：受影響的標成需要再確認，一張一張重新問，再回到原來那一張。"""
-        later, self.later = self.later, None
-        if repr(card["data"]) != card.get("before"):
-            if card["name"] == "where" and self.source != card["data"]["from"]:
-                self.start_over(card, later)
-                return
-            affects = AFFECTS.get(card["name"], set())
-            for mid, other in self.cards.items():
-                if other["message"]["id"] in self.redo or other["payload"].get("replaced") or other["message"]["id"] == later:
-                    continue
-                if other["name"] in affects and other["depth"] in (card["depth"], 0 if other["name"] == "output" else card["depth"]) and other["message"]["answered"]:
-                    if other["name"] == "pick":
-                        other["data"]["items"] = [{"id": str(i), "text": n, "meta": m, "state": "in", "checked": True}
-                                                  for i, (n, m) in enumerate(self.members(card["depth"], self.chosen(card["depth"])))]
-                    other["payload"].update(stale=True, why=f"因為「{self.title(card)}」改了，請看看這裡還對不對。")
-                    self.redo.append(mid)
-                    self.mock.emit("message", other["message"])
-        self.redo.append(later)
-        self.next_redo()
+    # ---------- 改前面的卡片（docs/contracts.md「改前面的卡片」） ----------
 
-    def start_over(self, card: dict, later: str) -> None:
-        """網頁 ↔ 代碼清單：原本的清單和條件不適用，重新建立這幾張；要做的事留著，最後再確認。"""
-        for other in self.cards.values():
-            if other["depth"] == 0 and other["name"] in ("before", "steps", "list", "adjust", "pick") and not other["payload"].get("replaced"):
-                other["payload"]["replaced"] = True
-                self.mock.emit("message", other["message"])
-                if other["message"]["id"] == later:
-                    later = ""
-        self.redo = [later] if later else []
-        self.rebuild = bool(later)
-        self.state("running")
-        self.advance(card, "next")
+    def open_again(self, card: dict) -> None:
+        now = self.waiting
+        if self.held is None:
+            self.held, self.changed = now, False
+        elif now != self.held:
+            self.put_back(now, card)
+        mid = card["message"]["id"]
+        self.queue = [m for m in self.queue if m != mid]
+        self.ask_again(card)
 
-    def rejoin(self) -> bool:
-        """前半段重新建好了：回到原來在等的那一張。"""
-        if not self.rebuild:
-            return False
-        self.rebuild = False
-        self.next_redo()
-        return True
+    def put_back(self, now: str, card: dict) -> None:
+        """改到一半又去開別張：這張排隊，之後再問。對話問到一半的，算在問它的那張卡片上。"""
+        half = self.cards.get(now)
+        if half and (half["name"] == "adjust" or half["demo"]):
+            half["message"]["answered"] = True
+            self.replace(half)
+            half = half["asker"]
+        elif not half:
+            asker = self.pointing.pop(now)[2]
+            self.mock.emit("message", dict(self.session.messages[now], answered=True))
+            half = asker["asker"] if asker["demo"] else asker
+        half = self.latest(half)
+        if half and half is not card:
+            self.enqueue(half, "剛才改到一半，請看看這裡對不對。")
 
-    def previous(self) -> None:
-        """「先不要」：回到問之前的那一張。"""
-        card = [c for c in self.cards.values() if c["message"]["answered"] and not c["payload"].get("replaced")][-1]
+    def latest(self, card: dict) -> dict | None:
+        return self.current(card["name"], card["depth"], card["demo"])
+
+    def ask_again(self, card: dict) -> None:
+        if card["message"]["answered"] and not card.pop("new", False):      # 還沒答過的照平常往下走，不算「改」
+            card.setdefault("before", json.dumps(card["data"], ensure_ascii=False))
         card["message"]["answered"] = False
         self.refresh(card["message"]["id"])
         self.wait(card["message"])
 
-    def next_redo(self) -> None:
-        mid = self.redo.pop(0)
-        if self.redo:
-            self.later = self.redo[-1]
+    def enqueue(self, card: dict, why: str) -> None:
+        mid = card["message"]["id"]
+        if not card["message"]["answered"] and "before" not in card:
+            card["new"] = True
+        card["message"]["answered"] = True
+        card["payload"].update(stale=True, why=why)
+        if mid not in self.queue:
+            self.queue.append(mid)
+        self.refresh(mid)
+
+    def confirmed(self, card: dict, option: str) -> None:
+        """答完一張：真的改了，就把受影響的排進來；再問下一張，都問完才回原來那一則。"""
+        name, depth = card["name"], card["depth"]
+        if card.pop("before") != json.dumps(card["data"], ensure_ascii=False):
+            self.changed = True
+            if name == "where" and self.shape != self.shape_of(card):
+                self.start_over(card)
+                return
+            for other in list(self.cards.values()):
+                held = other["message"]["id"] == self.held
+                if other["payload"].get("replaced") or other is card or not (other["message"]["answered"] or held):
+                    continue
+                if other["name"] in AFFECTS.get(name, set()) and other["depth"] == (0 if other["name"] == "output" else depth):
+                    if other["name"] == "pick":
+                        other["data"]["items"] = self.pick_items(depth)
+                    if held:                             # 原來那一則本來就會再問，只要換成新的內容
+                        self.refresh(self.held)
+                        continue
+                    self.enqueue(other, f"因為「{self.title(card)}」改了，請看看這裡還對不對。")
+            if name == "value":
+                self.update_action(card)
+            if name == "before":
+                steps = self.current("steps", 0)
+                if option == "record":                   # 先操作一次，做完再確認清單
+                    self.start_recording(columns=[], changed=True)
+                    return
+                if steps:
+                    self.replace(steps)
+                    self.queue = [m for m in self.queue if m != steps["message"]["id"]]
+                    if self.lost_held(steps):            # 原來就停在這裡：佇列問完，從最後那張繼續往下
+                        self.held = None
+            if name == "actions" and depth:
+                self.put_inner(depth)
+        if self.held or self.queue:
+            self.resume()
+        else:                                            # 原來那一則已經用不到：從這張繼續往下
+            self.state("running")
+            self.advance(card, option)
+
+    def lost_held(self, gone: dict) -> bool:
+        """原來那一則是這張卡片，或是這張卡片問的，現在用不到了。"""
+        if self.held == gone["message"]["id"]:
+            return True
+        asker = self.pointing[self.held][2] if self.held in self.pointing else None
+        if asker and all(asker[k] == gone[k] for k in ("name", "depth", "demo")):      # 問的那張可能重問過，不是同一則
+            self.close_held()
+            return True
+        return False
+
+    def close_held(self) -> None:
+        if self.pointing.pop(self.held, None):
+            self.mock.emit("message", dict(self.session.messages[self.held], answered=True))
+        elif self.held in self.cards:
+            self.replace(self.cards[self.held])
+        self.held = None
+
+    def resume(self) -> None:
+        if self.queue:
+            order = list(self.cards)
+            self.queue.sort(key=order.index)
+            self.ask_again(self.cards[self.queue.pop(0)])
+            return
+        mid = self.held
         card = self.cards.get(mid)
-        if card and self.redo:
-            self.later = None
-            card["message"]["answered"] = False
+        tried = card["name"] == "trial" if card else self.pointing[mid][0] in ("missing", "twin", "save")
+        if tried and self.changed:                       # 改過了，舊的結果不能用
+            self.close_held()
+            self.trial()
+            return
+        self.held = None
+        if card:
             self.refresh(mid)
-        elif card:
-            self.refresh(mid)
-        message = card["message"] if card else self.session.messages[mid]
-        self.wait(message)
+            self.wait(card["message"])
+        else:
+            message = self.session.messages[mid]
+            self.wait(message)
+            if message["kind"] == "point":
+                self.pick_soon(mid)
+
+    def start_over(self, card: dict) -> None:
+        """網頁 ↔ 代碼清單：原本的清單和條件不適用，重新建立這幾張；要做的事留著。"""
+        for name in ("before", "steps", "list", "adjust", "pick"):
+            other = self.current(name, 0)
+            if other:
+                self.replace(other)
+                if self.held and self.lost_held(other):
+                    self.held = None
+        if self.held and self.lost_held(card):
+            self.held = None
+        self.queue = [m for m in self.queue if not self.cards[m]["payload"].get("replaced")]
+        self.rebuild = self.held is not None
+        self.state("running")
+        self.advance(card, "next")
+
+    def update_action(self, card: dict) -> None:
+        """改的是已經加好的值：更新原來那個動作，不是再加一個。"""
+        for action in self.actions[card["depth"]]:
+            if action["id"] == card.get("action"):
+                action.update(self.value_action(card))
+        actions = self.current("actions", card["depth"])
+        if actions:
+            self.refresh(actions["message"]["id"])
+
+    def drop_cards(self, depth: int, aid: str | None) -> None:
+        """動作刪掉了：它的卡片也收掉，不然從那裡一改又會跑回來。"""
+        for card in self.cards.values():
+            mine = card.get("action") == aid and card["depth"] == depth or aid == f"in{depth + 1}" and card["depth"] > depth
+            if aid and mine and not card["payload"].get("replaced"):
+                self.replace(card)
+                if self.held and self.lost_held(card):
+                    self.held = None
+        self.queue = [m for m in self.queue if not self.cards[m]["payload"].get("replaced")]
+
+    def put_inner(self, depth: int) -> None:
+        """外面那一層的「每一份…」：已經有就更新，沒有才加。"""
+        inner, parent = self.actions[depth], self.actions[depth - 1]
+        new = {"id": f"in{depth}", "kind": "inner", "inner": True, "detail": self.pick_text(depth),
+               "title": f"每一份{LEVELS[depth]}：{'、'.join(a['title'] for a in inner)}" if inner else f"處理裡面的{LEVELS[depth]}"}
+        old = next((a for a in parent if a["id"] == new["id"]), None)
+        if old:
+            old.update(new)
+            outer = self.current("actions", depth - 1)
+            if outer:
+                self.refresh(outer["message"]["id"])
+        else:
+            self.actions[depth - 1] = parent + [new]
+
+    @staticmethod
+    def value_action(card: dict) -> dict:
+        return {"kind": "read", "title": f"抓「{card['data']['name']}」", "detail": f"例如 {card['data']['preview'][0][2]}"}
 
     @staticmethod
     def title(card: dict) -> str:
-        return card["payload"].get("title") or {"where": "資料在哪裡", "steps": "先做的操作", "list": "清單", "pick": "要哪幾筆"}.get(card["name"], card["name"])
+        return card["payload"].get("title") or {"where": "資料在哪裡", "before": "先做的操作", "steps": "先做的操作"}.get(card["name"], card["name"])
+
+    @staticmethod
+    def shape_of(card: dict) -> str:
+        """後面要問哪幾張：網頁／清單直接有網址／清單要在網頁上輸入。"""
+        data = card["data"]
+        return "page" if data["from"] == "page" else "type" if data["how"] == "type" and not data.get("whole") else "url"
 
     # ---------- 下一步 ----------
 
-    def advance(self, card: dict, option: str, side: bool = False) -> None:
-        if self.redo and not self.rebuild and not side:
-            self.next_redo()
-            return
+    def advance(self, card: dict, option: str) -> None:
         name, depth = card["name"], card["depth"]
         if name == "where":
-            self.source = card["data"]["from"]
-            if self.source == "list" and card["data"]["how"] == "type" and not card["data"].get("whole"):
+            self.source, self.shape = card["data"]["from"], self.shape_of(card)
+            if self.shape == "type":
                 self.start_recording(columns=["代碼"])
             elif self.source == "list":
                 self.ask_actions(0)
             else:
                 self.ask("before", 0, "要先操作才看得到資料嗎？",
-                         [opt("no", "不用，已經看到了", PRIMARY), opt("record", "要，我操作一次給你看")], {}, edit=False)
+                         [opt("no", "不用，已經看到了", PRIMARY), opt("record", "要，我操作一次給你看")], {"choice": None}, edit=False)
         elif name == "before":
-            card["payload"]["summary"] = "操作一次" if option == "record" else "不用"
-            self.mock.emit("message", card["message"])
             if option == "record":
                 self.start_recording(columns=[])
             else:
@@ -351,49 +507,46 @@ class Collect:
         elif name == "pick":
             self.ask_actions(depth)
         elif name == "value":
-            self.add(depth, {"kind": "read", "title": f"抓「{card['data']['name']}」", "detail": f"例如 {card['data']['preview'][0][2]}"})
+            if card.get("action"):
+                self.update_action(card)
+            else:
+                card["action"] = self.add(depth, self.value_action(card))
             self.ask_actions(depth)
         elif name == "actions":
             if depth:
-                inner = self.actions[depth]
-                parent = self.actions[depth - 1]
-                parent.append({"id": f"in{depth}", "kind": "inner", "inner": True, "title": f"每一份{LEVELS[depth]}：{'、'.join(a['title'] for a in inner)}" if inner
-                               else f"處理裡面的{LEVELS[depth]}", "detail": self.pick_text(depth)})
+                self.put_inner(depth)
                 self.say(f"「{LEVELS[depth]}」這一層好了，回到「{LEVELS[depth - 1]}」。")
                 self.ask_actions(depth - 1)
             else:
                 self.ask_output()
         elif name == "output":
-            self.trial()
+            if self.held:                                  # 還在改前面的：回到原來那一則再試做
+                self.changed = True
+                self.resume()
+            else:
+                self.trial()
         elif name == "trial":
             if option == "save":
-                self.pointing = ("save", None)
-                self.wait(self.message("form", "存起來，下次在首頁就能直接執行。", fields=[
+                self.expect(self.message("form", "存起來，下次在首頁就能直接執行。", fields=[
                     {"name": "name", "label": "流程名稱", "type": "text", "value": "公司報告附件", "required": True},
-                    {"name": "group", "label": "分組", "type": "text", "value": "", "hint": "可以不填"}]))
+                    {"name": "group", "label": "分組", "type": "text", "value": "", "hint": "可以不填"}]), "save", None)
             else:
                 self.message("done", "這是畫面草稿，按這裡之後會開始做全部 96 份。", payload={"outputs": []})
                 self.state("done")
                 self.mock.emit("end", {})
 
-    def replied(self, option: str | None, body: dict) -> None:
-        tag, extra = self.pointing or ("", None)
-        self.pointing = None
-        if option == "cancel" and tag != "again":
-            self.previous()
+    def replied(self, tag: str, extra: Any, asker: dict | None, option: str | None, body: dict) -> None:
+        if option == "cancel":
+            asker = self.latest(asker) or asker
+            self.ask_again(asker) if "before" in asker else self.reask(asker)
         elif tag == "list":
             self.ask_list(extra)
         elif tag == "again":
-            card = extra
-            card["message"]["answered"] = False
-            self.refresh(card["message"]["id"])
-            self.wait(card["message"])
+            self.reask(self.latest(extra) or extra)
         elif tag == "action":
             depth, kind = extra
             if kind == "read":
-                self.ask("value", depth, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], {
-                    "name": "資本額", "clean": [{"id": "k1", "op": "digits", "label": CLEAN["digits"]}],
-                    "ops": [{"value": k, "label": v, **({"arg": "元"} if k == "after" else {})} for k, v in CLEAN.items()], "preview": []}, title="抓一個值")
+                self.ask_value(depth)
             elif kind == "download" and depth == 1:
                 self.choose("same", "這份報告裡有 3 個一樣的下載連結，要哪些？", [opt("one", "只要這一個"), opt("all", "同一排 3 個都要", PRIMARY)], depth)
             else:
@@ -415,6 +568,9 @@ class Collect:
             if option != "again":
                 for a in self.actions[2]:
                     a["optional"] = option == "skip"
+                third = self.current("actions", 2)
+                if third:
+                    self.refresh(third["message"]["id"])
             self.choose("twin", "連續 3 份報告打開的內容都一樣：2026 第 3 季、第 2 季、第 1 季。步驟可能沒有跟著每一筆走。",
                         [opt("again", "重新示範", PRIMARY), opt("go", "這是對的，繼續")])
         elif tag == "twin":
@@ -427,28 +583,39 @@ class Collect:
             self.state("done")
             self.mock.emit("end", {})
 
+    def ask_value(self, depth: int, data: dict | None = None, action: str | None = None) -> None:
+        self.ask("value", depth, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], data or {
+            "name": "資本額", "clean": [{"id": "k1", "op": "digits", "label": CLEAN["digits"]}],
+            "ops": [{"value": k, "label": v, **({"arg": "元"} if k == "after" else {})} for k, v in CLEAN.items()], "preview": []}, title="抓一個值", action=action)
+
+    def reask(self, card: dict) -> None:
+        """回到同一張繼續（不是「改前面的」）。"""
+        card["message"]["answered"] = False
+        self.refresh(card["message"]["id"])
+        self.wait(card["message"])
+
     # ---------- 每一種卡片 ----------
 
-    def start_recording(self, columns: list[str]) -> None:
+    def start_recording(self, columns: list[str], changed: bool = False) -> None:
         self.ask("steps", 0, "請操作一次給我看", [opt("arrived", "到了", PRIMARY)],
-                 {"recording": True, "dropped": 0, "columns": columns, "steps": []}, edit=False)
-        self.record(self.waiting)
+                 {"recording": True, "dropped": 0, "columns": columns, "steps": []}, edit=False, changed=changed)
 
     def record(self, mid: str) -> None:
         columns = self.cards[mid]["data"]["columns"]
-        if self.cards[mid]["data"].get("demo"):
+        if self.cards[mid].get("demo"):
             demo = [{"id": "d1", "text": "點這一筆，打開它的網頁"}, {"id": "d2", "text": "按「附件」"}, {"id": "d3", "text": "按「下載」"}]
         else:
             demo = [{"id": "p1", "text": "按「財務報告」"}, {"id": "p2", "text": "「年度」選 115", "value": "115", "source": "ask"}]
         if columns:
             demo += [{"id": "p3", "text": "「代碼」輸入 0050", "value": "0050", "source": "column", "column": columns[0]}]
-        if not self.cards[mid]["data"].get("demo"):
+        if not self.cards[mid].get("demo"):
             demo += [{"id": "p4", "text": "按「查詢」"}]
         split = 2 if columns else len(demo)
+        take = self.cards[mid]["take"] = self.cards[mid].get("take", 0) + 1
 
         def add(i: int) -> None:
             data = self.cards[mid]["data"]
-            if self.waiting != mid or not data["recording"]:
+            if self.waiting != mid or not data["recording"] or self.cards[mid]["take"] != take:
                 return
             data["steps"] = data["steps"] + [dict(demo[i], where="once" if i < split else "each")]
             data["dropped"] = i
@@ -482,8 +649,7 @@ class Collect:
                  title="進階調整")
 
     def ask_pick(self, depth: int) -> None:
-        data = {"mode": "all", "fields": [{"name": LEVELS[depth], "ops": TEXT_OPS}, {"name": "日期", "ops": DATE_OPS}], "where": [], "counts": {}, "items": [
-            {"id": str(i), "text": n, "meta": m, "state": "in", "checked": True} for i, (n, m) in enumerate(self.members(depth, self.chosen(depth)))]}
+        data = {"mode": "all", "fields": [{"name": LEVELS[depth], "ops": TEXT_OPS}, {"name": "日期", "ops": DATE_OPS}], "where": [], "counts": {}, "items": self.pick_items(depth)}
         if depth == 0:
             data.update(mode="where", where=[{"id": "w1", "field": "日期", "op": "within", "value": "3 個月"}])
         if depth == 1:
@@ -492,8 +658,11 @@ class Collect:
         self.ask("pick", depth, f"要哪幾{'家' if depth == 0 else '份'}{LEVELS[depth]}？", [opt("next", "下一步", PRIMARY)], data, title=f"要哪些{LEVELS[depth]}")
 
     def ask_actions(self, depth: int) -> None:
-        if self.rejoin():
-            return
+        if self.rebuild:                                   # 前半段重新建好了，回到原來那一則
+            self.rebuild = False
+            if self.held:
+                self.resume()
+                return
         unit = "家公司" if depth == 0 else "份" + LEVELS[depth]
         who = "筆" if self.source == "list" else unit
         done = opt("next", "下一步" if depth == 0 else f"這一層好了，回到「{LEVELS[depth - 1]}」", PRIMARY)
@@ -516,21 +685,17 @@ class Collect:
         elif option == "open":
             action = next((a for a in self.actions[depth] if a["id"] == values.get("id")), {})
             if action.get("inner"):
-                self.actions[depth] = [a for a in self.actions[depth] if a is not action]
                 self.ask_actions(depth + 1)
-            else:
-                self.pointing = None
-                self.actions[depth] = [a for a in self.actions[depth] if a is not action]
-                self.pointing = ("action", (depth, "read"))
-                self.replied("picked", {})
+            else:                                          # 帶著原來的內容打開，答完更新同一個動作
+                was = next((c for c in reversed(self.cards.values()) if action and c.get("action") == action["id"]), None)
+                self.ask_value(depth, json.loads(json.dumps(was["data"])) if was else None, action.get("id"))
         elif kind == "demo":
             item = "0050" if self.source == "list" else ITEMS[depth][0][0]
             card["payload"]["summary"] = "正在示範"
             self.mock.emit("message", card["message"])
             self.ask("steps", depth, f"用「{item}」示範一次", [opt("arrived", "這一筆做完了", PRIMARY)], {
-                "recording": True, "demo": True, "dropped": 0, "columns": [], "steps": [],
-                "hint": "網頁照常使用：點進去、按下載。其他的會照做，不用回到清單。"}, title=f"示範「{item}」", edit=False)
-            self.record(self.waiting)
+                "recording": True, "dropped": 0, "columns": [], "steps": [],
+                "hint": "網頁照常使用：點進去、按下載。其他的會照做，不用回到清單。"}, title=f"示範「{item}」", edit=False, demo=True)
         elif option == "suggest" or kind == "inner":
             self.go_inner(depth)
         else:
@@ -547,8 +712,13 @@ class Collect:
         self.say(f"接下來處理每一{'家' if depth == 0 else '份'}{LEVELS[depth]}裡面的「{LEVELS[depth + 1]}」。")
         self.point("list", f"請點其中一份{LEVELS[depth + 1]}。", depth + 1, ITEMS[depth + 1][0][0])
 
-    def add(self, depth: int, action: dict) -> None:
-        self.actions[depth] = self.actions[depth] + [dict({k: v for k, v in action.items() if v}, id=f"a{depth}{len(self.actions[depth])}{self.seq}")]
+    def add(self, depth: int, action: dict) -> str:
+        aid = f"a{depth}{len(self.actions[depth])}{self.seq}"
+        self.actions[depth] = self.actions[depth] + [dict({k: v for k, v in action.items() if v}, id=aid)]
+        return aid
+
+    def pick_items(self, depth: int) -> list[dict]:
+        return [{"id": str(i), "text": n, "meta": m, "state": "in", "checked": True} for i, (n, m) in enumerate(self.members(depth, self.chosen(depth)))]
 
     def ask_output(self) -> None:
         self.ask("output", 0, "要交出什麼？", [opt("next", "先試做 3 筆", PRIMARY)], {
@@ -622,10 +792,13 @@ class Collect:
             else:
                 payload["blocked"] = "兩個網址不同的地方要是清單裡的代碼。對不上時，改選「在網頁上輸入」。" if a and b else "請貼兩筆的網址，我會找出哪一段是代碼。"
 
+    def compute_before(self, payload, data, card) -> None:
+        payload["summary"] = {"record": "操作一次", "no": "不用"}.get(data["choice"], "")
+
     def compute_steps(self, payload, data, card) -> None:
         n = len(data["steps"])
         payload["summary"] = f"記下 {n} 步"
-        payload["yaml"] = None if data["recording"] or data.get("demo") else "before:\n" + "\n".join(
+        payload["yaml"] = None if data["recording"] or card.get("demo") else "before:\n" + "\n".join(
             f"  - {'choose' if s.get('value') else 'click'}: {s['text'].split('「')[1].split('」')[0]}" for s in data["steps"])
         if not n and not data["recording"]:
             payload["blocked"] = "還沒有步驟。"
@@ -651,7 +824,7 @@ class Collect:
             keep &= set(names[::2])
         if rules["gray"] == "no":
             keep.discard(names[-1])
-        before = {n for n, _ in self.members(card["depth"], card["data"].setdefault("was", data["chosen"]))}
+        before = {n for n, _ in self.members(card["depth"], card.setdefault("was", data["chosen"]))}
         data["items"] = [{"id": n, "text": n, "state": "same" if n in before else "added"} if n in keep else {"id": n, "text": n, "state": "removed"}
                          for n in names if n in keep or n in before]
         data["count"] = len(keep)
@@ -697,6 +870,8 @@ class Collect:
 
     def compute_actions(self, payload, data, card) -> None:
         depth = card["depth"]
+        stored = {a["id"]: a for a in self.actions[depth]}
+        data["actions"] = [{**stored.get(a["id"], a), "optional": a.get("optional", False)} for a in data["actions"]]
         self.actions[depth] = data["actions"]
         payload["summary"] = "、".join(a["title"] for a in data["actions"]) or "還沒有"
         payload["blocked"] = None if data["actions"] else "請先選一件要做的事。"

@@ -155,11 +155,18 @@ function ChatPane({ s, pending, onPickStep, labelled }) {
       if (performance.now() < until) frame = requestAnimationFrame(again);
     });
     const stop = () => cancelAnimationFrame(frame);
-    const hands = ["wheel", "pointerdown", "touchstart", "keydown"];
-    hands.forEach((name) => window.addEventListener(name, stop, { passive: true, capture: true }));
+    // 只有真的要自己看別處才停：在對話裡捲動、點、打字，或按會捲動、移動焦點的鍵。連點兩下「下一步」不算
+    const keys = (event) => {
+      if (event.target.closest(".c-card input, .c-card textarea, .c-card select")
+        || /^(Arrow|Page|Home$|End$|Tab$)/.test(event.key) || (event.key === " " && !event.target.closest(".answer-bar"))) stop();
+    };
+    const hands = ["wheel", "pointerdown", "touchstart"];
+    hands.forEach((name) => box.addEventListener(name, stop, { passive: true }));
+    window.addEventListener("keydown", keys, true);
     return () => {
       stop();
-      hands.forEach((name) => window.removeEventListener(name, stop, { capture: true }));
+      hands.forEach((name) => box.removeEventListener(name, stop));
+      window.removeEventListener("keydown", keys, true);
     };
   }, [card && pending.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return h("div", { className: "chat-pane" },

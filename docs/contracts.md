@@ -85,7 +85,7 @@
 
 選項 id 的完整對照在 `engine/text.py`。前端不解讀選項 id，只依 `tone` 決定外觀；唯一的例外是 error 訊息的 `rerun_to`：前端不直接送出，而是切到步驟分頁（覆蓋對話框先展開成側邊欄），由使用者在某一步按「重跑到這一步」送 `option: "rerun_to"`、`values: {step}`。
 
-引擎拒絕回答時只補一則 say（原訊息維持等待）；**卡片例外**：用 `payload.error` 說明，見 5.1。前端收到任何新的 relay 訊息就結束「送出中」狀態。
+引擎拒絕回答時只補一則 say（原訊息維持等待）；**卡片例外**：用 `payload.error` 說明，見 5.1。「一次只會有一則等回答」在改前面的卡片時也有例外：可能有兩則 `answered: false`，以 `state.waiting` 為準。前端收到任何新的 relay 訊息就結束「送出中」狀態。
 
 ### 外觀切換不會來回打轉
 
@@ -144,7 +144,7 @@
 {"message": "c2", "reopen": true, "rev": {"id": "k3f", "n": 21}}
 ```
 
-編輯的回音是同一個 `id`、`answered: false`、`seen: {"k3f": 7}`；回答的回音是 `answered: true`、`seen: {"k3f": 8}`，接著送 `state`（`waiting: null`）和下一則。
+編輯的回音是同一個 `id`、`answered: false`、`seen: {"k3f": 7}`；回答的回音是 `answered: true`、`seen: {"k3f": 8}`，接著送 `state`（`waiting: null`）和下一則。卡片收成一行就是回答的紀錄，不另外補使用者的訊息；`point`、`choices`、`form` 照第 4 節補一則。
 
 #### 底部的按鈕與下一步
 
@@ -165,7 +165,7 @@
 | `adjust` | `refresh` | 用現在的網頁更新 | 同一張，換新的 `taken` 與 `items` |
 | `pick` | `next` | 下一步 | `actions` |
 | `actions` | `next` | 下一步／這一層好了，回到「…」 | 最外層：`output`。裡面那層：重問外面一層的 `actions`，多一個 `inner` 動作 |
-| `value` | `next` | 對 | 重問 `actions`，多一個動作 |
+| `value` | `next` | 對 | 重問 `actions`，多一個動作（改已經加好的值時，更新原來那個） |
 | `value` | `point` | 重新指一次 | `point` → 同一張 |
 | `output` | `next` | 先試做 3 筆 | 試做；有問題時用 `choices` 問，最後是 `trial` |
 | `trial` | `run` | 全部執行 | 開始全部執行 |
@@ -177,19 +177,29 @@
 
 #### 改前面的卡片：哪些要再確認
 
-1. 收到 `reopen`：記住現在的 `waiting`（下面叫**原來那一張**；已經記住了就不換），把要改的那張設成 `answered: false`，`waiting` 指向它。
-2. 使用者答完：`data` 和打開前一樣，就直接到第 5 步。還沒完的不算答完：`list` 的 `more`、`adjust`，`before` 的 `record`，`actions` 裡加動作，這些照按鈕表走，重問的那一張答完才算。重問到的正好是原來那一張時，由新的接手。
-3. 不一樣時照下表找**已經答過、沒有 `replaced`** 的卡片，設 `stale: true` 和 `why`，`answered` 仍是 `true`。內容（數量、項目）先重算好。
-4. 依對話裡的順序一張一張問：設 `answered: false`、`waiting` 指向它，`stale` 留著。答完才清掉 `stale`。這時又改了內容，就再照下表加進來（已經在排隊的不重複）。
-5. 都確認完，`waiting` 指回原來那一張（`id` 不變），內容重算後再送一次。原來是 `point` 時要重新開始等使用者點。
+引擎記兩樣東西：**原來那一則**（第一次按「修改」時在等的訊息），以及**佇列**（要再確認的卡片）。
+
+1. **打開**（`reopen`）：還沒有原來那一則就記下現在的 `waiting`。已經有了，表示正在改別張：那一張設 `answered: true`、`stale: true` 放進佇列；等回答的是 `point`、`choices` 時設 `answered: true`，放進佇列的是問它的那張卡片（`adjust`、示範一筆也一樣，設 `replaced`，換問它的那張）。然後把要改的那張移出佇列，設 `answered: false`，`waiting` 指向它。每張卡片記住第一次打開時的 `data`，答完才丟掉。
+2. **還沒答完的**：`list` 的 `more`、`adjust`，`value` 的 `point`，`actions` 裡加或打開動作，都照按鈕表走。中間新出現的卡片照平常的順序問完，直到重問那一張；新的卡片還沒答就被放進佇列的，輪到時也照平常往下走。重問會產生新的一則（舊的 `replaced`），由新的接手打開時的 `data`、佇列裡的位置，或原來那一則。
+3. **答完**：`data` 和打開時不一樣，照下表把受影響的卡片（答過、沒有 `replaced`）設 `stale: true` 與 `why`，重算內容後放進佇列，已經在裡面的不重複。原來那一則也受影響時，只重算內容、不放進佇列，反正最後會回到它。
+   - `before` 的 `data.choice` 記住選了哪個，才比得出來。從「不用」改成「操作一次」：先問 `steps`，做完當作有改，再看佇列。反過來：`steps` 設 `replaced`；原來那一則就是它，或是它問的，就不用回去：佇列問完後，從最後答的那張照平常往下走。
+   - `value`：更新原來那個動作，不是再加一個。裡面那層的 `actions`：更新外面那層的 `inner` 動作。
+4. **下一張**：佇列有東西，就照**對話裡的順序**拿第一張來問：`answered: false`、`waiting` 指向它，`stale` 留到答完。這時又改了內容，照第 3 步。
+5. **都問完**：回到原來那一則，`id` 不變，內容重算後再送一次。它是 `point` 時重新開始等使用者點，是還在錄的 `steps` 時重新開始錄。這次真的改了東西，而它是 `trial`、試做時問的 `choices` 或存檔的 `form`：舊的收掉（卡片設 `replaced`，其他設 `answered: true`），重新試做。
+
+`adjust` 和示範一筆的 `steps` 答完就設 `replaced`：結果已經在 `list`、`actions` 裡，要改從那裡再打開。`actions` 的 `open` 帶著原來的內容打開，答完更新同一個動作，順序不變。`remove` 刪掉動作時，它的 `value` 卡片或裡面各層的卡片也設 `replaced`，移出佇列。
+
+`waiting` 是 null（引擎正在做事）時不能打開：回錯誤「等這一步做完，再改前面的。」，什麼都不變。
+
+所以除了原來那一則和正在問的那一張，其他卡片都是 `answered: true`，都能按「修改」。
 
 | 改了 | 要再確認 | 不用問的 |
 |---|---|---|
 | `where`，還是同一種來源 | 最外層的 `list`、`pick` | `actions` 與裡面各層：是每一筆自己網頁上的事，試做時會檢查，做不到再用對話問 |
-| `where`，網頁 ↔ 清單互換 | 最外層的 `before`、`steps`、`list`、`adjust`、`pick` 設 `replaced`，照上面的按鈕表重新建立，再回到原來那一張 | 同上 |
+| `where`，後面要問的卡片不一樣了（網頁 ↔ 清單，或清單的「網址」↔「在網頁上輸入」） | 最外層的 `before`、`steps`、`list`、`pick` 設 `replaced`，照上面的按鈕表重新建立，再問佇列、回到原來那一則。原來那一則是這幾張之一，或是它們問的，也一樣不用回去 | 同上 |
 | `before`、`steps`（先操作） | 最外層的 `list`、`pick` | 同上 |
 | `list` | 同一層的 `pick` | 同上 |
-| `pick`、`trial` | 沒有 | 全部 |
+| `pick`、`adjust`、`trial` | 沒有 | 全部 |
 | `actions`、`value` | `output`（多了或少了欄位、檔案時） | 其他 |
 | `output` | 沒有 | 全部 |
 
@@ -212,7 +222,7 @@
 | `card` | 欄位 |
 |---|---|
 | `where` | `from`（`page`／`list`）；網頁：`tabs: [{id, title, host}]`、`tab`（分頁的 id，或 `url`＝自己貼）、`url`；清單：`text`、`count`、`first: [文字]`、`whole`（貼的就是完整網址，不用再問怎麼到）、`how`（`url`／`type`）、`examples: [網址, 網址]`、`template`、`previews: [網址]` |
-| `before` | 沒有，只有按鈕 |
+| `before` | `choice`（`no`／`record`，還沒答是 null） |
 | `steps` | `recording`、`hint?`（操作時的說明）、`note?`（例如已換成另一筆示範）、`dropped`、`columns: [欄位名稱]`、`steps: [{id, text, where: once／each, value?, source?: fixed／ask／column, column?, optional?}]`。先操作一次與示範一筆都用這張 |
 | `list` | `label`、`choices`（各有 `sample: [文字]`）、`chosen` |
 | `adjust` | `taken`、`choices`、`chosen`、`rules: [{id, label, value, options}]`、`items: [{id, text, state: same／added／removed}]`、`count` |
