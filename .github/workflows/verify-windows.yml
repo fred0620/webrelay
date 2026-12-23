@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c7fe97fb71cfa1074c03717e39ba5cf9ff796bea
+          ref: 4bb6b0a797e471aa1d7185f05aa5725d6188978c
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -71,3 +71,67 @@ jobs:
             }
           }
           exit $code
+
+      - name: Exercise both edit paths
+        if: always()
+        shell: pwsh
+        run: |
+          $name = '${{ matrix.executable }}'
+          $env:WEBRELAY_BROWSER = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:PYTHONUTF8 = '1'
+          @'
+          import os,sys,subprocess,time,urllib.request
+          from playwright.sync_api import sync_playwright,expect
+          url='http://127.0.0.1:8766'
+          def click(n,s='body'):p.locator(s).get_by_role('button',name=n,exact=True).click()
+          def bar(n):click(n,'.answer-bar')
+          def check(t):
+           h=p.locator('.c-card h3')
+           expect(h).to_have_text(t)
+           p.wait_for_timeout(1000)
+           y=h.bounding_box(); box=p.locator('.chat-scroll').bounding_box()
+           assert box['y']<=y['y']<=box['y']+box['height']-y['height'],(t,y,box)
+           print('::notice::',w,t,y['y'])
+          server=subprocess.Popen([sys.executable,'scripts/dev_mock.py'])
+          try:
+           for i in range(25):
+            try: urllib.request.urlopen(url);break
+            except OSError: time.sleep(.5)
+           with sync_playwright() as pw:
+            b=pw.chromium.launch(executable_path=os.environ['WEBRELAY_BROWSER'])
+            for w in [400,720]:
+             p=b.new_page(viewport=dict(width=w,height=860))
+             p.set_default_timeout(8500)
+             p.goto(url);p.locator('body[data-ready]').wait_for()
+             assert p.request.post(url+'/api/session',data={'kind':'collect'}).ok
+             if w==720:click('展開寬版')
+             for n in ['下一步','不用，已經看到了','對','下一步']+['要','對','下一步']*2:click(n,'.c-soft') if n=='要' else bar(n)
+             end='每一份附件要做什麼？'
+             check(end)
+             names=lambda:set(p.locator('.c-line [role=button]').evaluate_all("els=>els.map(e=>e.getAttribute('aria-label'))"))
+             initial=names()
+             assert len(initial)==10
+             for tab in ['t2','t1']:
+              click('修改「資料在哪裡」')
+              check('要抓的東西在哪裡？')
+              sel=p.get_by_label('從哪個分頁開始')
+              sel.select_option(tab)
+              if tab=='t1':
+               p.wait_for_timeout(500)
+               click('修改「要哪些公司」')
+               check('要哪幾家公司？')
+               assert '修改「資料在哪裡」' in names()
+               bar('下一步')
+               check('要抓的東西在哪裡？')
+               assert sel.input_value()==tab
+               bar('下一步')
+              else:p.locator('.answer-bar').get_by_text('下一步').dblclick(delay=75)
+              check('找到 12 家公司，對嗎？')
+              bar('對');check('要哪幾家公司？');bar('下一步');check(end)
+              assert names()==initial
+             print('::notice::Passed both paths',w,len(initial))
+             p.request.post(url+'/api/session/control',data={'action':'stop'});p.close()
+            b.close()
+          finally:server.terminate()
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/paths43.py"
+          app/.venv/Scripts/python.exe "$env:RUNNER_TEMP/paths43.py"
