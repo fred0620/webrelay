@@ -128,7 +128,8 @@ function ChatPane({ s, pending, onPickStep, labelled }) {
   const scroller = useRef(null);
   const card = pending && pending.kind === "card";
   const last = s.messages[s.messages.length - 1];
-  const atEnd = card && last && last.id === pending.id;
+  // 後面沒有別的卡片：是最新的一題，不是回頭改前面的
+  const atEnd = card && !s.messages.slice(s.messages.indexOf(pending) + 1).some((m) => m.kind === "card");
   // 卡片在編輯時會一直更新，不能每次都捲到底：有新的一則才捲。回頭改前面的卡片時，捲到那張的開頭，之後有新訊息也留在那裡
   useStickToBottom(scroller, card ? [atEnd ? s.messages.length : 0, pending.id] : [s.messages.length, last, pending && pending.id]);
   useLayoutEffect(() => {
