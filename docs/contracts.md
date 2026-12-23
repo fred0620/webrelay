@@ -119,6 +119,92 @@
 
 **重問**：同一張卡片後面又問一次時（例如加了一個動作），前面那則標 `replaced`，不再顯示。
 
+#### 一則完整的卡片與回答
+
+```json
+{"id": "c2", "role": "relay", "kind": "card", "text": "要抓的東西在哪裡？", "answered": false, "at": "2026-12-23T15:30:00",
+ "options": [{"id": "next", "label": "下一步", "tone": "primary"}],
+ "payload": {"card": "where", "title": "", "summary": "公司公開資料", "level": [], "n": 1, "total": 7, "edit": true,
+             "stale": false, "seen": {},
+             "yaml": "start:\n  url: \"https://reports.example.com/companies\"",
+             "data": {"from": "page", "tabs": [{"id": "t1", "title": "公司公開資料", "host": "reports.example.com"}], "tab": "t1", "url": ""}}}
+```
+
+使用者換了分頁（編輯），再按「下一步」（回答），再從後面回來改（重新打開）：
+
+```json
+{"message": "c2", "draft": true, "rev": {"id": "k3f", "n": 7}, "values": {"tab": "t2"}}
+```
+
+```json
+{"message": "c2", "option": "next", "rev": {"id": "k3f", "n": 8}, "values": {}}
+```
+
+```json
+{"message": "c2", "reopen": true, "rev": {"id": "k3f", "n": 21}}
+```
+
+編輯的回音是同一個 `id`、`answered: false`、`seen: {"k3f": 7}`；回答的回音是 `answered: true`、`seen: {"k3f": 8}`，接著送 `state`（`waiting: null`）和下一則。
+
+#### 底部的按鈕與下一步
+
+`options` 的 `id` 固定，文字可以依情況換（例如「先試做 3 筆」只有 2 筆時寫 2）。`point` 是「請在網頁上點」的訊息，點完才送下一張。
+
+| `card` | `option` | 文字 | 接下來 |
+|---|---|---|---|
+| `where` | `next` | 下一步 | 網頁：`before`。清單：在網頁上輸入 → `steps`；其他 → `actions` |
+| `before` | `no` | 不用，已經看到了 | `point` → `list` |
+| `before` | `record` | 要，我操作一次給你看 | `steps`（`recording: true`） |
+| `steps` | `arrived` | 到了／這一筆做完了 | 先操作：同一張，`recording: false`，按鈕換成下面三個。示範一筆：同名按鈕有好幾個時先用 `choices` 問要哪一個，再回 `actions` |
+| `steps` | `next` | 可以了 | 網頁：`point` → `list`。清單：`actions` |
+| `steps` | `replay`、`again` | 重播一次、重新操作 | 同一張；`again` 清空步驟、`recording: true` |
+| `list` | `yes` | 對 | `pick` |
+| `list` | `more` | 再點一個也要的 | `point` → 重問 `list` |
+| `list` | `adjust` | 進階調整 | `adjust` |
+| `adjust` | `next`、`cancel` | 用這一種、取消 | 重問 `list`；`cancel` 用原來那一種 |
+| `adjust` | `refresh` | 用現在的網頁更新 | 同一張，換新的 `taken` 與 `items` |
+| `pick` | `next` | 下一步 | `actions` |
+| `actions` | `next` | 下一步／這一層好了，回到「…」 | 最外層：`output`。裡面那層：重問外面一層的 `actions`，多一個 `inner` 動作 |
+| `value` | `next` | 對 | 重問 `actions`，多一個動作 |
+| `value` | `point` | 重新指一次 | `point` → 同一張 |
+| `output` | `next` | 先試做 3 筆 | 試做；有問題時用 `choices` 問，最後是 `trial` |
+| `trial` | `run` | 全部執行 | 開始全部執行 |
+| `trial` | `change` | 修改 | 同一張，`notes` 說明按哪裡改 |
+| `trial` | `save` | 存起來 | `form`（流程名稱、分組） |
+| `point` | `cancel` | 先不要 | 重新打開問之前的那一張 |
+
+卡片內容裡的按鈕：`actions` 的 `add` → `point`（或 `demo` 的 `steps`、`inner` 的 `point` → 下一層 `list`）；`suggest` 等於加 `inner`；`open` → 裡面那層的 `actions`，或 `value`；`remove`、`clear_history` → 同一張；`point` → `point` → 同一張。
+
+#### 改前面的卡片：哪些要再確認
+
+1. 收到 `reopen`：記住現在的 `waiting`（下面叫**原來那一張**；已經記住了就不換），把要改的那張設成 `answered: false`，`waiting` 指向它。
+2. 使用者答完：`data` 和打開前一樣，就直接到第 5 步。還沒完的不算答完：`list` 的 `more`、`adjust`，`before` 的 `record`，`actions` 裡加動作，這些照按鈕表走，重問的那一張答完才算。重問到的正好是原來那一張時，由新的接手。
+3. 不一樣時照下表找**已經答過、沒有 `replaced`** 的卡片，設 `stale: true` 和 `why`，`answered` 仍是 `true`。內容（數量、項目）先重算好。
+4. 依對話裡的順序一張一張問：設 `answered: false`、`waiting` 指向它，`stale` 留著。答完才清掉 `stale`。這時又改了內容，就再照下表加進來（已經在排隊的不重複）。
+5. 都確認完，`waiting` 指回原來那一張（`id` 不變），內容重算後再送一次。原來是 `point` 時要重新開始等使用者點。
+
+| 改了 | 要再確認 | 不用問的 |
+|---|---|---|
+| `where`，還是同一種來源 | 最外層的 `list`、`pick` | `actions` 與裡面各層：是每一筆自己網頁上的事，試做時會檢查，做不到再用對話問 |
+| `where`，網頁 ↔ 清單互換 | 最外層的 `before`、`steps`、`list`、`adjust`、`pick` 設 `replaced`，照上面的按鈕表重新建立，再回到原來那一張 | 同上 |
+| `before`、`steps`（先操作） | 最外層的 `list`、`pick` | 同上 |
+| `list` | 同一層的 `pick` | 同上 |
+| `pick`、`trial` | 沒有 | 全部 |
+| `actions`、`value` | `output`（多了或少了欄位、檔案時） | 其他 |
+| `output` | 沒有 | 全部 |
+
+例：在第三層（附件）的 `actions` 改最前面的分頁。`c2`＝資料在哪裡、`c6`＝公司清單、`c7`＝要哪幾家、`c20`＝每一份附件要做什麼。
+
+| 使用者 | `waiting` | `c2` | `c6` | `c7` | `c20` |
+|---|---|---|---|---|---|
+| 停在附件 | `c20` | 答過 | 答過 | 答過 | 等回答 |
+| 修改 `c2` | `c2` | 等回答 | 答過 | 答過 | 還沒答 |
+| 換分頁，下一步 | `c6` | 答過 | 等回答、`stale` | 答過、`stale` | 還沒答 |
+| 對 | `c7` | 答過 | 答過 | 等回答、`stale` | 還沒答 |
+| 下一步 | `c20` | 答過 | 答過 | 答過 | 等回答 |
+
+報告、附件那兩層的 `list`、`pick`、`actions` 都不動。
+
 **規則**：`payload.yaml` 是這張卡片的規則，沒有就不顯示「規則」。使用者改規則時送 `values: {yaml: 文字}`。合法就更新 `data`；不合法時 `yaml` **原樣留著**、給 `yaml_error` 與 `blocked`，`data` 不變。之後使用者改了卡片的欄位，就以卡片為準重新產生 `yaml`，錯誤的文字丟掉。同一個請求裡兩種都有時以 `yaml` 為準。
 
 `data` 的欄位。兩種清單的寫法：**choices** 是 `[{id, label, hint?, count?}]`（一列一列或按鈕），**options** 是 `[{value, label}]`（下拉選單）。有 `id` 的清單 `id` 不能重複，名稱可以重複。

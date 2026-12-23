@@ -347,3 +347,34 @@ def test_text_for_a_cleaning_step(guide):
     expect(card.get_by_role("table")).to_contain_text("新台幣 1,250,000")
     card.get_by_label("「只留這個字前面的」的字").fill(",")
     expect(card.get_by_role("cell", name="890", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [400, 720])
+def test_the_question_is_readable_when_later_cards_are_asked_again(guide, width):
+    """在第三層改最前面的卡片：每一張重問的，題目都要在對話可視區裡，不用自己捲。"""
+    g = guide(width=width, height=860)
+    page = g.page
+    if width == 720:
+        page.get_by_role("button", name="展開寬版").click()
+    g.to_actions()
+    g.down("找到 8 份報告，對嗎？", "要哪幾份報告？")
+    g.card("每一份報告要做什麼？")
+    g.down("找到 3 份附件，對嗎？", "要哪幾份附件？")
+    g.card("每一份附件要做什麼？")
+
+    def readable(title):
+        g.card(title)
+        page.wait_for_timeout(1000)                  # 等捲動與動畫都停下來
+        box = page.locator(".chat-scroll").bounding_box()
+        head = page.locator(".c-card").get_by_role("heading", name=title).bounding_box()
+        assert box["y"] <= head["y"] and head["y"] + head["height"] <= box["y"] + box["height"], (title, box, head)
+
+    page.get_by_role("button", name="修改「資料在哪裡」").click()
+    readable("要抓的東西在哪裡？")
+    page.get_by_label("從哪個分頁開始").select_option("t2")
+    g.press("下一步")
+    readable("找到 12 家公司，對嗎？")
+    g.press("對")
+    readable("要哪幾家公司？")
+    g.press("下一步")
+    readable("每一份附件要做什麼？")

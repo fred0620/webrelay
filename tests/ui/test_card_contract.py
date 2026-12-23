@@ -411,3 +411,18 @@ def test_floating_dialog_leaves_the_stop_button_focused(engine, open_page):
     e.card("m2", "value", value(), text="第二題")
     expect(page.get_by_text("第二題")).to_be_visible()
     expect(stop).to_be_focused()
+
+
+def test_scrolling_away_right_after_a_change_is_respected(engine, open_page):
+    """換題後會對準題目一小段時間；使用者自己捲就不再拉回來。"""
+    e = engine()
+    for i in range(20):
+        e.card(f"m{i}", "list", MINIMAL["list"], wait=False, answered=True, title=f"第 {i} 題")
+    e.card("m20", "value", value(), text="這一題")
+    page = open_page("/")
+    e.card("m21", "value", value(), text="下一題")
+    expect(page.get_by_role("heading", name="下一題")).to_be_visible()
+    page.mouse.move(200, 300)
+    page.mouse.wheel(0, -5000)
+    page.wait_for_timeout(1200)
+    assert page.evaluate("document.querySelector('.chat-scroll').scrollTop") == 0

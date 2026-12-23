@@ -33,6 +33,9 @@ DATE_OPS = [{"value": "within", "label": "最近"}, {"value": "after", "label": 
 CLEAN = {"digits": "只留數字", "trim": "去掉前後空白", "after": "只留這個字前面的", "date": "改成 2026-12-23 這種日期"}
 PRIMARY, DEFAULT = "primary", "default"
 
+# 改了這種卡片，要再確認哪些（docs/contracts.md 第 5.1 節）
+AFFECTS = {"where": {"list", "pick"}, "before": {"list", "pick"}, "steps": {"list", "pick"}, "list": {"pick"}, "actions": {"output"}, "value": {"output"}}
+
 
 def opt(oid: str, label: str, tone: str = DEFAULT, hint: str | None = None) -> dict:
     return {"id": oid, "label": label, "tone": tone, **({"hint": hint} if hint else {})}
@@ -47,6 +50,7 @@ class Collect:
         self.waiting: str | None = None
         self.cards: dict[str, dict] = {}                   # 訊息 id → {name, depth, message}
         self.redo: list[str] = []                          # 改了前面的卡片後，還要再問的
+        self.rebuild = False                               # 換成另一種來源：前半段重新建立，再回到 redo
         self.later: str | None = None                      # 改前面的卡片時，先放著的那一張
         self.timers: list[threading.Timer] = []
         self.actions: dict[int, list[dict]] = {0: [], 1: [], 2: []}
@@ -89,6 +93,8 @@ class Collect:
             if (old["name"], old["depth"]) == (name, depth) and not old["payload"].get("replaced"):
                 old["payload"]["replaced"] = True
                 self.mock.emit("message", old["message"])
+                if old["message"]["id"] == self.later:
+                    self.later = None                      # 正好重問到原來那一張：由新的接手
         card = {"name": name, "depth": depth, "data": data}
         payload = {"card": name, "data": data, "level": LEVELS[:depth + 1] if depth else [], "edit": edit, "title": title, "seen": {},
                    "n": None if depth else NUMBER["actions"] if data.get("demo") else NUMBER.get(name), "total": TOTAL}
@@ -211,6 +217,14 @@ class Collect:
                 self.say("重播好了，每一步都做得到。")
                 self.refresh(mid)
                 return None
+        if name == "adjust" and option == "refresh":
+            data["taken"] = datetime.now().strftime("%m/%d %H:%M")
+            self.refresh(mid)
+            return None
+        if name == "trial" and option == "change":
+            data["notes"] = ["按上面任何一行的「修改」，改完會再試一次。"]
+            self.refresh(mid)
+            return None
         if name == "actions" and option in ("remove", "add", "open", "point", "suggest"):
             if option == "remove":
                 self.actions[depth] = data["actions"] = [a for a in data["actions"] if a["id"] != values.get("id")]
@@ -222,22 +236,26 @@ class Collect:
             self.point("again", "請在網頁上再點一次那個地方。", card)
             return None
         self.finish(card)
-        if self.later is not None:                       # 改的是前面的卡片
+        side = (name in ("adjust", "value") or (name, option) in (("list", "more"), ("list", "adjust"), ("before", "record")))
+        if self.later is not None and not side:          # 改的是前面的卡片，而且改完了（不是還要再點、再調整）
             self.back(card)
             return None
         self.state("running")
-        self.advance(card, option)
+        self.advance(card, option, side)
         return None
 
     def back(self, card: dict) -> None:
         """前面的卡片改好了：受影響的標成需要再確認，一張一張重新問，再回到原來那一張。"""
         later, self.later = self.later, None
         if repr(card["data"]) != card.get("before"):
-            order = list(self.cards)
-            affects = {"where": {"list", "pick"}, "steps": {"list", "pick"}, "list": {"pick"}}.get(card["name"], set())
-            for mid in order[order.index(card["message"]["id"]) + 1:]:
-                other = self.cards[mid]
-                if other["name"] in affects and other["depth"] == card["depth"] and other["message"]["answered"]:
+            if card["name"] == "where" and self.source != card["data"]["from"]:
+                self.start_over(card, later)
+                return
+            affects = AFFECTS.get(card["name"], set())
+            for mid, other in self.cards.items():
+                if other["message"]["id"] in self.redo or other["payload"].get("replaced") or other["message"]["id"] == later:
+                    continue
+                if other["name"] in affects and other["depth"] in (card["depth"], 0 if other["name"] == "output" else card["depth"]) and other["message"]["answered"]:
                     if other["name"] == "pick":
                         other["data"]["items"] = [{"id": str(i), "text": n, "meta": m, "state": "in", "checked": True}
                                                   for i, (n, m) in enumerate(self.members(card["depth"], self.chosen(card["depth"])))]
@@ -246,6 +264,34 @@ class Collect:
                     self.mock.emit("message", other["message"])
         self.redo.append(later)
         self.next_redo()
+
+    def start_over(self, card: dict, later: str) -> None:
+        """網頁 ↔ 代碼清單：原本的清單和條件不適用，重新建立這幾張；要做的事留著，最後再確認。"""
+        for other in self.cards.values():
+            if other["depth"] == 0 and other["name"] in ("before", "steps", "list", "adjust", "pick") and not other["payload"].get("replaced"):
+                other["payload"]["replaced"] = True
+                self.mock.emit("message", other["message"])
+                if other["message"]["id"] == later:
+                    later = ""
+        self.redo = [later] if later else []
+        self.rebuild = bool(later)
+        self.state("running")
+        self.advance(card, "next")
+
+    def rejoin(self) -> bool:
+        """前半段重新建好了：回到原來在等的那一張。"""
+        if not self.rebuild:
+            return False
+        self.rebuild = False
+        self.next_redo()
+        return True
+
+    def previous(self) -> None:
+        """「先不要」：回到問之前的那一張。"""
+        card = [c for c in self.cards.values() if c["message"]["answered"] and not c["payload"].get("replaced")][-1]
+        card["message"]["answered"] = False
+        self.refresh(card["message"]["id"])
+        self.wait(card["message"])
 
     def next_redo(self) -> None:
         mid = self.redo.pop(0)
@@ -267,8 +313,8 @@ class Collect:
 
     # ---------- 下一步 ----------
 
-    def advance(self, card: dict, option: str) -> None:
-        if self.redo:
+    def advance(self, card: dict, option: str, side: bool = False) -> None:
+        if self.redo and not self.rebuild and not side:
             self.next_redo()
             return
         name, depth = card["name"], card["depth"]
@@ -325,9 +371,6 @@ class Collect:
                 self.wait(self.message("form", "存起來，下次在首頁就能直接執行。", fields=[
                     {"name": "name", "label": "流程名稱", "type": "text", "value": "公司報告附件", "required": True},
                     {"name": "group", "label": "分組", "type": "text", "value": "", "hint": "可以不填"}]))
-            elif option == "change":
-                self.say("按上面任何一行的「修改」，改完會再試一次。")
-                self.trial_card()
             else:
                 self.message("done", "這是畫面草稿，按這裡之後會開始做全部 96 份。", payload={"outputs": []})
                 self.state("done")
@@ -336,7 +379,9 @@ class Collect:
     def replied(self, option: str | None, body: dict) -> None:
         tag, extra = self.pointing or ("", None)
         self.pointing = None
-        if tag == "list":
+        if option == "cancel" and tag != "again":
+            self.previous()
+        elif tag == "list":
             self.ask_list(extra)
         elif tag == "again":
             card = extra
@@ -345,9 +390,7 @@ class Collect:
             self.wait(card["message"])
         elif tag == "action":
             depth, kind = extra
-            if option == "cancel":
-                self.ask_actions(depth)
-            elif kind == "read":
+            if kind == "read":
                 self.ask("value", depth, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], {
                     "name": "資本額", "clean": [{"id": "k1", "op": "digits", "label": CLEAN["digits"]}],
                     "ops": [{"value": k, "label": v, **({"arg": "元"} if k == "after" else {})} for k, v in CLEAN.items()], "preview": []}, title="抓一個值")
@@ -449,6 +492,8 @@ class Collect:
         self.ask("pick", depth, f"要哪幾{'家' if depth == 0 else '份'}{LEVELS[depth]}？", [opt("next", "下一步", PRIMARY)], data, title=f"要哪些{LEVELS[depth]}")
 
     def ask_actions(self, depth: int) -> None:
+        if self.rejoin():
+            return
         unit = "家公司" if depth == 0 else "份" + LEVELS[depth]
         who = "筆" if self.source == "list" else unit
         done = opt("next", "下一步" if depth == 0 else f"這一層好了，回到「{LEVELS[depth - 1]}」", PRIMARY)

@@ -124,6 +124,13 @@ function SessionBody({ s, wide }) {
       tab === "chat" || showChatSide ? h(ChatPane, { s, pending, onPickStep: () => setTab("steps"), labelled: tab === "chat" }) : null));
 }
 
+/** 元素在捲動容器內容裡的位置。換題時泡泡會滑動，getBoundingClientRect 量到的是滑到一半的位置，所以不用它。 */
+function topIn(box, node) {
+  let top = 0;
+  for (let at = node; at && at !== box; at = at.offsetParent) top += at.offsetTop;
+  return top;
+}
+
 function ChatPane({ s, pending, onPickStep, labelled }) {
   const scroller = useRef(null);
   const card = pending && pending.kind === "card";
@@ -135,9 +142,25 @@ function ChatPane({ s, pending, onPickStep, labelled }) {
   useLayoutEffect(() => {
     const box = scroller.current;
     const node = card && box && box.querySelector(".c-card");
-    if (node && (!atEnd || node.offsetHeight > box.clientHeight - 32)) {
-      box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
-    }
+    if (!node) return undefined;
+    const aim = () => {
+      const top = !atEnd || node.offsetHeight > box.clientHeight - 32;
+      box.scrollTop = top ? topIn(box, node) - 16 : box.scrollHeight;
+    };
+    aim();
+    // 換題後約半秒，每一列會滑到新位置（整段高度不變，觀察大小抓不到）：這段時間每一格都重新對準，使用者自己動手就停
+    const until = performance.now() + 900;
+    let frame = requestAnimationFrame(function again() {
+      aim();
+      if (performance.now() < until) frame = requestAnimationFrame(again);
+    });
+    const stop = () => cancelAnimationFrame(frame);
+    const hands = ["wheel", "pointerdown", "touchstart", "keydown"];
+    hands.forEach((name) => window.addEventListener(name, stop, { passive: true, capture: true }));
+    return () => {
+      stop();
+      hands.forEach((name) => window.removeEventListener(name, stop, { capture: true }));
+    };
   }, [card && pending.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return h("div", { className: "chat-pane" },
     h(LevelBar, { level: pending && pending.payload && pending.payload.level }),

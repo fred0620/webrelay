@@ -81,6 +81,7 @@ RULES: list[tuple[str, set[str]]] = [
     ("scripts/dev_mock.py", SCREEN),
     ("scripts/dev_collect.py", {"tests/ui/test_collect_cards.py"}),
     ("scripts/*", set()),
+    ("docs/contracts.md", set()),
     ("tests/ui/conftest.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("tests/ui/uihelpers.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("tests/release/*", set()),
@@ -89,6 +90,9 @@ RULES: list[tuple[str, set[str]]] = [
 # 改了也不影響測試結果
 IGNORED = ["docs/*", "*.md", "app/user-guide.html", "app/update-guide.html", "tests/ui/screens/*", ".github/*", ".gitlab-ci.yml",
            ".gitignore", ".gitattributes"]
+
+# 測試會讀的文件
+TESTED_DOCS = {"docs/contracts.md"}
 
 
 def git(*args: str, stdin: str | None = None) -> str:
@@ -146,7 +150,7 @@ def slow_tests_for(path: str) -> set[str] | None:
 
 def select(changed: list[str]) -> tuple[list[str], list[str]]:
     """回傳（要跑的測試檔, 不認得的檔案）。"""
-    code = [p for p in changed if not any(fnmatchcase(p, pattern) for pattern in IGNORED)]
+    code = [p for p in changed if not any(fnmatchcase(p, pattern) for pattern in IGNORED) or p in TESTED_DOCS]
     if not code:
         return [], []
     slow: set[str] = set()

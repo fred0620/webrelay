@@ -35,6 +35,7 @@ def test_browser_tests_are_listed_as_slow():
 
 def test_docs_need_no_tests():
     assert check.select(["docs/handoff.md", "AGENTS.md", "tests/ui/screens/dialog.png"]) == ([], [])
+    assert "tests/test_card_contract_doc.py" in check.select(["docs/contracts.md"])[0]      # 測試會讀這一份
     assert check.select(["app/webrelay/web/index.html"])[0] and check.select(["app/webrelay/playground/02-list.html"])[0]
 
 
