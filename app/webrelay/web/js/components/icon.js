@@ -17,6 +17,13 @@ const OWN = {
   expand: [["path", { d: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" }]],
   collapse: [["path", { d: "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" }]],
   rerun: [["path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }], ["path", { d: "M3 3v5h5" }]],
+  "arrow-up": [["path", { d: "M12 19V5M6 11l6-6 6 6" }]],
+  "arrow-down": [["path", { d: "M12 5v14M6 13l6 6 6-6" }]],
+  download: [["path", { d: "M12 4v11M7 11l5 5 5-5M5 20h14" }]],
+  table: [["rect", { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ["path", { d: "M3 10h18M9 10v9" }]],
+  text: [["path", { d: "M5 6h14M5 12h14M5 18h8" }]],
+  branch: [["path", { d: "M6 4v16M6 9h7a4 4 0 0 1 4 4v1" }], ["path", { d: "M14 12l3 3 3-3" }]],
+  rules: [["path", { d: "M9 8l-4 4 4 4M15 8l4 4-4 4" }]],
   cursor: [["path", { d: "M4 4l7 17 2.5-7.5L21 11z" }]],
   loop: [["path", { d: "M17 2l4 4-4 4" }], ["path", { d: "M3 11v-1a4 4 0 0 1 4-4h14" }], ["path", { d: "M7 22l-4-4 4-4" }], ["path", { d: "M21 13v1a4 4 0 0 1-4 4H3" }]],
 };

@@ -31,6 +31,10 @@ if str(ROOT / "app") not in sys.path:
 
 from flask import Flask, Response, jsonify, request, send_from_directory  # noqa: E402
 
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+from dev_collect import Collect  # noqa: E402
 from webrelay.contracts.fake import demo_dictionary, demo_flow  # noqa: E402
 from webrelay.contracts.model import Cues, Element, Flow, ITEM, PendingUpdate  # noqa: E402
 
@@ -40,7 +44,7 @@ FIXTURES = ROOT / "app" / "webrelay" / "contracts" / "fixtures"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error"}
+NEEDS_ANSWER = {"choices", "multi", "text", "form", "point", "confirm", "error", "card"}
 PING_SECONDS = 5
 
 
@@ -356,6 +360,7 @@ class Session:
         self.waiting: str | None = None
         self.ended = False
         self.user_seq = 100
+        self.collect: Collect | None = None        # 0.5.0 建立引導
 
     def snapshot(self) -> dict:
         return {"state": self.state, "messages": list(self.messages.values()), "steps": self.steps, "marks": self.marks}
@@ -468,6 +473,10 @@ class Mock:
             session = self.session
             if session is None or session.ended:
                 return {"error": "目前沒有進行中的工作"}, 409
+            if session.collect:
+                self.answers.append(body)
+                problem = session.collect.answer(body)
+                return ({"error": problem}, 400) if problem else ({"ok": True}, 200)
             message = session.messages.get(body.get("message", ""))
             if message is None or session.waiting != message["id"]:
                 return {"error": "這則訊息已經回答過了"}, 400
@@ -701,6 +710,10 @@ def make_app(mock: Mock | None = None) -> Flask:
                             message.update(kind="choices", text="要從哪個分頁開始？",
                                            options=choices + [{"id": "paste", "label": "貼上網址"}])
                 session = mock.start("build", script, flow=body.get("flow"), step=body.get("step"))
+            elif body.get("kind") == "collect":
+                session = mock.session = Session("build", [])
+                session.collect = Collect(mock, session)
+                session.collect.start()
             else:
                 return error("請求內容格式不正確")
         return jsonify({"id": "r1" if session.kind == "run" else "x1"})

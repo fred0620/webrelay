@@ -8,7 +8,7 @@ import { Icon } from "./icon.js";
  * Stageshow Button 是 <span role="button">：補上 Tab 可以到、Enter／空白鍵可以按、停用狀態。
  * icon 只有圖示時一定要給 label（螢幕報讀用的名稱）。
  */
-export function Btn({ variant = "secondary", size = "medium", icon, label, children, onClick, disabled, className, title, ...rest }) {
+export function Btn({ variant = "secondary", size = "medium", icon, label, children, onClick, disabled, reachable, className, title, ...rest }) {
   const iconOnly = children == null;
   const activate = (event) => {
     if (disabled) return;
@@ -20,7 +20,7 @@ export function Btn({ variant = "secondary", size = "medium", icon, label, child
     size,
     icon: icon ? h(Icon, { name: icon, size: size === "small" ? 12 : size === "large" ? 16 : 14 }) : undefined,
     className: cx(className, iconOnly && "btn-icon"),
-    tabIndex: disabled ? -1 : 0,
+    tabIndex: disabled && !reachable ? -1 : 0,
     "aria-disabled": disabled || undefined,
     "data-disabled": disabled || undefined,
     "aria-label": label ?? rest["aria-label"],
@@ -60,7 +60,7 @@ export function TextField({ id, label, ariaLabel, value, onChange, placeholder, 
     }));
 }
 
-export function SelectField({ id, label, value, onChange, options, error, hint, required }) {
+export function SelectField({ id, label, ariaLabel, value, onChange, options, error, hint, required }) {
   const items = (options || []).map((opt) => (typeof opt === "object" && opt !== null
     ? { value: opt.value ?? "", label: opt.label ?? String(opt.value ?? "") }
     : { value: String(opt), label: String(opt) }));
@@ -68,7 +68,7 @@ export function SelectField({ id, label, value, onChange, options, error, hint, 
   const list = !value && !hasEmpty ? [{ value: "", label: "請選擇" }, ...items] : items;
   return h(FieldShell, { id, label, required, error, hint },
     h("select", {
-      id, className: "field-input field-select", value: value ?? "", required: required || undefined,
+      id, className: "field-input field-select", value: value ?? "", "aria-label": label ? undefined : ariaLabel, required: required || undefined,
       "aria-invalid": error ? true : undefined, onChange: (event) => onChange(event.target.value),
     }, list.map((opt, idx) => h("option", { key: `${opt.value}-${idx}`, value: opt.value }, opt.label))),
     h("span", { className: "field-chevron", "aria-hidden": true }, h(Icon, { name: "chevron-down", size: 12 })));

@@ -134,4 +134,4 @@ export function cueText(key, value) {
 export const LAST_RUN = { done: ["完成", "success"], failed: ["出錯", "danger"], stopped: ["已停止", "neutral"], running: ["執行中", "accent"] };
 
 /** 回答訊息的種類：這些種類在 answered=false 時需要使用者回答。 */
-export const NEEDS_ANSWER = new Set(["choices", "multi", "text", "form", "point", "confirm", "error"]);
+export const NEEDS_ANSWER = new Set(["choices", "multi", "text", "form", "point", "confirm", "error", "card"]);

@@ -4,7 +4,7 @@
 
 import { h, useState, useEffect, useRef } from "../h.js";
 import { session } from "../api.js";
-import { store } from "../store.js";
+import { store, useDraft } from "../store.js";
 import { Btn, TextField, SelectField, TextArea, CheckBox, Notice } from "./ui.js";
 
 const VARIANT = { primary: "primary", danger: "danger", default: "secondary" };
@@ -12,7 +12,7 @@ const DEFAULT_CONFIRM = [{ id: "yes", label: "確定", tone: "primary" }, { id: 
 
 export async function sendAnswer(answer, setError) {
   setError?.("");
-  store.setSending(answer.message);
+  store.setSending(answer.message, answer.rev ? answer.rev.n : 0);
   try {
     await session.answer(answer);
   } catch (err) {
@@ -20,6 +20,9 @@ export async function sendAnswer(answer, setError) {
     setError?.(err.message);
   }
 }
+
+/** 快速連點兩下：第二下常常落在下一題的按鈕上，不算。 */
+const once = (run) => (event) => { if (!(event && event.detail > 1)) run(); };
 
 /**
  * message：等回答的訊息；sending：送出中的訊息 id；compact：覆蓋對話框（較矮）；
@@ -45,6 +48,7 @@ export function AnswerArea({ message, sending, compact, onPickStep }) {
       body = h(Options, { options, busy, answer });
       break;
     }
+    case "card": body = h(CardAnswer, { message, busy, answer, compact }); break;
     default: body = h(Options, { options: message.options || [], busy, answer }); break;
   }
   return h("div", { className: "answer", "data-kind": message.kind, "data-compact": compact || undefined, "aria-busy": busy || undefined },
@@ -56,9 +60,26 @@ function Options({ options, busy, answer, extra }) {
   return h("div", { className: "answer-options", role: "group", "aria-label": "選一個回答" },
     options.map((opt) => h(Btn, {
       key: opt.id, variant: VARIANT[opt.tone] || "secondary", disabled: busy, title: opt.hint || undefined,
-      onClick: () => (opt.onPick ? opt.onPick() : answer({ option: opt.id })),
+      onClick: once(() => (opt.onPick ? opt.onPick() : answer({ option: opt.id }))),
     }, opt.label)),
     extra);
+}
+
+/** 卡片的按鈕。送出時一起帶上還沒送的編輯；浮動對話框放不下的卡片，請使用者回側邊欄改。 */
+function CardAnswer({ message, busy, answer, compact }) {
+  const { blocked, edit, error } = message.payload || {};
+  const { values } = useDraft(message.id);
+  const why = error || blocked;
+  const id = `why-${message.id}`;
+  return h("div", { className: "answer" },
+    h("p", { className: "answer__why", id, role: "status", "data-tone": error ? "danger" : undefined }, why || ""),
+    h("div", { className: "answer-options", role: "group", "aria-label": "選一個回答" },
+      (message.options || []).map((o) => h(Btn, {
+        key: o.id, variant: VARIANT[o.tone] || "secondary", title: o.hint || (o.label.length > 20 ? o.label : undefined),
+        // 還不能按的按鈕也 Tab 得到，才聽得到為什麼
+        disabled: busy || (!!blocked && o.tone === "primary"), reachable: !busy, "aria-describedby": why && o.tone === "primary" ? id : undefined,
+        onClick: once(() => answer({ option: o.id, values, rev: store.nextRev() })) }, o.label)),
+      compact && edit ? h(Btn, { variant: "ghost", icon: "sidebar", disabled: busy, onClick: () => session.view("sidebar").catch(() => {}) }, "在側邊欄編輯") : null));
 }
 
 function MultiAnswer({ message, busy, answer }) {

@@ -2,13 +2,14 @@
 // 沒有 session 時是首頁（流程、字典）；按「執行」先出現執行前表單。
 // 覆蓋模式由外殼開另外兩個視窗；沒有外殼（一般瀏覽器）時改在側邊欄上方顯示對話框樣式的卡片，不畫標記。
 
-import { h, S, useState, useEffect, useRef, cx } from "../h.js";
+import { h, S, useState, useEffect, useLayoutEffect, useRef, cx } from "../h.js";
 import { useStore, store, pendingMessage } from "../store.js";
 import { sessionBadge } from "../format.js";
 import { session as sessionApi, flows as flowsApi } from "../api.js";
 import { Btn, Badge, TabBar, Notice, useStickToBottom } from "../components/ui.js";
 import { Download, MessageList } from "../components/message.js";
 import { AnswerArea } from "../components/answer.js";
+import { LevelBar } from "../components/cards.js";
 import { StepsPanel } from "../components/steps.js";
 import { FlowChart, chartFromSteps } from "../components/chart.js";
 import { DictionaryPanel } from "../components/dictionary.js";
@@ -112,8 +113,9 @@ function SessionBody({ s, wide }) {
     { value: "chart", label: "流程圖" },
     { value: "dict", label: "字典" },
   ];
-  return h("div", { className: "sidebar__main" },
-    h("nav", { className: "sidebar__tabs" }, h(TabBar, { label: "分頁", value: tab, onChange: setTab, tabs })),
+  const guide = s.session.guide === "collect";     // 新的建立引導只有對話：步驟與規則都在卡片裡
+  return h("div", { className: cx("sidebar__main", guide && "sidebar__main--guide") },
+    guide ? null : h("nav", { className: "sidebar__tabs" }, h(TabBar, { label: "分頁", value: tab, onChange: setTab, tabs })),
     h("div", { className: cx("sidebar__panes", showChatSide && "sidebar__panes--split") },
       tab !== "chat" ? h("div", { className: "sidebar__content", id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}` },
         tab === "steps" ? h(StepsPanel, { steps: s.steps, errorMessage, sending: s.sending })
@@ -122,10 +124,53 @@ function SessionBody({ s, wide }) {
       tab === "chat" || showChatSide ? h(ChatPane, { s, pending, onPickStep: () => setTab("steps"), labelled: tab === "chat" }) : null));
 }
 
+/** 元素在捲動容器內容裡的位置。換題時泡泡會滑動，getBoundingClientRect 量到的是滑到一半的位置，所以不用它。 */
+function topIn(box, node) {
+  let top = 0;
+  for (let at = node; at && at !== box; at = at.offsetParent) top += at.offsetTop;
+  return top;
+}
+
 function ChatPane({ s, pending, onPickStep, labelled }) {
   const scroller = useRef(null);
-  useStickToBottom(scroller, [s.messages.length, s.messages[s.messages.length - 1], pending && pending.id]);
+  const card = pending && pending.kind === "card";
+  const last = s.messages[s.messages.length - 1];
+  // 後面沒有別的卡片：是最新的一題，不是回頭改前面的
+  const atEnd = card && !s.messages.slice(s.messages.indexOf(pending) + 1).some((m) => m.kind === "card");
+  // 卡片在編輯時會一直更新，不能每次都捲到底：有新的一則才捲。回頭改前面的卡片時，捲到那張的開頭，之後有新訊息也留在那裡
+  useStickToBottom(scroller, card ? [atEnd ? s.messages.length : 0, pending.id] : [s.messages.length, last, pending && pending.id]);
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    const node = card && box && box.querySelector(".c-card");
+    if (!node) return undefined;
+    const aim = () => {
+      const top = !atEnd || node.offsetHeight > box.clientHeight - 32;
+      box.scrollTop = top ? topIn(box, node) - 16 : box.scrollHeight;
+    };
+    aim();
+    // 換題後約半秒，每一列會滑到新位置（整段高度不變，觀察大小抓不到）：這段時間每一格都重新對準，使用者自己動手就停
+    const until = performance.now() + 900;
+    let frame = requestAnimationFrame(function again() {
+      aim();
+      if (performance.now() < until) frame = requestAnimationFrame(again);
+    });
+    const stop = () => cancelAnimationFrame(frame);
+    // 只有真的要自己看別處才停：在對話裡捲動、點、打字，或按會捲動、移動焦點的鍵。連點兩下「下一步」不算
+    const keys = (event) => {
+      if (event.target.closest(".c-card input, .c-card textarea, .c-card select")
+        || /^(Arrow|Page|Home$|End$|Tab$)/.test(event.key) || (event.key === " " && !event.target.closest(".answer-bar"))) stop();
+    };
+    const hands = ["wheel", "pointerdown", "touchstart"];
+    hands.forEach((name) => box.addEventListener(name, stop, { passive: true }));
+    window.addEventListener("keydown", keys, true);
+    return () => {
+      stop();
+      hands.forEach((name) => box.removeEventListener(name, stop));
+      window.removeEventListener("keydown", keys, true);
+    };
+  }, [card && pending.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return h("div", { className: "chat-pane" },
+    h(LevelBar, { level: pending && pending.payload && pending.payload.level }),
     h("div", {
       className: "sidebar__content chat-scroll", ref: scroller, id: labelled ? "tabpanel" : undefined,
       role: labelled ? "tabpanel" : "region", "aria-labelledby": labelled ? "tab-chat" : undefined, "aria-label": labelled ? undefined : "對話",
@@ -135,7 +180,8 @@ function ChatPane({ s, pending, onPickStep, labelled }) {
           messages: s.messages, pendingId: pending && pending.id,
           liveId: !s.ended && s.session && s.session.status === "running" ? (s.messages[s.messages.length - 1] || {}).id : null,
         })
-          : h("p", { className: "empty__text" }, "等工具開始…"))),
+          : h("p", { className: "empty__text" }, "等工具開始…")),
+      card ? h("p", { className: "sr-only", role: "status" }, pending.payload && pending.payload.summary) : null),
     h("div", { className: "toast-anchor" }, h(ScreenToast, { toast: s.toast, className: "sidebar-toast" })),
     h(Footer, { s, pending, onPickStep }));
 }

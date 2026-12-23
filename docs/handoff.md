@@ -2,6 +2,17 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.5.0 5d 對話裡的卡片（`feat/collect-conversation`，**停在這裡等負責人確認截圖**）
+
+- 只有畫面與假資料，首頁沒有入口（規格：PR 6 才出現）。自己試：`uv run --project app python scripts/dev_mock.py`，開 <http://127.0.0.1:8766> 後在主控台執行 `fetch("/api/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: '{"kind":"collect"}'})`。
+- 合約在 `docs/contracts.md` 第 5.1 節：卡片是一則訊息，內容在對話裡、按鈕固定在底部；編輯用 `draft: true` 送回引擎重算，改前面的用 `reopen: true`。前端（`web/js/components/cards.js`）不判斷下一張。
+- 改前面的卡片：引擎記「原來那一則」與「佇列」，寫在 5.1「改前面的卡片」，假引擎 `scripts/dev_collect.py` 照同一套做。`tests/test_card_contract_doc.py` 隨機亂按，檢查不會卡住、問完沒有漏掉的、改過的都有送出去。PR 6 的真引擎照這節寫，也要過同一種測試。
+- 假引擎在 `scripts/dev_collect.py`，走「公司 › 報告 › 附件」三層與代碼清單。截圖是 `tests/ui/screens/card-*.png`，測試是 `tests/ui/test_collect_cards.py`。
+- 畫面以使用者打的為準，直到引擎用 `payload.seen` 說處理到那一次編輯（`store.js`）。真的引擎會晚一點才回，假引擎不會，所以另有 `tests/ui/test_card_contract.py`：照合約寫的慢速小引擎，加上每張卡片的最小資料。改合約時兩邊一起改。`tests/test_card_contract_doc.py` 直接讀第 5.1 節的範例與表格，和假引擎對照；接真的引擎時，把 `Collect` 換成真的再跑一次同一份。
+- 示範一筆（規格 §3.3）的畫面有了：`示範一次給我看` → `steps` 卡片 → 同名按鈕有好幾個時問要哪一個。`已換成用這一筆示範` 用 `data.note` 顯示，假引擎沒有演。
+- 沒做：清單**匯入檔案**（要新的上傳 API，跟真的引擎一起做；現在只能貼上）、接上真的引擎、草稿存檔、首頁（分組、選單、刪除確認都在 PR #28，PR 6 再搬過來，所以 #28 先不關）、批次執行畫面。
+- 接的時候要注意：5c2 留下的三項（客戶重名時補選整排、PDF 清單裡新增的小考、`?canDelete=false` 會漏列）可在「再點一個也要的」與「進階調整」處理。
+
 ## 測試加速（PR #39 已合併）
 
 新增 `scripts/check.py`，用法與時機見 `AGENTS.md` 第 5 節。沒有刪測試，也沒有改門檻。
@@ -60,7 +71,7 @@
 - `_web_scan.js` 比對同一種項目時，忽略 class 裡的編號，並新增 `similar_page`（整頁各組）。
 - 還沒處理：0.5.0 的 `inferFromTwo`，示範點在不同組的兩個項目時會誤認成「組」。留給 5c 或 5d。
 
-## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，PR #42，待 Antigravity 驗收）
+## 0.5.0 5c2 後半：接到建立流程（`feat/item-choices`，PR #42，2026-12-23 已合併）
 
 - 建立流程的「對畫面上的一排東西重複」在網頁上改用候選組合。`build.py` 的 `_choose_set`、`_show_sets`；驅動 `web.py` 的 `item_choices`、`items_in_set`；掃描腳本的 `setEntries`。選到的存在迴圈 `args.set`，沒有這一項的舊流程與 SAP 照原本的做法。
 - 每一列要按哪一個由 `_web_scan.js` 的 `actSpec`／`pickAct` 決定：剛好認得出一個才按，認不出就不列入並說出來。三輪 code review 與 Antigravity 第一次驗收的問題都已修：第一輪 8 點的案例在 `tests/test_item_choices.py`，第二輪（文字每列不同的按鈕會按錯、常見頁面太嚴、巢狀表格）與第三輪（操作欄每列不同、檔名變成上傳、同列好幾個下載）、驗收找到的（每列動作都不同、「刪除丙方」、PDF 變 Excel）。擋得太嚴也是錯：課程多一個小考、網址多參數、標題開頭是動作字，都要列進來。連結多出示範時沒有的刪除動作，不管用哪種方式認出來都不按（`pickAct`）。留給 5d 看的：客戶重名時補選整排、PDF 清單裡新增的小考、`?canDelete=false` 這類唯讀參數會漏列在 `tests/test_item_buttons.py`。改這一段時兩份都要過。
