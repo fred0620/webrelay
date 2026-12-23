@@ -212,6 +212,8 @@ class CardFlow:
             return "這則訊息已經回答過了"
         if card:
             self.edit(card, body.get("values") or {}, body.get("option"))
+            if body.get("values") and not body.get("draft"):
+                self.compute(card)                         # 一起送來的內容也要先算過，才知道能不能往下
             if body.get("draft"):
                 self.refresh(mid)
                 return None

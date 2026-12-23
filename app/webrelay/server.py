@@ -793,7 +793,10 @@ def session_answer():
     session = _need("hub").session()
     if session is None:
         raise Missing("目前沒有進行中的流程")
-    answer = Answer.from_dict(_json_body())
+    try:
+        answer = Answer.from_dict(_json_body())
+    except (AttributeError, TypeError, ValueError):
+        raise UserError("回答的格式不對") from None
     if not answer.message:
         raise UserError("回答缺少對應的訊息")
     session.answer(answer)

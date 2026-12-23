@@ -78,6 +78,7 @@ class Builder(CardFlow):
         self.tab_keys: dict[str, str] = {}                 # 代號 → 驅動給的鑰匙，用一次就失效
         self.opened: tuple | None = None                   # 目前打開的是哪一個來源
         self.url = ""
+        self.at: str | None = None                         # 打開之後實際停在哪個網址
         self.title_text = ""
         self.stale_page = False                            # 試做過，清單頁要重新打開
         self.detail: str | None = None                     # 正停在某一筆打開的頁面（怎麼打開的）
@@ -91,6 +92,7 @@ class Builder(CardFlow):
         self.picked = None                                 # 使用者剛點的元素
         self.source_of_value: dict | None = None
         self.summary = None                                # 最近一次執行的結果
+        self.ways: list[dict] = []                         # 同樣的按鈕有好幾個時，可以怎麼分
         self.snapshots: list[dict] = []
         self.finished = False
 
@@ -179,6 +181,10 @@ class Builder(CardFlow):
             self.add_pointed(extra)
         elif tag == "repoint":
             self.point_action(extra, asker)
+        elif tag == "which":
+            aid, ways = extra
+            self.specs[aid].find["choose"] = [ways[int(option[1:])]]
+            self.ask_actions()
         elif tag == "save":
             self.save(body.get("values") or {})
         elif tag == "keep":
@@ -227,7 +233,7 @@ class Builder(CardFlow):
 
     def open_page(self, data: dict) -> None:
         source = (data["tab"], data["url"].strip() if data["tab"] == "url" else "")
-        if source == self.opened and not self.stale_page:
+        if source == self.opened and not self.lost_list():
             return
         self.leave_detail()
         driver = self.session.driver
@@ -244,6 +250,7 @@ class Builder(CardFlow):
         self.web.adopt()
         self.session.login()
         self.opened, self.url, self.stale_page = source, url, False
+        self.at = self.web.list_url()
         self.title_text = next((t["title"] for t in data["tabs"] if t["id"] == data["tab"]), "") or self.web.title()
         self.wanted = []
         if self.spec:                                      # 換了網頁：照原來的清單在新網頁上再找一次
@@ -253,12 +260,17 @@ class Builder(CardFlow):
                     data = card["data"]
                     data["choices"] = [dict(c, count=len(self.items), sample=self.names(3)) for c in data["choices"] if c["id"] == data["chosen"]]
 
+    def lost_list(self) -> bool:
+        """清單頁要重新打開：試做過、分頁關了，或使用者自己逛到別頁。"""
+        return self.stale_page or self.web.list_url() != self.at
+
     def ensure_list(self) -> None:
         """清單頁在眼前，而且是剛讀過的。"""
         self.leave_detail()
-        if self.stale_page:
+        if self.lost_list():
             self.web.open_url(self.url)
             self.session.login()
+            self.at = self.web.list_url()
             self.stale_page, self.wanted = False, []
             if self.spec:
                 self.collect()
@@ -342,6 +354,12 @@ class Builder(CardFlow):
         self.collect()
         if not self.items:
             raise UserError("現在讀不到這份清單，請重新點一筆。")
+        output = self.current("output", 0)
+        if output:                                         # 欄位變了，要交出的欄位跟著換
+            old = [c["id"] for c in output["data"]["sheets"][0]["columns"]]
+            self.renew_output(output["data"])
+            if [c["id"] for c in output["data"]["sheets"][0]["columns"]] != old and output["message"]["answered"]:
+                self.enqueue(output, "清單的欄位不一樣了，請看看要交出哪些。")
 
     def collect(self) -> None:
         self.items = []
@@ -356,8 +374,17 @@ class Builder(CardFlow):
         fields = [k for k, v in self.spec.fields.items() if v.attr not in ("href", "src")] or list(self.spec.fields)
         good = [k for k in fields if len({i.raw.get(k, "") for i in self.items}) > len(self.items) / 2 and self.spec.fields[k].type == "text"]
         links = {v.css for v in self.spec.fields.values() if v.attr == "href"}
-        good.sort(key=lambda k: self.spec.fields[k].css not in links)       # 本身就是連結的通常是名稱，不是編號
+        values = {k: {i.raw.get(k, "") for i in self.items} for k in good}
+        # 每一筆都有、都不一樣的先；其中本身就是連結的通常是名稱，不是編號
+        good.sort(key=lambda k: (len(values[k]) < len(self.items) or "" in values[k], self.spec.fields[k].css not in links))
         return good[:1] + [k for k in fields if k not in good[:1]]
+
+    def own_fields(self) -> list[str]:
+        """哪些欄位的字是每一筆專屬的（名稱、編號）。認按鈕時要先去掉，不同筆才比得出是同一種。"""
+        def own(name: str) -> bool:
+            return len({i.raw.get(name, "") for i in self.items}) == len(self.items)
+        names = self.name_fields()
+        return [k for n, k in enumerate(names) if own(k) and (not n or len(self.items) >= 3)]
 
     def name_of(self, item: Item) -> str:
         return next((text for k in self.name_fields() if (text := " ".join(item.raw.get(k, "").split()))), item.key_values[0] if item.key_values else "")[:80]
@@ -568,16 +595,32 @@ class Builder(CardFlow):
 
     def build_action(self, kind: str) -> tuple[Any, str, str | None]:
         info = self.target(kind)
-        text = info["text"] or info["name"]
-        by_field = None if self.detail else info["href_field"]
+        chosen = self.chosen_items()[0]
+        own = self.own_fields()
+        like = self.web.find_like(self.picked.ref, None if self.detail else self.spec.row,
+                                  [[i.raw.get(k, "") for k in own] for i in ([chosen] if self.detail else self.items)])
+        if not like or not like["count"]:
+            raise UserError("請點連結或按鈕，不要點旁邊的字。")
+        find = {"want": like["want"], "choose": like["choose"], **({"strip": own} if own else {})}
+        words = like["want"]["text"]                       # 每一筆都一樣的字；檔名、項目名稱這種不算
+        detail = f"按「{info['text']}」" if words else "按每一筆自己的連結" if kind == "open" else "按每一筆自己的檔案"
+        self.ways = [w for w in like["choices"] if w["by"] != "all"] if like["count"] > 1 else []
         if kind == "open":
-            action = OpenAction(field=by_field) if by_field else OpenAction(css=info["css"])
-            self.open_item(self.chosen_items()[0], action)      # 先打開一次：知道是新分頁還是同一頁
-            return action, "點進去", "點每一筆自己的連結"
-        if not info["css"] and not by_field:
-            raise UserError("請點檔案的連結或按鈕，不要點整列。")
-        action = DownloadAction(css=info["css"] or None, field=None if info["css"] else by_field)
-        return action, "下載檔案", f"按「{text}」" if text and self.detail else "按每一筆自己的檔案"
+            action = OpenAction(css=info["css"], find=find)
+            self.open_item(chosen, action)                 # 先打開一次：知道是新分頁還是同一頁
+            return action, "點進去", detail
+        return DownloadAction(css=info["css"], find=find), "下載檔案", detail
+
+    WAYS = {"name": "名稱有「{text}」的", "heading": "「{text}」底下的"}
+
+    def ask_which(self, aid: str) -> bool:
+        """同樣的按鈕有好幾個：問要哪一個。"""
+        if not self.ways:
+            return False
+        labels = [self.WAYS[w["by"]].format(**w) if w["by"] in self.WAYS else f"第 {w['index'] + 1} 個" for w in self.ways]
+        self.choose("which", "這裡有好幾個一樣的按鈕，其他筆要按哪一個？",
+                    [opt(f"w{i}", label, PRIMARY if not i else "default") for i, label in enumerate(labels)], (aid, self.ways))
+        return True
 
     def add_pointed(self, kind: str) -> None:
         if kind == "read":
@@ -597,7 +640,8 @@ class Builder(CardFlow):
         elif self.detail:
             self.inside.add(aid)
         self.actions[0] = [*self.actions[0][:at], action, *self.actions[0][at:]]
-        self.ask_actions()
+        if not self.ask_which(aid):
+            self.ask_actions()
 
     def new_id(self) -> str:
         self.seq += 1
@@ -620,7 +664,8 @@ class Builder(CardFlow):
                 if hasattr(spec, "optional"):
                     spec.optional = action["optional"]
                 self.specs[aid] = spec
-        self.return_to(asker)
+        if action["kind"] == "read" or not self.ask_which(aid):
+            self.return_to(asker)
 
     # ---------- 抓一個值 ----------
 
@@ -630,20 +675,20 @@ class Builder(CardFlow):
             raise UserError(f"「{info['text_field']}」清單裡已經有了，交出 Excel 時直接勾選就好。")
         if not info["css"]:
             raise UserError("請點要抓的那個字，不要點整列。")
-        source = {"css": info["css"], "name": info["name"], "detail": bool(self.detail), "data": None}
+        source = {"css": info["css"], "name": info["name"], "shape": None if info["name"] else info["shape"], "detail": bool(self.detail), "data": None}
         with self.session.busy(self):
             source["raw"] = self.samples(source)
         return source
 
-    def samples(self, source: dict) -> list[tuple[str, str]]:
-        """前三筆各讀一次，使用者才看得出整理得對不對。"""
-        field = {"值": FieldSpec(css=source["css"])}
+    def samples(self, source: dict) -> list[tuple[str, str | None]]:
+        """前三筆各讀一次，使用者才看得出整理得對不對。None 是那一筆找不到。"""
+        field = {"值": FieldSpec(css=source["css"], label=source["name"] or None, shape=source["shape"])}
         found, out = self.open_action(), []
         for item in self.chosen_items()[:3]:
             if source["detail"]:
                 self.open_item(item, found[1])
             read = self.web.read_fields(field, on_detail=source["detail"], item=None if source["detail"] else item)
-            out.append((self.name_of(item), read.get("值", "")))
+            out.append((self.name_of(item), read.get("值")))
         self.leave_detail()
         return out
 
@@ -674,13 +719,17 @@ class Builder(CardFlow):
                 kind = step["op"]
             else:
                 clean.append(step["op"] if step.get("arg") is None else {step["op"]: step["arg"]})
-        return FieldSpec(css=source["css"], type=kind, clean=clean)
+        return FieldSpec(css=source["css"], type=kind, clean=clean, label=source["name"] or None, shape=source["shape"])
 
     def compute_value(self, payload, data, card) -> None:
         source = card.setdefault("source", self.source_of_value)
         spec = self.field_spec(source, data)
         data["preview"], bad = [], 0
         for name, raw in source["raw"]:
+            if raw is None:
+                bad += 1
+                data["preview"].append([name, "（找不到）", ""])
+                continue
             value, flagged, _ = apply_clean(raw, spec.clean, spec.type, field_name=data["name"])
             bad += flagged
             data["preview"].append([name, " ".join(raw.split())[:80] or "（空白）", "整理不出來" if flagged else format_value_for_display(value)[:80]])
@@ -699,7 +748,7 @@ class Builder(CardFlow):
             payload["blocked"] = "這樣整理之後，每一筆都沒有值。"
 
     def example(self, source: dict) -> str:
-        value = next((raw for _, raw in source["raw"] if raw.strip()), "")
+        value = next((raw for _, raw in source["raw"] if raw and raw.strip()), "")
         return f"例如 {' '.join(value.split())[:30]}" if value else "前幾筆都是空白"
 
     def value_action(self, card: dict) -> dict:
@@ -858,12 +907,11 @@ class Builder(CardFlow):
         for result in summary.results:
             if result.status in ("undecided", "skipped"):
                 continue
-            item = self.items[result.index] if result.index < len(self.items) else None
             detail = [*(f"{k}：{format_value_for_display(v) or '（空白）'}" for k, v in result.values.items() if k not in self.spec.fields and k != GROUP_FIELD),
                       *result.files, *(f"「{k}」{v}" for k, v in result.flagged.items()), *result.notes]
             if result.reason:
                 detail.insert(0, result.reason)
-            rows.append({"text": self.name_of(item) if item else " ".join(result.key_values)[:80], "depth": 0, "status": STATUS.get(result.status, "failed"),
+            rows.append({"text": self.name_of(Item(result.index, raw=result.raw_values, key_values=result.key_values)), "depth": 0, "status": STATUS.get(result.status, "failed"),
                          "detail": "；".join(detail)[:300]})
         notes = list(dict.fromkeys(summary.warnings))
         if summary.stop_reason:
@@ -1028,7 +1076,10 @@ class CollectSession(SessionBase):
         cards, mid = self.cards, body.get("message", "")
         card = cards.cards.get(mid)
         message = cards.messages.get(mid)
-        if message is None:
+        rev = body.get("rev")
+        if message is None or not isinstance(body.get("values") or {}, dict) or not (rev is None or (
+                isinstance(rev, dict) and isinstance(rev.get("id"), str) and type(rev.get("n")) is int)):
+            log.warning("回答的格式不對 session=%s", self.id)
             return
         problem = self.unknown_option(message, card, body)
         before = deepcopy(card["data"]) if card else None
@@ -1038,8 +1089,8 @@ class CollectSession(SessionBase):
             try:
                 problem = cards.answer(body)
             except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
-                if not card or not body.get("draft"):
-                    raise
+                if not card or cards.waiting != mid or card["message"]["answered"]:
+                    raise                                  # 已經往下走才出錯，是工具的問題，不是輸入的問題
                 log.warning("卡片內容不對 card=%s err=%s", card["name"], type(exc).__name__)
                 card["data"].clear()
                 card["data"].update(before)
@@ -1061,10 +1112,12 @@ class CollectSession(SessionBase):
     def refused(self, body: dict, problem: str) -> None:
         """拒絕：卡片上寫原因，並回報處理到哪一次編輯，前端才不會一直等。"""
         card = self.cards.cards.get(body.get("message", ""))
+        rev = body.get("rev") or {}
+        if card and body.get("draft") and rev and rev["n"] <= card["payload"]["seen"].get(rev["id"], 0):
+            return                                         # 比已經處理的回答還早的編輯，晚到而已
         if not card:
             self.cards.say("還在準備，請等一下再按。" if problem == LATER else problem)
             return
-        rev = body.get("rev") or {}
         if rev:
             seen = card["payload"]["seen"]
             seen[rev["id"]] = max(rev["n"], seen.get(rev["id"], 0))
@@ -1144,8 +1197,9 @@ class CollectSession(SessionBase):
         self.cards.state("stopped")
 
     def _close_driver(self) -> None:
-        try:
-            self.unwatch()
-        except DriverError:
-            pass
+        for tidy in (self.unwatch, self.cards.leave_detail):       # 停在某一筆時，把工具打開的分頁關掉
+            try:
+                tidy()
+            except DriverError:
+                pass
         super()._close_driver()

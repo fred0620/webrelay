@@ -558,7 +558,7 @@
       let target = null;
       if (!css) target = root === document ? document.body : root;
       else {
-        target = queryAllDeep(css, root)[0] || null;
+        target = findValue(spec, root);
       }
       if (target && target.type !== "password") out[name] = resolveAttr(target, attr);
     }
@@ -605,10 +605,33 @@
     const flat = (s) => String(s || "").replace(/\s+/g, " ").trim().replace(/[：:]$/, "").trim();
     const cell = el.closest("td,dd");
     const before = (at) => at && at.previousElementSibling;
-    if (cell && cell.tagName === "DD") return flat(before(cell)?.textContent).slice(0, 30);
+    if (cell && cell.tagName === "DD") return before(cell)?.tagName === "DT" ? flat(before(cell).textContent).slice(0, 30) : "";
     if (cell && before(cell) && before(cell).tagName === "TH") return flat(before(cell).textContent).slice(0, 30);
     const label = before(el);
     return label && /[：:]\s*$/.test(label.textContent) ? flat(label.textContent).slice(0, 30) : "";
+  }
+
+  /** 路徑上每一層有幾個同類的。多一欄、少一欄時就不一樣，同一個位置不能當成同一個東西。 */
+  function shapeOf(el, root) {
+    const out = [];
+    for (let at = el; at && at !== root && at !== document.body; at = at.parentElement) {
+      if (root === document && at !== el && stableContainerSelector(at)) break;
+      const n = at.parentElement ? Array.from(at.parentElement.children).filter((x) => x.tagName === at.tagName).length : 1;
+      out.unshift(`${at.tagName.toLowerCase()}${n}`);
+    }
+    return out.join(" ");
+  }
+
+  /** 照存好的找法找要讀的元素。旁邊的名稱或結構對不上時，回傳 null，不拿同位置的別的東西。 */
+  function findValue(spec, root) {
+    const el = queryAllDeep(spec.css, root)[0] || null;
+    if (spec.label) {
+      if (el && nameBeside(el) === spec.label) return el;
+      const tag = (spec.css.match(/([a-z][a-z0-9]*)[^\s>]*$/i) || [])[1];
+      const same = tag ? queryAllDeep(tag, root).filter((x) => nameBeside(x) === spec.label) : [];
+      return same.length === 1 ? same[0] : null;
+    }
+    return el && spec.shape && shapeOf(el, root) !== spec.shape ? null : el;
   }
 
   /** 使用者點的元素：在清單的哪一列、用什麼路徑找得到。work：要按的是連結或按鈕，不是裡面的字。 */
@@ -624,7 +647,7 @@
     return JSON.stringify({
       row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
       href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
-      name: nameBeside(el), text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
+      name: nameBeside(el), shape: css && !css.startsWith("#") ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
     });
   }
 

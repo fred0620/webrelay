@@ -73,11 +73,11 @@ class User:
 
     def click(self, css, nth=0):
         assert self.now["kind"] == "point", self.now
-        s = self.session
+        s, mid = self.session, self.session.state.waiting
         s.driver.page.locator(css).nth(nth).click()
         for _ in range(20):
             s.guard(s.look)
-            if self.session.state.waiting != s.watching:
+            if self.session.state.waiting != mid:
                 break
         return self
 
@@ -88,6 +88,75 @@ class User:
 
     def open(self, url):
         return self.edit(tab="url", url=url).do("next")
+
+
+def _table(rows):
+    body = "".join(f"<tr><td>{name}</td><td>2026-01-0{i}</td><td>{cell}</td></tr>" for i, (name, cell) in enumerate(rows, 1))
+    return f"<h1>清單</h1><table><thead><tr><th>名稱</th><th>日期</th><th>操作</th></tr></thead><tbody>{body}</tbody></table>"
+
+
+@pytest.fixture(scope="module")
+def site():
+    """故意每一筆長得不一樣的小網站：只在本機，全部是假資料。"""
+    from flask import Flask
+    from werkzeug.serving import make_server
+
+    app = Flask("site")
+    app.deleted, app.visits = [], 0
+
+    def page(body):
+        return f"<!doctype html><meta charset=utf-8><title>假網站</title><body>{body}"
+
+    def link(name, text):
+        return f'<a href="/f/{name}" download>{text}</a> '
+
+    @app.get("/files")
+    def files():
+        return page(_table([("甲案", link("a.pdf", "PDF") + link("a.xlsx", "Excel")), ("乙案", link("b.xlsx", "Excel")),
+                            ("丙案", link("c.pdf", "PDF") + link("c.xlsx", "Excel"))]))
+
+    @app.get("/danger")
+    def danger():
+        def buttons(n, both):
+            remove = f"""<button onclick="fetch('/delete/{n}', {{method: 'POST'}})">刪除</button>"""
+            return (f"""<button onclick="location.href='/f/{n}.pdf'">下載</button>""" if both else "") + remove
+        return page(_table([("甲案", buttons("a", True)), ("乙案", buttons("b", False)), ("丙案", buttons("c", True))]))
+
+    @app.post("/delete/<name>")
+    def delete(name):
+        app.deleted.append(name)
+        return ""
+
+    @app.get("/f/<name>")
+    def file(name):
+        return name.encode(), 200, {"Content-Type": "application/octet-stream", "Content-Disposition": f"attachment; filename={name}"}
+
+    @app.get("/details")
+    def details():
+        return page(_table([(n, f'<a href="/d/{i}">看</a>') for i, n in enumerate("甲乙丙丁戊", 1)]))
+
+    @app.get("/d/<int:i>")
+    def detail(i):
+        extra = f"<dt>備註</dt><dd>急件{i}</dd>" if i == 4 else ""
+        cell = f"<td>急{i}</td>" if i == 2 else ""
+        return page(f"<dl><dt>編號</dt><dd>N{i}</dd>{extra}<dt>金額</dt><dd>{i}00 元</dd></dl><table><tr>{cell}<td>第{i}頁</td><td>{i}0</td></tr></table>"
+                    f"<a href='/f/{i}a.pdf' download>下載</a><p><a href='/f/{i}b.pdf' download>下載</a></p>")
+
+    @app.get("/moving")
+    def moving():
+        app.visits += 1
+        rows = [(f"項目{c}", link(f"{n}.pdf", "下載")) for n, c in enumerate("甲乙丙丁")]
+        return page(_table(([("新的", link("new.pdf", "下載"))] if app.visits > 1 else []) + rows))
+
+    @app.get("/articles")
+    def articles():
+        return page("<ul>" + "".join(f'<li><a href="/d/{i}">文章{i}</a> <span class=when>2026-03-0{i}</span></li>' for i in range(1, 6)) + "</ul>")
+
+    httpd = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    app.url = f"http://127.0.0.1:{httpd.server_port}"
+    yield app
+    httpd.shutdown()
 
 
 @pytest.fixture()
@@ -301,3 +370,122 @@ def test_login_then_download_from_the_rows(user, demo_url):
     user.do("next").do("add", kind="download").click("#course-body a.dl-link").do("next", "next")
     assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok"] * 3, user.now
     assert sorted(p.name for p in user.tmp.glob("output/試做/*/*.pdf")) == ["doc-01.pdf", "doc-02.pdf", "doc-03.pdf"]
+
+
+# ---------- 每一筆長得不一樣：寧可失敗，也不能做錯 ----------
+
+def rows_of(user):
+    return [(r["text"], r["status"]) for r in user.data["rows"]]
+
+
+def test_never_presses_another_button_at_the_same_place(user, site):
+    """甲列是［下載］［刪除］，乙列只有［刪除］：乙要失敗，不能按到刪除。"""
+    user.open(f"{site.url}/danger").click("tbody tr td").do("yes", "next").do("add", kind="download").click("tbody button").do("next", "next")
+    assert user.card == "trial", user.now
+    assert site.deleted == []
+    assert rows_of(user) == [("甲案", "ok"), ("乙案", "failed"), ("丙案", "ok")]
+    assert "沒有示範的那個按鈕" in user.data["rows"][1]["detail"]
+    # 說「有些筆沒有」之後就是略過
+    aid = user.reopen("actions").data["actions"][0]["id"]
+    user.edit(actions=[{"id": aid, "optional": True}]).do("next")
+    while user.card != "trial":
+        user.do("next")
+    assert rows_of(user) == [("甲案", "ok"), ("乙案", "ok"), ("丙案", "ok")] and site.deleted == []
+
+
+def test_a_different_file_type_is_not_the_same_button(user, site):
+    user.open(f"{site.url}/files").click("tbody tr td").do("yes", "next").do("add", kind="download").click("tbody a").do("next", "next")
+    assert rows_of(user) == [("甲案", "ok"), ("乙案", "failed"), ("丙案", "ok")]
+    assert sorted(p.name for p in user.tmp.glob("output/試做/*/*.*") if p.name != "結果.xlsx") == ["a.pdf", "c.pdf"]
+
+
+def test_values_are_found_by_the_name_beside_them(user, site):
+    """第 4 筆多一欄「備註」：金額還是金額。沒有名稱的格子，多一格就算找不到。"""
+    user.open(f"{site.url}/details").click("tbody tr td").do("yes", "next").do("add", kind="open").click("tbody a")
+    user.do("add", kind="read").click("dd", 1)
+    assert user.data["name"] == "金額"
+    user.do("next").do("add", kind="read").click("table td", 1)
+    assert [r[1] for r in user.data["preview"]] == ["10", "（找不到）", "30"]
+    user.edit(name="頁碼").do("next", "next", "next", "run")
+    from openpyxl import load_workbook
+    table = next(p for p in user.tmp.glob("output/網頁抓資料/*/*.xlsx") if p.name != "結果.xlsx")
+    rows = list(load_workbook(table).active.values)
+    at = rows[0].index("金額")
+    assert [r[at] for r in rows[1:]] == ["100 元", "200 元", "300 元", "400 元", "500 元"]
+    assert not rows[2][rows[0].index("頁碼")]
+
+
+def test_several_equal_buttons_are_asked(user, site):
+    user.open(f"{site.url}/details").click("tbody tr td").do("yes", "next").do("add", kind="open").click("tbody a")
+    user.do("add", kind="download").click("a", 1)
+    assert user.now["kind"] == "choices" and "第 2 個" in [o["label"] for o in user.now["options"]][-1], user.now
+    user.do(user.now["options"][-1]["id"])
+    user.do("next", "next")
+    assert user.card == "trial" and sorted(p.name for p in user.tmp.glob("output/試做/*/*.pdf")) == ["1b.pdf", "2b.pdf", "3b.pdf"]
+
+
+def test_trial_names_belong_to_what_was_really_done(user, site):
+    site.visits = 0
+    user.open(f"{site.url}/moving").click("tbody tr td").do("yes", "next").do("add", kind="download").click("tbody a").do("next", "next")
+    assert rows_of(user) == [("新的", "ok"), ("項目甲", "ok"), ("項目乙", "ok")], user.data
+
+
+def test_closed_tab_is_opened_again(user, site):
+    user.open(f"{site.url}/details").click("tbody tr td")
+    user.session.driver.page.close()
+    user.do("yes")
+    assert user.card == "pick", user.now
+    user.reopen("where")
+    user.session.collector._list_page.close()
+    user.do("next").do("next").do("add", kind="open").click("tbody a")
+    assert user.card == "actions" and user.data["actions"], user.now
+
+
+def test_new_list_renews_the_columns(user, site):
+    user.open(f"{site.url}/details").click("tbody tr td").do("yes", "next").do("add", kind="open").click("tbody a")
+    user.do("add", kind="read").click("dd", 1).do("next", "next")
+    assert "操作" in [c["name"] for c in user.data["sheets"][0]["columns"]]
+    user.reopen("where").edit(url=f"{site.url}/articles").do("next")
+    assert "重新點" in user.now["payload"]["blocked"]
+    user.do("more").click("li a").do("yes")
+    for _ in range(4):
+        if user.card == "output":
+            break
+        user.do("next")
+    names = [c["name"] for c in user.data["sheets"][0]["columns"]]
+    assert "操作" not in names and "金額" in names and "when" in names
+    user.do("next")
+    assert user.card == "trial" and not user.now["payload"].get("error"), user.now      # 走得下去；舊的連結找不到，由試做說明
+    assert all("沒有示範的那個按鈕" in r["detail"] for r in user.data["rows"])
+
+
+def test_late_and_broken_answers(user, site):
+    user.edit(tab="url", url=f"{site.url}/details")
+    where = user.session.state.waiting
+    session, inner = user.session, user.session.cards.open_page
+
+    def slow(data):
+        session.answer(Answer.from_dict({"message": where, "draft": True, "values": {"url": "x"}, "rev": {"id": "k", "n": 1}}))
+        inner(data)
+
+    session.cards.open_page = slow
+    user.send(option="next", rev={"id": "k", "n": 2})
+    assert user.now["kind"] == "point" and not session.shown[where]["payload"]["error"]      # 晚到的舊編輯不算數，也不留下錯誤
+    user.click("tbody tr td").do("yes")
+    user.edit(mode="where", where=[{"id": "a", "field": "名稱", "op": "is", "value": "甲"}])
+    user.send(option="next", values={"where": [{"id": "a", "field": "名稱", "op": "is", "value": ""}]})
+    assert user.card == "pick" and "還沒填" in user.now["payload"]["error"]                    # 清空後馬上按下一步：不能變成全部都要
+    mid = user.session.state.waiting
+    for bad in ({"option": "next", "values": {"where": "x"}}, {"draft": True, "rev": {"id": "k"}}, {"draft": True, "values": ["x"]}):
+        user.session.handle(Answer(message=mid, **bad))
+        assert user.card == "pick"
+    user.edit(where=[{"id": "a", "field": "名稱", "op": "is", "value": "甲"}]).do("next")
+    assert user.card == "actions"
+
+
+def test_stop_closes_the_opened_page(user, site):
+    user.open(f"{site.url}/details").click("tbody tr td").do("yes", "next").do("add", kind="open").click("tbody a").do("add", kind="read")
+    detail = user.session.driver.page
+    assert "/d/1" in detail.url
+    user.session._close_driver()
+    assert detail.is_closed()

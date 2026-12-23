@@ -1447,6 +1447,34 @@
     if (hits.length) return { count: hits.length };
     return { count: 0 };
   };
+  // 0.5 起的流程（web_collect.py）：找法存在流程檔的 find，元素用 data-webrelay-target 標出來
+  // 每一筆專屬的字（項目名稱）由清單的欄位提供。看起來是動作的字不去掉，不然「下載」和「刪除」會變成一樣
+  const ownWords = (list) => stripList(list).filter((x) => !DOING.test(sayOf(x)));
+  if (mode === "targetPath") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`)?.closest(SELECTOR);
+    if (!target) return null;
+    let path;
+    if (arg.row) {
+      const { items } = setEntries({ row: arg.row }, metrics());
+      const index = items.findIndex((x) => x.rowNode.contains(target));
+      if (index < 0) return null;
+      const own = (x) => ownWords((arg.strips || [])[x.at]);
+      const peers = items.filter((_, i) => i !== index).slice(0, 200).map((x) => [x.rowNode, own(x)]);
+      path = pathFor(items[index].rowNode, target, false, own(items[index]), peers);
+    } else path = pathFor(document.body, target, false, ownWords(arg.strip));
+    return { want: path.want, choose: path.choose, choices: path.choices, count: path.count };
+  }
+  if (mode === "targetMark") {
+    const root = arg.in ? window.__webrelayCollect.queryAllDeep(`[data-webrelay-target="${CSS.escape(arg.in)}"]`)[0] : document.body;
+    if (!root) return { count: 0 };
+    const found = resolvePath(root, arg.find, ownWords(arg.strip));
+    if (!found.el) return { count: found.count || 0 };
+    found.el.setAttribute("data-webrelay-target", arg.token);
+    const link = found.el.closest("a[href]");
+    // 一般的連結直接打開比較穩；有自己的程式、只換錨點的還是要按
+    const plain = link && /^https?:/.test(link.href) && !link.hasAttribute("onclick") && link.href.split("#")[0] !== location.href.split("#")[0];
+    return { count: 1, url: plain ? link.href : "" };
+  }
   if (mode === "recordPath") {
     const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     if (!anchor && !arg.set) return null;

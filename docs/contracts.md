@@ -200,7 +200,7 @@
 | `where`，還是同一種來源 | 最外層的 `list`、`pick` | `actions` 與裡面各層：是每一筆自己網頁上的事，試做時會檢查，做不到再用對話問 |
 | `where`，後面要問的卡片不一樣了（網頁 ↔ 清單，或清單的「網址」↔「在網頁上輸入」） | 最外層的 `before`、`steps`、`list`、`pick` 設 `replaced`，照上面的按鈕表重新建立，再問佇列、回到原來那一則。原來那一則是這幾張之一，或是它們問的，也一樣不用回去 | 同上 |
 | `before`、`steps`（先操作） | 最外層的 `list`、`pick` | 同上 |
-| `list` | 同一層的 `pick` | 同上 |
+| `list` | 同一層的 `pick`。清單的欄位不一樣了，要交出的欄位也要換，答過就一起確認 | 同上 |
 | `pick`、`adjust`、`trial` | 沒有 | 全部 |
 | `actions`、`value` | `output`（多了或少了欄位、檔案時） | 其他 |
 | `output` | 沒有 | 全部 |
@@ -295,11 +295,11 @@
 
 - 流程模型：`BatchFlow`（`webrelay`、`id`、`description`、`system`、`start`、`items`、`pick`、`each`、`output`、`run`）。顯示名稱取自資料夾名稱，`flow.yaml` 不含 `name`。
 - `items`：`ItemsSpec`（`from` → Python 屬性 `from_kind`: `page`｜`list`、`row`、`frame`、`fields: dict[str, FieldSpec]`、`more: MoreSpec | None`、`source: ListSource | None`、`url`、`key: list[str]`）。
-- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。
+- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。只用在 `read`：`label`（旁邊寫的名稱，對不上時改找同名的）、`shape`（沒有名稱時的位置結構，對不上就算找不到）。
 - `MoreSpec`：`next`＋`max_pages`，或 `scroll: true`＋`max_items`。
 - `ListSource`：`kind`（`paste`｜`excel`）、`path`（相對流程資料夾）、`sheet`。
 - `pick`：`PickSpec`（`mode`: `all`｜`rules`｜`ask`、`match`: `all`｜`any`、`where: list[Condition]`、`order: OrderSpec | None`、`limit: int | None`、`only_new: OnlyNewSpec | None`）。
-- `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。
+- `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。`open`、`download` 的 `find` 是示範的按鈕長什麼樣（`{want, choose, strip?}`，由 `driver.find_like` 產生）；有它就只照它找，不看 `css` 的位置，找不到就是找不到。
 - `output`：`OutputSpec`（`table: TableOutputSpec | None`）；`TableOutputSpec` 含 `file`、`columns`（清單或對照字典）、`template`（相對流程資料夾的 `.xlsx`）。
 - `run`：`RunSpec`（`trial`、`stop_after_failures`、`delay_ms`）。
 - 驗證與結果：`Problem(path, line, message, suggestion)`、`ItemStatus`（`pending`｜`running`｜`ok`｜`failed`｜`skipped`｜`undecided`）、`Item`、`ItemResult`。
