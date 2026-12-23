@@ -4,7 +4,7 @@
 
 import { h, useState, useEffect, useRef } from "../h.js";
 import { session } from "../api.js";
-import { store } from "../store.js";
+import { store, useDraft } from "../store.js";
 import { Btn, TextField, SelectField, TextArea, CheckBox, Notice } from "./ui.js";
 
 const VARIANT = { primary: "primary", danger: "danger", default: "secondary" };
@@ -45,6 +45,7 @@ export function AnswerArea({ message, sending, compact, onPickStep }) {
       body = h(Options, { options, busy, answer });
       break;
     }
+    case "card": body = h(CardAnswer, { message, busy, answer, compact }); break;
     default: body = h(Options, { options: message.options || [], busy, answer }); break;
   }
   return h("div", { className: "answer", "data-kind": message.kind, "data-compact": compact || undefined, "aria-busy": busy || undefined },
@@ -59,6 +60,19 @@ function Options({ options, busy, answer, extra }) {
       onClick: () => (opt.onPick ? opt.onPick() : answer({ option: opt.id })),
     }, opt.label)),
     extra);
+}
+
+/** 卡片的按鈕。送出時一起帶上還沒送的編輯；浮動對話框放不下的卡片，請使用者回側邊欄改。 */
+function CardAnswer({ message, busy, answer, compact }) {
+  const { blocked, edit } = message.payload || {};
+  const drafts = useDraft(message.id);
+  const options = (message.options || []).map((o) => ({ ...o, disabled: !!blocked && o.tone === "primary" }));
+  return h("div", { className: "answer" },
+    blocked ? h("p", { className: "answer__why" }, blocked) : null,
+    h("div", { className: "answer-options", role: "group", "aria-label": "選一個回答" },
+      options.map((o) => h(Btn, { key: o.id, variant: VARIANT[o.tone] || "secondary", disabled: busy || o.disabled, title: o.hint || undefined,
+        onClick: () => answer({ option: o.id, values: drafts }) }, o.label)),
+      compact && edit ? h(Btn, { variant: "ghost", icon: "sidebar", disabled: busy, onClick: () => session.view("sidebar").catch(() => {}) }, "在側邊欄編輯") : null));
 }
 
 function MultiAnswer({ message, busy, answer }) {

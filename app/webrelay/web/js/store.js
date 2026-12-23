@@ -3,6 +3,7 @@
 
 import { React } from "./h.js";
 import { NEEDS_ANSWER } from "./format.js";
+import { session as sessionApi } from "./api.js";
 
 const EMPTY = {
   connected: false,
@@ -15,7 +16,11 @@ const EMPTY = {
   ended: false,       // 收到 end 事件
   viewRequest: null,  // 引擎要求的外觀 {view, seq}
   sending: null,      // 正在送出回答的訊息 id
+  drafts: {},         // 卡片上改過、引擎還沒回來的欄位 {訊息 id: {欄位: 值}}
 };
+const DRAFT_MS = 250;
+const NO_DRAFT = {};
+const timers = {};    // 每張卡片一個：{timer, sent（送出去的欄位）, seq}
 
 let state = { ...EMPTY };
 const listeners = new Set();
@@ -46,13 +51,41 @@ export const store = {
   setSending(id) {
     set({ sending: id });
   },
+  /** 卡片改了欄位：畫面先變，停一下再送給引擎；引擎重算後會用同一個 id 送回來。 */
+  draft(id, patch, onError) {
+    set({ drafts: { ...state.drafts, [id]: { ...state.drafts[id], ...patch } } });
+    const t = (timers[id] ||= { seq: 0 });
+    t.seq += 1;
+    t.onError = onError;
+    clearTimeout(t.timer);
+    t.timer = setTimeout(() => { store.flushDraft(id); }, DRAFT_MS);
+  },
+  /** 立刻送出還沒送的編輯。 */
+  async flushDraft(id) {
+    const t = timers[id];
+    const values = state.drafts[id];
+    if (!t || !values) return;
+    clearTimeout(t.timer);
+    const { seq: at, onError } = t;
+    try {
+      await sessionApi.answer({ message: id, draft: true, values });
+      onError?.("");
+    } catch (err) {
+      onError?.(err.message);
+      return;
+    }
+    // 引擎沒有照用（例如把值改正了）：過一下就以引擎的為準
+    setTimeout(() => { if (t.seq === at) dropDraft(id); }, 600);
+  },
   apply(name, data) {
     switch (name) {
       case "state":
         set({ session: data && data.id ? data : null, ended: data && data.id ? state.ended : false });
         break;
       case "message":
-        if (data && data.id) set({ messages: mergeMessage(state.messages, data), sending: clearSending(data) });
+        if (data && data.id) {
+          set({ messages: mergeMessage(state.messages, data), sending: clearSending(data), drafts: settledDrafts(data) });
+        }
         break;
       case "steps":
         set({ steps: Array.isArray(data) ? data : [] });
@@ -81,6 +114,27 @@ export const store = {
   },
 };
 
+function dropDraft(id) {
+  if (!state.drafts[id]) return;
+  const { [id]: _done, ...drafts } = state.drafts;
+  set({ drafts });
+}
+
+/** 引擎送回來的卡片已經和畫面上一樣的欄位，就不用再記著。 */
+function settledDrafts(message) {
+  const mine = state.drafts[message.id];
+  if (!mine) return state.drafts;
+  const { [message.id]: _old, ...others } = state.drafts;
+  if (message.answered) return others;
+  const data = { ...(message.payload && message.payload.data), yaml: message.payload && message.payload.yaml };
+  const left = Object.fromEntries(Object.entries(mine).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(data[k])));
+  return Object.keys(left).length ? { ...others, [message.id]: left } : others;
+}
+
+export function useDraft(id) {
+  return useStore().drafts[id] || NO_DRAFT;
+}
+
 function mergeMessage(list, message) {
   const index = list.findIndex((m) => m.id === message.id);
   if (index < 0) return [...list, message];
@@ -92,7 +146,7 @@ function mergeMessage(list, message) {
 function clearSending(message) {
   if (!state.sending) return null;
   // 那則被回答了，或引擎回了一則新的話（例如回答不合法時的說明）：都代表這次送出已經處理完
-  if (message.id === state.sending && message.answered) return null;
+  if (message.id === state.sending && (message.answered || message.kind === "card")) return null;   // 卡片可能換了內容繼續問
   if (message.id !== state.sending && message.role !== "user" && !state.messages.some((m) => m.id === message.id)) return null;
   return state.sending;
 }
@@ -105,6 +159,9 @@ export function useStore() {
 /** 目前等回答的訊息：最後一則 answered=false 且種類需要回答的。session 結束後沒有。 */
 export function pendingMessage(s) {
   if (s.ended) return null;
+  // 改前面的卡片時，後面那則也還沒回答：以引擎說的為準
+  const waiting = s.session && s.session.waiting && s.messages.find((m) => m.id === s.session.waiting);
+  if (waiting && !waiting.answered) return waiting;
   for (let i = s.messages.length - 1; i >= 0; i -= 1) {
     const m = s.messages[i];
     if (m.role === "user") continue;

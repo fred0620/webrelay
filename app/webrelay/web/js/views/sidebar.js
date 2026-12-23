@@ -2,13 +2,14 @@
 // 沒有 session 時是首頁（流程、字典）；按「執行」先出現執行前表單。
 // 覆蓋模式由外殼開另外兩個視窗；沒有外殼（一般瀏覽器）時改在側邊欄上方顯示對話框樣式的卡片，不畫標記。
 
-import { h, S, useState, useEffect, useRef, cx } from "../h.js";
+import { h, S, useState, useEffect, useLayoutEffect, useRef, cx } from "../h.js";
 import { useStore, store, pendingMessage } from "../store.js";
 import { sessionBadge } from "../format.js";
 import { session as sessionApi, flows as flowsApi } from "../api.js";
 import { Btn, Badge, TabBar, Notice, useStickToBottom } from "../components/ui.js";
 import { Download, MessageList } from "../components/message.js";
 import { AnswerArea } from "../components/answer.js";
+import { LevelBar } from "../components/cards.js";
 import { StepsPanel } from "../components/steps.js";
 import { FlowChart, chartFromSteps } from "../components/chart.js";
 import { DictionaryPanel } from "../components/dictionary.js";
@@ -112,8 +113,9 @@ function SessionBody({ s, wide }) {
     { value: "chart", label: "流程圖" },
     { value: "dict", label: "字典" },
   ];
-  return h("div", { className: "sidebar__main" },
-    h("nav", { className: "sidebar__tabs" }, h(TabBar, { label: "分頁", value: tab, onChange: setTab, tabs })),
+  const guide = s.session.guide === "collect";     // 新的建立引導只有對話：步驟與規則都在卡片裡
+  return h("div", { className: cx("sidebar__main", guide && "sidebar__main--guide") },
+    guide ? null : h("nav", { className: "sidebar__tabs" }, h(TabBar, { label: "分頁", value: tab, onChange: setTab, tabs })),
     h("div", { className: cx("sidebar__panes", showChatSide && "sidebar__panes--split") },
       tab !== "chat" ? h("div", { className: "sidebar__content", id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}` },
         tab === "steps" ? h(StepsPanel, { steps: s.steps, errorMessage, sending: s.sending })
@@ -124,8 +126,16 @@ function SessionBody({ s, wide }) {
 
 function ChatPane({ s, pending, onPickStep, labelled }) {
   const scroller = useRef(null);
-  useStickToBottom(scroller, [s.messages.length, s.messages[s.messages.length - 1], pending && pending.id]);
+  const card = pending && pending.kind === "card";
+  // 卡片在編輯時會一直更新，不能每次都捲到底；換一張時才捲到那張的開頭
+  useStickToBottom(scroller, card ? [pending.id] : [s.messages.length, s.messages[s.messages.length - 1], pending && pending.id]);
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    const node = card && box && box.querySelector(".c-card");
+    if (node && node.offsetHeight > box.clientHeight - 32) box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+  }, [card && pending.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return h("div", { className: "chat-pane" },
+    h(LevelBar, { level: pending && pending.payload && pending.payload.level }),
     h("div", {
       className: "sidebar__content chat-scroll", ref: scroller, id: labelled ? "tabpanel" : undefined,
       role: labelled ? "tabpanel" : "region", "aria-labelledby": labelled ? "tab-chat" : undefined, "aria-label": labelled ? undefined : "對話",

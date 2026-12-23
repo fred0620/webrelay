@@ -96,6 +96,35 @@
 
 `GET /api/session/events?client=<代號>`（同時算是頁面保持連線，取代 `/api/live` 的作用）。一連上就重播 `snapshot()`：依序送 `state`、全部 `message`、`steps`、`marks`。之後每個事件一行 `event: <名稱>`＋`data: <JSON>`。事件清單見 `contracts/messages.py` 檔尾。
 
+### 5.1 卡片（`kind: "card"`，0.5.0 建立引導）
+
+卡片是對話裡的一則訊息：`payload` 是 `Card`，`options` 是固定在底部的按鈕。引擎決定下一張是什麼；前端只畫 `data`，把改過的欄位送回來。
+
+| 使用者做的事 | 前端送 | 引擎做 |
+|---|---|---|
+| 編輯卡片內容 | `{message, draft: true, values: {改過的欄位}}`（停 0.25 秒才送） | 重算數量、預覽、`blocked`，用**同一個 id** 再送一次訊息。內容存在引擎，切換側邊欄與浮動對話框不會不見 |
+| 按底部的按鈕 | `{message, option, values}` | 標成 `answered`，給 `summary`，送下一則 |
+| 按收起來那一行的「修改」 | `{message, reopen: true}` | 那張改回 `answered: false`，`state.waiting` 指向它。答完後，受影響的後面卡片標 `stale` 並重新問 |
+
+同一張卡片後面又問一次時（例如加了一個動作），前面那則標 `replaced`，不再顯示。`state.guide = "collect"` 時側邊欄只有對話，沒有步驟、流程圖、字典分頁。
+
+`data` 的欄位（`choices` 一律是 `{id, label, hint?, count?}`）：
+
+| `card` | 欄位 |
+|---|---|
+| `where` | `from`（`page`／`list`）、`tabs`、`tab`、`url`；清單：`text`、`count`、`first`、`how`（`url`／`type`）、`examples`、`template`、`previews` |
+| `before` | 沒有，只有按鈕 |
+| `steps` | `recording`、`dropped`、`columns`、`steps: [{id, text, where: once／each, value?, source: fixed／ask／column, column?, optional?}]` |
+| `list` | `label`、`choices`（各有 `sample`）、`chosen` |
+| `adjust` | `taken`、`choices`、`chosen`、`rules: [{id, label, value, options}]`、`items: [{text, state: same／added／removed}]`、`count` |
+| `pick` | `mode`（`all`／`where`／`ask`）、`fields: [{name, ops}]`、`where`、`only_new`、`retry_failed`、`note`、`counts`、`items: [{id, text, meta, state: in／out／unknown, checked?}]` |
+| `actions` | `item`、`actions: [{id, kind, title, detail, optional?, when?, inner?}]`、`add: choices`、`more: choices`、`suggest?: {id, text}` |
+| `value` | `name`、`clean: [{id, op, arg?, label}]`、`ops: choices`、`preview: [[項目, 原本, 結果]]` |
+| `output` | `filename`、`filename_preview`、`vars`、`sheets: [{id, name, on, columns: [{name, on, from?}]}]`、`template` |
+| `trial` | `rows: [{text, depth, status, detail?}]`、`notes`、`estimate` |
+
+`actions` 的按鈕以外還會送 `option: "add"`（`values: {kind}`）、`"remove"`、`"open"`（`values: {id}`，打開裡面那一層）、`"suggest"`；`steps` 會送 `"point"`（`values: {id}`，重新指一次）。
+
 ## 6. HTTP API（第 7 部分實作，前端只用這些）
 
 所有 `/api/` 都經過既有的 Host／Origin 檢查；錯誤回 `{"error": "給人看的話"}`。
@@ -109,7 +138,7 @@
 | POST | `/api/flows/<id>/parse` | `{text}`（從 Excel 貼上的 TSV） | `{columns, rows, errors: [{row, column, message}]}` |
 | GET | `/api/dictionary` | — | `{elements: {名稱: Element}, pending: [PendingUpdate], usage: {名稱: [flow id]}}` |
 | POST | `/api/dictionary/pending/<id>` | `{approve: bool}` | `{ok}` |
-| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素） 或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
+| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素）、`{kind: "collect", flow?}`（0.5.0 網頁抓資料；PR 6 才接上，目前只有假伺服器支援）或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
 | POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |

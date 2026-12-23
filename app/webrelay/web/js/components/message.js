@@ -6,6 +6,7 @@ import { clock, ROW_STATUS } from "../format.js";
 import { openDownload, openOutput } from "../api.js";
 import { Btn, Badge, MiniTable } from "./ui.js";
 import { Icon } from "./icon.js";
+import { CardMessage, CardBrief } from "./cards.js";
 
 const GAP_MS = 5 * 60 * 1000;
 
@@ -13,6 +14,7 @@ export function MessageList({ messages, pendingId, liveId }) {
   const items = [];
   let lastAt = null;
   for (const m of messages) {
+    if (m.payload && m.payload.replaced && m.id !== pendingId) continue;
     const at = m.at ? new Date(m.at).getTime() : null;
     if (at && (lastAt == null || at - lastAt >= GAP_MS)) {
       items.push(h("div", { key: `t-${m.id}`, className: "chat-time" }, clock(m.at)));
@@ -29,6 +31,7 @@ export function MessageBody({ message, pending, live, compact }) {
   const m = message;
   if (m.role === "user") return h("span", { className: "msg-text" }, m.text);
   switch (m.kind) {
+    case "card": return compact ? h(CardBrief, { message: m }) : h(CardMessage, { message: m, pending });
     case "check": return h(CheckBody, { message: m, compact });
     case "error": return h(ErrorBody, { message: m });
     case "done": return h(DoneBody, { message: m });

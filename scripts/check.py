@@ -35,7 +35,7 @@ GUIDE = {"tests/test_item_steps.py", "tests/test_item_choices.py", "tests/test_i
          "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}   # 一步一步的流程
 DRIVER = {"tests/test_web_driver_browser.py"}
 BENCH = {"tests/test_bench.py"}
-SCREEN = {"tests/ui/test_frontend.py", "tests/ui/test_downloads.py", "tests/ui/test_smoke.py"}
+SCREEN = {"tests/ui/test_collect_cards.py", "tests/ui/test_frontend.py", "tests/ui/test_downloads.py", "tests/ui/test_smoke.py"}
 SLOW = COLLECT | GUIDE | DRIVER | BENCH | SCREEN
 
 # 由上往下，第一個符合的算數（* 也包含子資料夾）。依據是 2026-12-22 實測每個測試檔執行到哪些程式。
@@ -79,6 +79,7 @@ RULES: list[tuple[str, set[str]]] = [
     ("app/launcher.*", set()),
     ("run.*", set()),
     ("scripts/dev_mock.py", SCREEN),
+    ("scripts/dev_collect.py", {"tests/ui/test_collect_cards.py"}),
     ("scripts/*", set()),
     ("tests/ui/conftest.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("tests/ui/uihelpers.py", SCREEN | {"tests/ui/test_e2e_ui.py"}),
