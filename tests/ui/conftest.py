@@ -118,16 +118,16 @@ def mock_url(mock_server, mock):
 
 @pytest.fixture()
 def open_page(browser, mock_url):
-    """open_page(path="/", width=400, height=760) → 已載入完成的頁面。結束時檢查錯誤與對外請求。"""
+    """open_page(path="/", width=400, height=760) → 已載入完成的頁面。結束時檢查錯誤與對外請求。offline：這個測試會故意斷線。"""
     contexts = []
     problems: list[str] = []
 
-    def opener(path: str = "/", width: int = 400, height: int = 760):
+    def opener(path: str = "/", width: int = 400, height: int = 760, offline: bool = False):
         context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=2)
         contexts.append(context)
         context.on("weberror", lambda error: problems.append(f"JavaScript 錯誤：{error.error}"))
         context.on("console", lambda msg: problems.append(f"console {msg.type}：{msg.text}")
-                   if msg.type == "error" else None)
+                   if msg.type == "error" and not (offline and "Failed to load resource" in msg.text) else None)
         context.on("request", lambda req: problems.append(f"對外請求：{req.url}")
                    if not req.url.startswith(mock_url) and not req.url.startswith("data:") else None)
         page = context.new_page()

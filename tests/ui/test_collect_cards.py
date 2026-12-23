@@ -130,7 +130,7 @@ def test_list_of_codes_and_showing_the_steps(guide, screens):
     card.get_by_label("第 1 個例子的網址").fill("https://fund.example.com/fund/0050/overview")
     card.get_by_label("第 2 個例子的網址").fill("https://fund.example.com/fund/0056/overview")
     expect(card).to_contain_text("https://fund.example.com/fund/{代碼}/overview")
-    expect(page.locator(".answer__why")).to_have_count(0)
+    expect(page.locator(".answer__why")).to_be_empty()
     screens(page, "card-1-codes-400")
 
     card.get_by_role("radio", name="在網頁上輸入").click()
@@ -288,3 +288,62 @@ def test_nothing_is_wider_than_the_page(guide, width):
     g.card("進階調整")
     assert g.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert g.page.evaluate("[...document.querySelectorAll('.chat-scroll')].every(e => e.scrollWidth <= e.clientWidth)")
+
+
+def test_show_one_item_instead_of_adding_actions(guide, screens):
+    """示範一筆：照平常的方式做一次，做完把看到的變成動作。"""
+    g = guide(height=860)
+    page = g.page
+    g.to_actions()
+    page.locator(".c-card").get_by_role("button", name="示範一次給我看").click()
+    card = g.card("用「示範電子」示範一次")
+    expect(card.get_by_role("listitem")).to_have_count(3)
+    screens(page, "card-5-demo-400")
+    g.press("這一筆做完了")
+    expect(page.locator(".chat-log")).to_contain_text("這一頁有 3 個「下載」，要哪一個？")
+    screens(page, "card-5-which-400")
+    g.press("名稱有「合併」的")
+    g.card("每一家公司要做什麼？")
+    expect(page.get_by_role("list", name="會做的事")).to_contain_text("按名稱有「合併」的「下載」")
+
+
+def test_only_new_items(guide, screens):
+    g = guide(height=860)
+    page = g.page
+    g.to_actions()
+    g.suggest()
+    g.card("找到 8 份報告，對嗎？")
+    g.press("對")
+    card = g.card("要哪幾份報告？")
+    card.get_by_text("只做上次之後新增的").click()
+    key = card.get_by_label("用什麼分辨是不是新的")
+    expect(card).to_contain_text("沒有重複，也沒有空白")
+    key.select_option(label="報告的名稱")
+    expect(card).to_contain_text("有 2 筆名稱一樣")
+    screens(page, "card-4-new-400")
+    card.get_by_role("button", name="清除紀錄…").click()
+    card.get_by_role("button", name="清除 24 筆紀錄").click()
+    expect(card).to_contain_text("還沒有紀錄，第一次會全部做")
+
+
+def test_pasted_addresses_need_no_examples(guide):
+    g = guide(height=860)
+    card = g.card("要抓的東西在哪裡？")
+    card.get_by_role("radio", name=re.compile("有一份代碼或網址清單")).click()
+    card.get_by_label("從 Excel 複製後貼在這裡").fill("https://fund.example.com/a\nhttps://fund.example.com/b")
+    expect(card).to_contain_text("貼的就是網址")
+    expect(card.get_by_label("第 1 個例子的網址")).to_have_count(0)
+    g.press("下一步")
+    g.card("每一筆要做什麼？")
+
+
+def test_text_for_a_cleaning_step(guide):
+    g = guide(height=860)
+    g.to_actions()
+    g.page.locator(".c-card").get_by_role("button", name="抓幾個值").click()
+    card = g.card("抓到這個值，這樣對嗎？")
+    card.get_by_role("button", name="刪除「只留數字」").click()
+    card.get_by_label("加一種整理方式").select_option(label="只留這個字前面的")
+    expect(card.get_by_role("table")).to_contain_text("新台幣 1,250,000")
+    card.get_by_label("「只留這個字前面的」的字").fill(",")
+    expect(card.get_by_role("cell", name="890", exact=True)).to_be_visible()

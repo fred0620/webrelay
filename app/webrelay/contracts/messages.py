@@ -61,6 +61,8 @@ class Card(Plain):
     total: int | None = None
     edit: bool = False             # 內容較多：浮動對話框只顯示摘要與「在側邊欄編輯」
     blocked: str | None = None     # 還不能按主要按鈕的原因
+    error: str | None = None       # 剛才的回答為什麼不行。顯示在按鈕上面，下一次編輯或回答時清掉
+    seen: dict[str, int] = field(default_factory=dict)     # 處理到每個畫面的第幾號編輯或回答：{rev.id: rev.n}
     replaced: bool = False         # 後面又問了同一張，這一行不用再顯示
     yaml: str | None = None        # 這張卡片對應的規則
     yaml_error: dict[str, Any] | None = None               # {"line": 3, "message": "…"}
@@ -88,6 +90,7 @@ class Answer(Plain):
     values: dict[str, Any] = field(default_factory=dict)   # form / multi / card（只放改過的欄位）
     draft: bool = False            # card：還在編輯，不是回答。引擎重算後用同一個 id 再送一次訊息
     reopen: bool = False           # card：要改已經答過的卡片
+    rev: dict[str, Any] | None = None                      # card：{"id": 畫面代號, "n": 遞增的編號}，引擎用 Card.seen 帶回
 
 
 @dataclass
@@ -124,7 +127,7 @@ class SessionState(Plain):
     current: str | None = None     # 目前步驟 id
     row: int | None = None         # 迴圈第幾列（從 1 起）
     rows: int | None = None
-    waiting: str | None = None     # 哪一則訊息在等回答。沒給時是最後一則還沒回答的；改前面的卡片時一定要給
+    waiting: str | None = None     # 哪一則訊息在等回答。沒給時是最後一則還沒回答的。guide="collect" 時一定要給，None 就是沒有人在等
     guide: Literal["collect"] | None = None                # 0.5.0 建立引導：只有對話，沒有步驟、流程圖、字典分頁
 
 

@@ -74,7 +74,7 @@ label.ss-field__label { font-size: 11.5px; font-weight: 500; line-height: 16px; 
 .ss-tabs__tab:not([data-on]) .tab-btn:hover { color: var(--ss-text-strong); }
 .tab-count { min-width: 16px; height: 16px; padding: 0 5px; border-radius: var(--ss-radius-pill); background: var(--ss-ink-2); font-size: 11px; line-height: 16px; text-align: center; color: var(--ss-text); }
 
-.checkbox { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; cursor: pointer; font-size: 13px; }
+.checkbox { position: relative; display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; cursor: pointer; font-size: 13px; }
 .checkbox__box {
   display: grid; place-items: center; flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 4px;
   background: var(--ss-surface); box-shadow: inset 0 0 0 1px var(--ss-ink-5); color: transparent;
@@ -489,7 +489,7 @@ html[data-view="marks"] .ss-toast { box-shadow: none; }
 .c-line__mark { display: grid; place-items: center; flex: none; color: var(--ss-success-text); }
 .c-line[data-stale] .c-line__mark, .c-line[data-stale] .c-line__value { color: var(--ss-warning-text); }
 .c-line[data-later] .c-line__mark { color: var(--ss-text); }
-.c-line__title { flex: none; font-weight: 500; }
+.c-line__title { flex: 0 1 auto; max-width: 60%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .c-line__value { flex: 1; min-width: 0; color: var(--ss-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 一組列：單選、步驟、項目、動作 */
@@ -552,8 +552,13 @@ html[data-view="marks"] .ss-toast { box-shadow: none; }
 /* 目前在哪一層 */
 .level-bar { flex: none; padding: 8px 16px; background: var(--ss-surface); box-shadow: 0 1px 0 var(--ss-line); font-size: 12px; line-height: 18px; color: var(--ss-text); }
 .level-bar ol { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.level-bar li { display: inline-flex; align-items: center; gap: 4px; }
+.level-bar li { min-width: 0; overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 4px; }
 .level-bar li[aria-current] { color: var(--ss-text-strong); font-weight: 600; }
 
+.c-card__title:focus:not(:focus-visible), .msg-text:focus:not(:focus-visible) { outline: none; }
+.answer__why[data-tone="danger"] { color: var(--ss-danger-text); }
+.answer__why:empty { display: none; }
 .answer__why { font-size: 11.5px; line-height: 17px; color: var(--ss-text); }
-.answer .answer { gap: 8px; }
+.answer .answer { gap: 8px; min-width: 0; }
+.answer .answer .answer-options { min-width: 0; }
+.answer .answer .answer-options > .ss-button { max-width: 100%; overflow: hidden; justify-content: flex-start; }

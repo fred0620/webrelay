@@ -106,24 +106,42 @@
 | 按底部的按鈕 | `{message, option, values}` | 標成 `answered`，給 `summary`，送下一則 |
 | 按收起來那一行的「修改」 | `{message, reopen: true}` | 那張改回 `answered: false`，`state.waiting` 指向它。答完後，受影響的後面卡片標 `stale` 並重新問 |
 
-同一張卡片後面又問一次時（例如加了一個動作），前面那則標 `replaced`，不再顯示。`state.guide = "collect"` 時側邊欄只有對話，沒有步驟、流程圖、字典分頁。
+**編輯不能不見。** 每個請求都帶 `rev: {id, n}`：`id` 是那個畫面的代號，`n` 遞增。引擎處理完一個請求（包含拒絕）後，用同一個 id 再送一次那則卡片，並在 `payload.seen[id]` 寫上 `n`。前端在 `seen` 到達之前，畫面以使用者打的為準，所以引擎可以晚一點才回。
 
-`data` 的欄位（`choices` 一律是 `{id, label, hint?, count?}`）：
+- `n` 不大於 `seen[id]` 的編輯是舊的，略過。兩個畫面改同一個欄位時，後到的為準；清單型的欄位（`where`、`items`、`steps`…）整份算一個欄位。
+- 引擎可以改正值（例如去掉空白），前端等使用者離開欄位才換上。
+- HTTP 只回報「收下了沒」。內容不行時不要送 say（可能在畫面外），用 `payload.error` 說明原因；還不能繼續用 `blocked`。
+
+**誰在等回答**：`state.guide = "collect"` 時只看 `state.waiting`。正在做事時給 `null`，前端顯示「工具正在做，不用回答」，不會去開後面還沒答的卡片。這時側邊欄只有對話，沒有步驟、流程圖、字典分頁。
+
+**重問**：同一張卡片後面又問一次時（例如加了一個動作），前面那則標 `replaced`，不再顯示。
+
+**規則**：`payload.yaml` 是這張卡片的規則，沒有就不顯示「規則」。使用者改規則時送 `values: {yaml: 文字}`。合法就更新 `data`；不合法時 `yaml` **原樣留著**、給 `yaml_error` 與 `blocked`，`data` 不變。之後使用者改了卡片的欄位，就以卡片為準重新產生 `yaml`，錯誤的文字丟掉。同一個請求裡兩種都有時以 `yaml` 為準。
+
+`data` 的欄位。兩種清單的寫法：**choices** 是 `[{id, label, hint?, count?}]`（一列一列或按鈕），**options** 是 `[{value, label}]`（下拉選單）。有 `id` 的清單 `id` 不能重複，名稱可以重複。
 
 | `card` | 欄位 |
 |---|---|
-| `where` | `from`（`page`／`list`）、`tabs`、`tab`、`url`；清單：`text`、`count`、`first`、`how`（`url`／`type`）、`examples`、`template`、`previews` |
+| `where` | `from`（`page`／`list`）；網頁：`tabs: [{id, title, host}]`、`tab`（分頁的 id，或 `url`＝自己貼）、`url`；清單：`text`、`count`、`first: [文字]`、`whole`（貼的就是完整網址，不用再問怎麼到）、`how`（`url`／`type`）、`examples: [網址, 網址]`、`template`、`previews: [網址]` |
 | `before` | 沒有，只有按鈕 |
-| `steps` | `recording`、`dropped`、`columns`、`steps: [{id, text, where: once／each, value?, source: fixed／ask／column, column?, optional?}]` |
-| `list` | `label`、`choices`（各有 `sample`）、`chosen` |
-| `adjust` | `taken`、`choices`、`chosen`、`rules: [{id, label, value, options}]`、`items: [{text, state: same／added／removed}]`、`count` |
-| `pick` | `mode`（`all`／`where`／`ask`）、`fields: [{name, ops}]`、`where`、`only_new`、`retry_failed`、`note`、`counts`、`items: [{id, text, meta, state: in／out／unknown, checked?}]` |
-| `actions` | `item`、`actions: [{id, kind, title, detail, optional?, when?, inner?}]`、`add: choices`、`more: choices`、`suggest?: {id, text}` |
-| `value` | `name`、`clean: [{id, op, arg?, label}]`、`ops: choices`、`preview: [[項目, 原本, 結果]]` |
-| `output` | `filename`、`filename_preview`、`vars`、`sheets: [{id, name, on, columns: [{name, on, from?}]}]`、`template` |
-| `trial` | `rows: [{text, depth, status, detail?}]`、`notes`、`estimate` |
+| `steps` | `recording`、`hint?`（操作時的說明）、`note?`（例如已換成另一筆示範）、`dropped`、`columns: [欄位名稱]`、`steps: [{id, text, where: once／each, value?, source?: fixed／ask／column, column?, optional?}]`。先操作一次與示範一筆都用這張 |
+| `list` | `label`、`choices`（各有 `sample: [文字]`）、`chosen` |
+| `adjust` | `taken`、`choices`、`chosen`、`rules: [{id, label, value, options}]`、`items: [{id, text, state: same／added／removed}]`、`count` |
+| `pick` | `mode`（`all`／`where`／`ask`）、`fields: [{name, ops: options}]`、`where: [{id, field, op, value}]`、`counts: {in, out, unknown}`、`items: [{id, text, meta?, state: in／out／unknown, checked?}]`；能記住做過哪些時才有 `only_new`，以及 `note`、`retry_failed`、`identify: {value, options, note}`、`history`（做過幾筆） |
+| `actions` | `item`、`actions: [{id, kind, title, detail?, when?, optional?, inner?}]`、`add: choices`、`more: choices`、`suggest?: {id, text, yes?}` |
+| `value` | `name`、`clean: [{id, op, label, arg?}]`、`ops: [{value, label, arg?}]`（有 `arg` 的要填字，值是預設）、`preview: [[項目, 原本, 結果]]` |
+| `output` | `filename`（沒有下載時是 null）、`filename_preview`、`vars: ["{公司}"]`、`sheets: [{id, name, on, columns: [{id, name, on, from?}]}]`、`template` |
+| `trial` | `rows: [{text, depth, status: ok／partial／failed／skipped／running, detail?}]`、`notes: [文字]`、`estimate` |
 
-`actions` 的按鈕以外還會送 `option: "add"`（`values: {kind}`）、`"remove"`、`"open"`（`values: {id}`，打開裡面那一層）、`"suggest"`；`steps` 會送 `"point"`（`values: {id}`，重新指一次）。
+卡片內容裡的按鈕（不在 `options`）：
+
+| `card` | `option` | `values` |
+|---|---|---|
+| `actions` | `add` | `{kind}`：`add` 或 `more` 的 id。`demo` 是示範一筆 |
+| `actions` | `open`／`remove`／`point` | `{id}`：打開（裡面那一層或抓的值）／刪除／重新指一次 |
+| `actions` | `suggest` | `{id}` |
+| `steps` | `point` | `{id}` |
+| `pick` | `clear_history` | 沒有；使用者已經再按一次確認 |
 
 ## 6. HTTP API（第 7 部分實作，前端只用這些）
 

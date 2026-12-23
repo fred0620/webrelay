@@ -7,7 +7,9 @@
 - 只有畫面與假資料，首頁沒有入口（規格：PR 6 才出現）。自己試：`uv run --project app python scripts/dev_mock.py`，開 <http://127.0.0.1:8766> 後在主控台執行 `fetch("/api/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: '{"kind":"collect"}'})`。
 - 合約在 `docs/contracts.md` 第 5.1 節：卡片是一則訊息，內容在對話裡、按鈕固定在底部；編輯用 `draft: true` 送回引擎重算，改前面的用 `reopen: true`。前端（`web/js/components/cards.js`）不判斷下一張。
 - 假引擎在 `scripts/dev_collect.py`，走「公司 › 報告 › 附件」三層與代碼清單。截圖是 `tests/ui/screens/card-*.png`，測試是 `tests/ui/test_collect_cards.py`。
-- 沒做：接上真的引擎、草稿存檔、首頁（分組、選單、刪除確認都在 PR #28，PR 6 再搬過來，所以 #28 先不關）、批次執行畫面。
+- 畫面以使用者打的為準，直到引擎用 `payload.seen` 說處理到那一次編輯（`store.js`）。真的引擎會晚一點才回，假引擎不會，所以另有 `tests/ui/test_card_contract.py`：照合約寫的慢速小引擎，加上每張卡片的最小資料。改合約時兩邊一起改。
+- 示範一筆（規格 §3.3）的畫面有了：`示範一次給我看` → `steps` 卡片 → 同名按鈕有好幾個時問要哪一個。`已換成用這一筆示範` 用 `data.note` 顯示，假引擎沒有演。
+- 沒做：清單**匯入檔案**（要新的上傳 API，跟真的引擎一起做；現在只能貼上）、接上真的引擎、草稿存檔、首頁（分組、選單、刪除確認都在 PR #28，PR 6 再搬過來，所以 #28 先不關）、批次執行畫面。
 - 接的時候要注意：5c2 留下的三項（客戶重名時補選整排、PDF 清單裡新增的小考、`?canDelete=false` 會漏列）可在「再點一個也要的」與「進階調整」處理。
 
 ## 測試加速（PR #39 已合併）

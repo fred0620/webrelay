@@ -127,12 +127,16 @@ function SessionBody({ s, wide }) {
 function ChatPane({ s, pending, onPickStep, labelled }) {
   const scroller = useRef(null);
   const card = pending && pending.kind === "card";
-  // 卡片在編輯時會一直更新，不能每次都捲到底；換一張時才捲到那張的開頭
-  useStickToBottom(scroller, card ? [pending.id] : [s.messages.length, s.messages[s.messages.length - 1], pending && pending.id]);
+  const last = s.messages[s.messages.length - 1];
+  const atEnd = card && last && last.id === pending.id;
+  // 卡片在編輯時會一直更新，不能每次都捲到底：有新的一則才捲。回頭改前面的卡片時，捲到那張的開頭
+  useStickToBottom(scroller, card ? [s.messages.length, pending.id] : [s.messages.length, last, pending && pending.id]);
   useLayoutEffect(() => {
     const box = scroller.current;
     const node = card && box && box.querySelector(".c-card");
-    if (node && node.offsetHeight > box.clientHeight - 32) box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    if (node && (!atEnd || node.offsetHeight > box.clientHeight - 32)) {
+      box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    }
   }, [card && pending.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return h("div", { className: "chat-pane" },
     h(LevelBar, { level: pending && pending.payload && pending.payload.level }),
@@ -145,7 +149,8 @@ function ChatPane({ s, pending, onPickStep, labelled }) {
           messages: s.messages, pendingId: pending && pending.id,
           liveId: !s.ended && s.session && s.session.status === "running" ? (s.messages[s.messages.length - 1] || {}).id : null,
         })
-          : h("p", { className: "empty__text" }, "等工具開始…"))),
+          : h("p", { className: "empty__text" }, "等工具開始…")),
+      card ? h("p", { className: "sr-only", role: "status" }, pending.payload && pending.payload.summary) : null),
     h("div", { className: "toast-anchor" }, h(ScreenToast, { toast: s.toast, className: "sidebar-toast" })),
     h(Footer, { s, pending, onPickStep }));
 }

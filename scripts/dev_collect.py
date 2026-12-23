@@ -30,7 +30,7 @@ SETS = {
 }
 TEXT_OPS = [{"value": "contains", "label": "包含"}, {"value": "starts_with", "label": "開頭是"}, {"value": "is", "label": "是"}]
 DATE_OPS = [{"value": "within", "label": "最近"}, {"value": "after", "label": "晚於"}]
-CLEAN = {"digits": "只留數字", "trim": "去掉前後空白", "after": "只留「元」前面的", "date": "改成 2026-12-23 這種日期"}
+CLEAN = {"digits": "只留數字", "trim": "去掉前後空白", "after": "只留這個字前面的", "date": "改成 2026-12-23 這種日期"}
 PRIMARY, DEFAULT = "primary", "default"
 
 
@@ -52,6 +52,7 @@ class Collect:
         self.actions: dict[int, list[dict]] = {0: [], 1: [], 2: []}
         self.source = "page"
         self.pointing: tuple[str, Any] | None = None
+        self.sid = f"x{id(self)}"                          # 每次都不同：訊息 id 會重複，前端靠這個分辨
 
     # ---------- 送訊息 ----------
 
@@ -63,7 +64,7 @@ class Collect:
             "examples": ["", ""], "template": "", "previews": []})
 
     def state(self, status: str) -> None:
-        self.mock.emit("state", {"id": "x1", "kind": "build", "flow": None, "flow_name": "網頁抓資料", "mode": "step", "status": status,
+        self.mock.emit("state", {"id": self.sid, "kind": "build", "flow": None, "flow_name": "網頁抓資料", "mode": "step", "status": status,
                                  "view": self.session.state.get("view", "sidebar"), "current": None, "waiting": self.waiting, "guide": "collect"})
 
     def message(self, kind: str, text: str, **extra) -> dict:
@@ -89,8 +90,8 @@ class Collect:
                 old["payload"]["replaced"] = True
                 self.mock.emit("message", old["message"])
         card = {"name": name, "depth": depth, "data": data}
-        payload = {"card": name, "data": data, "level": LEVELS[:depth + 1] if depth else [], "edit": edit, "title": title,
-                   "n": None if depth else NUMBER.get(name), "total": TOTAL}
+        payload = {"card": name, "data": data, "level": LEVELS[:depth + 1] if depth else [], "edit": edit, "title": title, "seen": {},
+                   "n": None if depth else NUMBER["actions"] if data.get("demo") else NUMBER.get(name), "total": TOTAL}
         card["payload"] = payload
         self.compute(card)
         card["message"] = self.message("card", payload.pop("text", None) or text, options=options, payload=payload)
@@ -130,6 +131,12 @@ class Collect:
         """回傳錯誤文字；沒事回 None。"""
         mid = body.get("message", "")
         card = self.cards.get(mid)
+        rev = body.get("rev") or {}
+        if card and rev:
+            seen = card["payload"]["seen"]
+            if body.get("draft") and rev["n"] <= seen.get(rev["id"], 0):
+                return None
+            seen[rev["id"]] = max(rev["n"], seen.get(rev["id"], 0))
         if body.get("reopen"):
             if not card or not card["message"]["answered"]:
                 return "這張卡片還沒有答完"
@@ -159,7 +166,7 @@ class Collect:
         return None
 
     def edit(self, card: dict, values: dict, option: str | None) -> None:
-        if option in ("add", "remove", "open", "point", "suggest"):      # 這些的 values 是對象，不是欄位
+        if option in ("add", "remove", "open", "point", "suggest", "clear_history"):      # 這些的 values 是對象，不是欄位
             return
         if "yaml" in values:
             card["yaml_text"] = values["yaml"]
@@ -179,9 +186,18 @@ class Collect:
         if card["payload"].get("blocked") and option in ("next", "yes"):
             return card["payload"]["blocked"]
         # 卡片裡的動作：還留在這張
+        if option == "clear_history":
+            data["history"] = 0
+            self.refresh(mid)
+            return None
         if name == "steps":
             if option == "arrived":
                 data["recording"] = False
+                if data.get("demo"):
+                    self.finish(card)
+                    self.choose("which", "這一頁有 3 個「下載」，要哪一個？",
+                                [opt("name", "名稱有「合併」的", PRIMARY), opt("first", "第 1 個"), opt("all", "全部下載")], depth)
+                    return None
                 card["message"]["options"] = [opt("next", "可以了", PRIMARY), opt("replay", "重播一次"), opt("again", "重新操作")]
                 self.refresh(mid)
                 return None
@@ -258,7 +274,7 @@ class Collect:
         name, depth = card["name"], card["depth"]
         if name == "where":
             self.source = card["data"]["from"]
-            if self.source == "list" and card["data"]["how"] == "type":
+            if self.source == "list" and card["data"]["how"] == "type" and not card["data"].get("whole"):
                 self.start_recording(columns=["代碼"])
             elif self.source == "list":
                 self.ask_actions(0)
@@ -334,13 +350,18 @@ class Collect:
             elif kind == "read":
                 self.ask("value", depth, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], {
                     "name": "資本額", "clean": [{"id": "k1", "op": "digits", "label": CLEAN["digits"]}],
-                    "ops": [{"value": k, "label": v} for k, v in CLEAN.items()], "preview": []}, title="抓一個值")
+                    "ops": [{"value": k, "label": v, **({"arg": "元"} if k == "after" else {})} for k, v in CLEAN.items()], "preview": []}, title="抓一個值")
             elif kind == "download" and depth == 1:
                 self.choose("same", "這份報告裡有 3 個一樣的下載連結，要哪些？", [opt("one", "只要這一個"), opt("all", "同一排 3 個都要", PRIMARY)], depth)
             else:
                 titles = {"download": "下載檔案", "table": "抓整張表", "open": "點進去", "steps": "先操作幾步", "when": "有「新」的才做"}
                 self.add(depth, {"kind": kind, "title": titles[kind], "detail": "按「下載」" if kind == "download" else None})
                 self.ask_actions(depth)
+        elif tag == "which":
+            detail = {"name": "按名稱有「合併」的「下載」", "first": "按第 1 個「下載」", "all": "3 個「下載」都按"}.get(option, "")
+            self.add(extra, {"kind": "open", "title": "點進去", "detail": "點每一筆自己的連結"})
+            self.add(extra, {"kind": "download", "title": "下載檔案", "detail": detail})
+            self.ask_actions(extra)
         elif tag == "same":
             if option == "all":
                 self.go_inner(extra)
@@ -372,10 +393,14 @@ class Collect:
 
     def record(self, mid: str) -> None:
         columns = self.cards[mid]["data"]["columns"]
-        demo = [{"id": "p1", "text": "按「財務報告」"}, {"id": "p2", "text": "「年度」選 115", "value": "115", "source": "ask"}]
+        if self.cards[mid]["data"].get("demo"):
+            demo = [{"id": "d1", "text": "點這一筆，打開它的網頁"}, {"id": "d2", "text": "按「附件」"}, {"id": "d3", "text": "按「下載」"}]
+        else:
+            demo = [{"id": "p1", "text": "按「財務報告」"}, {"id": "p2", "text": "「年度」選 115", "value": "115", "source": "ask"}]
         if columns:
             demo += [{"id": "p3", "text": "「代碼」輸入 0050", "value": "0050", "source": "column", "column": columns[0]}]
-        demo += [{"id": "p4", "text": "按「查詢」"}]
+        if not self.cards[mid]["data"].get("demo"):
+            demo += [{"id": "p4", "text": "按「查詢」"}]
         split = 2 if columns else len(demo)
 
         def add(i: int) -> None:
@@ -419,7 +444,8 @@ class Collect:
         if depth == 0:
             data.update(mode="where", where=[{"id": "w1", "field": "日期", "op": "within", "value": "3 個月"}])
         if depth == 1:
-            data.update(only_new=False, retry_failed=True, note="用報告的網址分辨：沒有重複，也沒有空白")
+            data.update(only_new=False, retry_failed=True, history=24, identify={
+                "value": "link", "options": [{"value": "link", "label": "報告的網址"}, {"value": "name", "label": "報告的名稱"}], "note": ""})
         self.ask("pick", depth, f"要哪幾{'家' if depth == 0 else '份'}{LEVELS[depth]}？", [opt("next", "下一步", PRIMARY)], data, title=f"要哪些{LEVELS[depth]}")
 
     def ask_actions(self, depth: int) -> None:
@@ -428,7 +454,7 @@ class Collect:
         done = opt("next", "下一步" if depth == 0 else f"這一層好了，回到「{LEVELS[depth - 1]}」", PRIMARY)
         self.ask("actions", depth, f"每一{who}要做什麼？", [done], {
             "item": "0050" if self.source == "list" else ITEMS[depth][0][0], "actions": self.actions[depth],
-            "add": [{"id": "download", "label": "下載檔案"}, {"id": "read", "label": "抓幾個值"}],
+            "add": [{"id": "demo", "label": "示範一次給我看"}, {"id": "download", "label": "下載檔案"}, {"id": "read", "label": "抓幾個值"}],
             "more": [{"id": "table", "label": "抓整張表", "hint": "整張表放進 Excel 的一個工作表"},
                      {"id": "open", "label": "先點進去", "hint": "打開這一筆，再決定要做什麼"},
                      {"id": "steps", "label": "先操作幾步", "hint": "例如切換分頁、按「展開」"},
@@ -452,6 +478,14 @@ class Collect:
                 self.actions[depth] = [a for a in self.actions[depth] if a is not action]
                 self.pointing = ("action", (depth, "read"))
                 self.replied("picked", {})
+        elif kind == "demo":
+            item = "0050" if self.source == "list" else ITEMS[depth][0][0]
+            card["payload"]["summary"] = "正在示範"
+            self.mock.emit("message", card["message"])
+            self.ask("steps", depth, f"用「{item}」示範一次", [opt("arrived", "這一筆做完了", PRIMARY)], {
+                "recording": True, "demo": True, "dropped": 0, "columns": [], "steps": [],
+                "hint": "網頁照常使用：點進去、按下載。其他的會照做，不用回到清單。"}, title=f"示範「{item}」", edit=False)
+            self.record(self.waiting)
         elif option == "suggest" or kind == "inner":
             self.go_inner(depth)
         else:
@@ -475,9 +509,9 @@ class Collect:
         self.ask("output", 0, "要交出什麼？", [opt("next", "先試做 3 筆", PRIMARY)], {
             "filename": "{公司}_{報告}_{原檔名}", "filename_preview": "", "vars": ["{公司}", "{報告}", "{原檔名}", "{日期}", "{序號}"], "template": "",
             "sheets": [{"id": "s2", "name": "附件", "on": True, "columns": [
-                {"name": "公司", "on": True, "from": "上面那一層"}, {"name": "報告", "on": True, "from": "上面那一層"},
-                {"name": "附件", "on": True}, {"name": "檔案", "on": True}]},
-                {"id": "s0", "name": "公司", "on": False, "columns": [{"name": "公司", "on": True}, {"name": "資本額", "on": True}]}]})
+                {"id": "公司", "name": "公司", "on": True, "from": "上面那一層"}, {"id": "報告", "name": "報告", "on": True, "from": "上面那一層"},
+                {"id": "附件", "name": "附件", "on": True}, {"id": "檔案", "name": "檔案", "on": True}]},
+                {"id": "s0", "name": "公司", "on": False, "columns": [{"id": "公司", "name": "公司", "on": True}, {"id": "資本額", "name": "資本額", "on": True}]}]})
 
     def trial(self) -> None:
         self.message("progress", "試做：示範電子 › 2026 第 3 季報告 › 合併財務報告.pdf")
@@ -524,12 +558,15 @@ class Collect:
             payload["yaml"] = 'start:\n  url: "https://reports.example.com/companies"'
             return
         codes = [line.split("\t")[0].strip() for line in data["text"].splitlines() if line.strip()]
+        data["whole"] = bool(codes) and all(re.match(r"https?://", c) for c in codes)
         codes = codes[1:] if codes and not re.search(r"\d", codes[0]) else codes
         data.update(count=len(codes), first=codes[:3], template="", previews=[])
         payload["summary"] = f"清單 {len(codes)} 筆"
         payload["yaml"] = "items:\n  from: list\n  key: [代碼]"
         if not codes:
             payload["blocked"] = "請先貼上清單。"
+        elif data["whole"]:
+            payload["yaml"] = "items:\n  from: list\n  key: [網址]\n  url: \"{網址}\""
         elif data["how"] == "url":
             a, b = (x.strip() for x in data["examples"])
             hit = next((c for c in codes if c in a and any(d in b and a.replace(c, "\0") == b.replace(d, "\0") for d in codes if d != c)), None)
@@ -543,7 +580,7 @@ class Collect:
     def compute_steps(self, payload, data, card) -> None:
         n = len(data["steps"])
         payload["summary"] = f"記下 {n} 步"
-        payload["yaml"] = None if data["recording"] else "before:\n" + "\n".join(
+        payload["yaml"] = None if data["recording"] or data.get("demo") else "before:\n" + "\n".join(
             f"  - {'choose' if s.get('value') else 'click'}: {s['text'].split('「')[1].split('」')[0]}" for s in data["steps"])
         if not n and not data["recording"]:
             payload["blocked"] = "還沒有步驟。"
@@ -570,7 +607,7 @@ class Collect:
         if rules["gray"] == "no":
             keep.discard(names[-1])
         before = {n for n, _ in self.members(card["depth"], card["data"].setdefault("was", data["chosen"]))}
-        data["items"] = [{"text": n, "state": "same" if n in before else "added"} if n in keep else {"text": n, "state": "removed"}
+        data["items"] = [{"id": n, "text": n, "state": "same" if n in before else "added"} if n in keep else {"id": n, "text": n, "state": "removed"}
                          for n in names if n in keep or n in before]
         data["count"] = len(keep)
         payload["summary"] = f"{len(keep)} 筆"
@@ -592,6 +629,9 @@ class Collect:
         counts = {k: sum(1 for it in data["items"] if it["state"] == k) for k in ("in", "out", "unknown")}
         data["counts"] = counts
         payload["summary"] = f"全部 {len(data['items'])} {unit}" if data["mode"] == "all" else f"{len(data['items'])} {unit}中要 {counts['in']} {unit}"
+        if data.get("identify"):
+            data["identify"]["note"] = "沒有重複，也沒有空白" if data["identify"]["value"] == "link" else "有 2 筆名稱一樣，可能會少做"
+            data["note"] = f"已經做過 {data['history']} 筆" if data["history"] else "還沒有紀錄，第一次會全部做"
         if data.get("only_new"):
             payload["summary"] += "，只做新增的"
         lines = "\n".join(f"    - {{field: {c['field']}, op: {c['op']}, value: \"{c['value']}\"}}" for c in data["where"]) if data["mode"] == "where" else ""
@@ -625,7 +665,7 @@ class Collect:
 
         def clean(text: str) -> str:
             for step in data["clean"]:
-                text = {"digits": lambda t: re.sub(r"\D", "", t), "trim": str.strip, "after": lambda t: t.split("元")[0], "date": lambda t: t}[step["op"]](text)
+                text = {"digits": lambda t: re.sub(r"\D", "", t), "trim": str.strip, "after": lambda t: t.split(step["arg"])[0] if step.get("arg") else t, "date": lambda t: t}[step["op"]](text)
             return text
         data["preview"] = [[name, text.strip(), clean(text)] for name, text in raw]
         payload["summary"] = f"{data['name']}：{data['preview'][0][2]}"

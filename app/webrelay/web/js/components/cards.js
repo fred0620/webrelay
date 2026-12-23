@@ -1,9 +1,9 @@
 // 0.5.0 建立引導的卡片（docs/contracts.md 第 5.1 節）。卡片是對話裡的一則訊息：內容在這裡，按鈕固定在底部回答區。
 // 這裡只畫 payload.data、把改過的欄位送回引擎；數量、預覽、能不能按、下一張是什麼都由引擎決定。
 
-import { h, useState, useRef } from "../h.js";
-import { session } from "../api.js";
-import { store, useDraft } from "../store.js";
+import { h, useState, useRef, useLayoutEffect } from "../h.js";
+import { store, useStore, useDraft } from "../store.js";
+import { sendAnswer } from "./answer.js";
 import { Btn, Badge, TextField, SelectField, TextArea, CheckBox, Seg, MiniTable, Notice } from "./ui.js";
 import { Icon } from "./icon.js";
 
@@ -14,49 +14,69 @@ const TITLES = {
 
 /** 一則卡片訊息。等回答時展開；答完收成一行，可以按「修改」打開。 */
 export function CardMessage({ message, pending }) {
+  if (pending) return h(OpenCard, { message });
+  return message.payload && message.payload.replaced ? null : h(CardLine, { message });
+}
+
+/** 換到這張卡片時，原本的按鈕已經不在了：把焦點接到標題，鍵盤與報讀才不用從頭找。 */
+function useTakeFocus(id) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    if (!at || at === document.body || at.closest(".answer-bar, .dialog")) ref.current?.focus({ preventScroll: true });
+  }, [id]);
+  return ref;
+}
+
+function OpenCard({ message }) {
   const p = message.payload || {};
-  const draft = useDraft(message.id);
+  const id = message.id;
+  const { values: draft, error: unsent } = useDraft(id);
   const [yaml, setYaml] = useState(false);
   const [error, setError] = useState("");
-  if (!pending && p.replaced) return null;
-  if (!pending) return h(CardLine, { message, error, setError });
+  const title = useTakeFocus(id);
   const Body = BODIES[p.card];
-  const data = { ...(p.data || {}), ...draft };
   const props = {
-    id: message.id, data,
-    set: (patch) => store.draft(message.id, patch, setError),
+    id, data: { ...(p.data || {}), ...draft },
+    set: (patch) => store.draft(id, patch),
     act: async (option, values) => {
-      setError("");
-      await store.flushDraft(message.id);      // 先把還沒送的編輯送出去，不然會被蓋掉
-      session.answer({ message: message.id, option, values }).catch((err) => setError(err.message));
+      if (store.get().sending) return;
+      if (await store.flushDraft(id)) sendAnswer({ message: id, option, values, rev: store.nextRev() }, setError);     // 編輯沒存進去就先不做
     },
   };
-  return h("section", { className: "c-card", "data-card": p.card, "aria-label": message.text },
+  return h("section", {
+    className: "c-card", "data-card": p.card, "data-message": id, "aria-label": message.text, "aria-live": "off",
+    onCompositionStart: () => store.composing(id, true), onCompositionEnd: () => store.composing(id, false),
+    onBlur: () => setTimeout(() => store.settle(id), 0),
+  },
     h("div", { className: "c-card__head" },
       h("div", { className: "c-card__titles" },
         p.n ? h("span", { className: "c-card__step" }, `第 ${p.n}／${p.total} 步`) : null,
-        h("h3", { className: "c-card__title" }, message.text)),
+        h("h3", { className: "c-card__title", ref: title, tabIndex: -1 }, message.text)),
       p.stale ? h(Badge, { tone: "warning" }, "需要再確認") : null,
-      p.yaml ? h(Btn, { size: "small", variant: "ghost", icon: "rules", "aria-expanded": yaml, onClick: () => setYaml(!yaml) }, "規則") : null),
+      p.yaml != null ? h(Btn, { size: "small", variant: "ghost", icon: "rules", "aria-expanded": yaml, onClick: () => setYaml(!yaml) }, "規則") : null),
     p.stale && p.why ? h("p", { className: "c-note" }, p.why) : null,
-    yaml ? h(RuleBox, { text: draft.yaml ?? p.yaml, problem: p.yaml_error, onChange: (text) => props.set({ yaml: text }) }) : null,
+    yaml && p.yaml != null ? h(RuleBox, { text: draft.yaml ?? p.yaml, problem: p.yaml_error, onChange: (text) => props.set({ yaml: text }) }) : null,
     Body ? h(Body, props) : null,
-    error ? h(Notice, null, error) : null);
+    unsent || error ? h(Notice, null, unsent ? `剛才改的還沒存進去：${unsent}` : error) : null);
 }
 
-function CardLine({ message, error, setError }) {
+function CardLine({ message }) {
   const p = message.payload || {};
-  const reopen = () => {
-    setError("");
-    session.answer({ message: message.id, reopen: true }).catch((err) => setError(err.message));
+  const { ended, sending } = useStore();
+  const [error, setError] = useState("");
+  const name = p.title || TITLES[p.card];
+  const later = !message.answered && !ended;       // 正在改前面的卡片，這張等一下再回來
+  const reopen = async () => {
+    if (store.get().sending) return;
+    if (await store.flushAll()) sendAnswer({ message: message.id, reopen: true, rev: store.nextRev() }, setError);
+    else setError("正在改的那張還沒存進去，請先看看它。");
   };
-  const later = !message.answered;       // 正在改前面的卡片，這張等一下再回來
   return h("div", { className: "c-line", "data-stale": p.stale || undefined, "data-later": later || undefined },
-    h("span", { className: "c-line__mark", "aria-hidden": true }, h(Icon, { name: p.stale || later ? "clock" : "check", size: 12, stroke: 2 })),
-    h("span", { className: "c-line__title" }, p.title || TITLES[p.card]),
+    h("span", { className: "c-line__mark", "aria-hidden": true }, h(Icon, { name: p.stale || !message.answered ? "clock" : "check", size: 12, stroke: 2 })),
+    h("span", { className: "c-line__title", title: name }, name),
     h("span", { className: "c-line__value", title: p.summary }, p.stale ? "需要再確認" : later ? "改好後再回來" : p.summary),
-    message.answered
-      ? h(Btn, { size: "small", variant: "ghost", onClick: reopen, "aria-label": `修改「${p.title || TITLES[p.card]}」` }, "修改") : null,
+    message.answered && !ended ? h(Btn, { size: "small", variant: "ghost", disabled: !!sending, onClick: reopen, "aria-label": `修改「${name}」` }, "修改") : null,
     error ? h(Notice, null, error) : null);
 }
 
@@ -132,7 +152,8 @@ function WhereCard({ id, data, set }) {
     data.from === "list" ? h("div", { className: "c-body" },
       h(TextArea, { id: `${id}-text`, label: "從 Excel 複製後貼在這裡", rows: 4, value: data.text, onChange: (text) => set({ text }),
         hint: data.count ? `讀到 ${data.count} 筆：${data.first.join("、")}${data.count > data.first.length ? "…" : ""}` : "第一列可以是欄位名稱" }),
-      data.count ? h("div", { className: "c-body" },
+      data.whole ? h("p", { className: "c-note" }, "貼的就是網址，會直接打開每一個。") : null,
+      data.count && !data.whole ? h("div", { className: "c-body" },
         h(Label, null, "怎麼到每一筆的網頁？"),
         h(Seg, { label: "怎麼到每一筆的網頁", value: data.how, onChange: (how) => set({ how }), options: [
           { value: "url", label: "每筆有自己的網址" }, { value: "type", label: "在網頁上輸入" }] }),
@@ -171,7 +192,8 @@ function StepsCard({ id, data, set, act }) {
   };
   if (data.recording) {
     return h("div", { className: "c-body" },
-      h("p", { className: "c-live" }, h("span", { className: "pulse", "aria-hidden": true }), "正在看你操作。網頁照常使用，看到資料後按「到了」。"),
+      h("p", { className: "c-live" }, h("span", { className: "pulse", "aria-hidden": true }), data.hint || "正在看你操作。網頁照常使用，看到資料後按「到了」。"),
+      data.note ? h("p", { className: "c-soft" }, data.note) : null,
       steps.length ? h("ol", { className: "c-list", "aria-label": "記下的步驟" }, steps.map(row)) : h("p", { className: "c-note" }, "還沒有操作。"));
   }
   return h("div", { className: "c-body" },
@@ -195,7 +217,12 @@ function More({ label, items }) {
   return h("span", { className: "c-more", ref: box,
     onBlur: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); },
     onKeyDown: (event) => {
-      if (event.key === "Escape" && open) { event.preventDefault(); close(); }
+      if (!open) return;
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      const all = [...box.current.querySelectorAll("[role=menuitem]")];
+      const at = all.indexOf(document.activeElement);
+      const to = { ArrowDown: (at + 1) % all.length, ArrowUp: (at - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[event.key];
+      if (to != null) { event.preventDefault(); all[to].focus(); }
     } },
     h(Btn, { size: "small", variant: "ghost", icon: "more", label, "aria-expanded": open, "aria-haspopup": "menu", onClick: () => setOpen(!open) }),
     open ? h("span", { className: "c-menu", role: "menu" }, items.map((item, i) => h("button", {
@@ -223,7 +250,7 @@ function AdjustCard({ id, data, set }) {
     h("div", { className: "c-grid" }, (data.rules || []).map((r) => h(SelectField, { key: r.id, id: `${id}-${r.id}`, label: r.label, value: r.value, options: r.options,
       onChange: (value) => set({ rules: changed(data.rules, r.id, { value }) }) }))),
     h("div", { className: "c-between" }, h(Label, null, `這樣會有 ${data.count} 筆`)),
-    h("ul", { className: "c-list c-list--scroll", "aria-label": "會處理的項目" }, (data.items || []).map((it) => h("li", { key: it.text, className: "c-row", "data-state": it.state },
+    h("ul", { className: "c-list c-list--scroll", "aria-label": "會處理的項目" }, (data.items || []).map((it) => h("li", { key: it.id, className: "c-row", "data-state": it.state },
       h("span", { className: "c-row__main" }, it.text), STATES[it.state] ? h(Badge, { tone: STATES[it.state][1] }, STATES[it.state][0]) : null))));
 }
 
@@ -231,7 +258,8 @@ function AdjustCard({ id, data, set }) {
 
 const PICK_TABS = [["in", "要做"], ["out", "不做"], ["unknown", "無法判斷"]];
 
-function PickCard({ id, data, set }) {
+function PickCard({ id, data, set, act }) {
+  const [clearing, setClearing] = useState(false);
   const [tab, setTab] = useState("in");
   const counts = data.counts || {};
   const fields = data.fields || [];
@@ -245,15 +273,23 @@ function PickCard({ id, data, set }) {
     data.mode === "where" ? h("div", { className: "c-body" },
       (data.where || []).map((c, i) => h("div", { key: c.id, className: "c-cond", role: "group", "aria-label": `條件 ${i + 1}` },
         h(SelectField, { id: `${id}-f${c.id}`, value: c.field, options: fields.map((f) => f.name), label: i ? null : "欄位", ariaLabel: "欄位",
-          onChange: (field) => set({ where: changed(data.where, c.id, { field, op: opsOf(field)[0].value, value: "" }) }) }),
+          onChange: (field) => set({ where: changed(data.where, c.id, { field, op: (opsOf(field)[0] || {}).value, value: "" }) }) }),
         h(SelectField, { id: `${id}-o${c.id}`, value: c.op, options: opsOf(c.field), label: i ? null : "條件", ariaLabel: "條件",
           onChange: (op) => set({ where: changed(data.where, c.id, { op }) }) }),
         h(TextField, { id: `${id}-v${c.id}`, value: c.value, label: i ? null : "內容", ariaLabel: "內容",
           onChange: (value) => set({ where: changed(data.where, c.id, { value }) }) }),
         h(Btn, { size: "small", variant: "ghost", icon: "close", label: `刪除條件 ${i + 1}`, onClick: () => set({ where: without(data.where, c.id) }) }))),
-      h("div", null, h(Btn, { size: "small", variant: "ghost", icon: "plus", onClick: () => set({
-        where: [...(data.where || []), { id: `w${Date.now()}`, field: fields[0].name, op: fields[0].ops[0].value, value: "" }] }) }, "加一個條件"))) : null,
+      !fields.length ? null : h("div", null, h(Btn, { size: "small", variant: "ghost", icon: "plus", onClick: () => set({
+        where: [...(data.where || []), { id: `w${Date.now()}`, field: fields[0].name, op: (fields[0].ops[0] || {}).value, value: "" }] }) }, "加一個條件"))) : null,
     data.only_new != null ? h(CheckBox, { id: `${id}-new`, label: "只做上次之後新增的", hint: data.note, checked: data.only_new, onChange: (only_new) => set({ only_new }) }) : null,
+    data.only_new && data.identify ? h("div", { className: "c-body" },
+      h(SelectField, { id: `${id}-key`, label: "用什麼分辨是不是新的", value: data.identify.value, options: data.identify.options, hint: data.identify.note,
+        onChange: (value) => set({ identify: { ...data.identify, value } }) }),
+      data.history ? h("div", { className: "c-between" }, h("span", { className: "c-note" }, `已經做過 ${data.history} 筆`),
+        clearing ? h("span", { className: "c-tools" },
+          h(Btn, { size: "small", variant: "danger", onClick: () => { setClearing(false); act("clear_history"); } }, `清除 ${data.history} 筆紀錄`),
+          h(Btn, { size: "small", variant: "ghost", onClick: () => setClearing(false) }, "不要清除"))
+          : h(Btn, { size: "small", variant: "ghost", onClick: () => setClearing(true) }, "清除紀錄…")) : null) : null,
     data.only_new ? h(CheckBox, { id: `${id}-retry`, label: "上次失敗的再試一次", checked: data.retry_failed, onChange: (retry_failed) => set({ retry_failed }) }) : null,
     ask ? null : h(Seg, { label: "看哪些項目", value: tab, onChange: setTab, options: PICK_TABS.map(([value, label]) => ({ value, label: `${label} ${counts[value] || 0}` })) }),
     shown.length ? h("ul", { className: "c-list c-list--scroll", "aria-label": ask ? "勾選要做的項目" : PICK_TABS.find((t) => t[0] === tab)[1] },
@@ -265,7 +301,7 @@ function PickCard({ id, data, set }) {
 
 // ---------- 5 每一筆要做什麼 ----------
 
-const KIND_ICON = { open: "external", download: "download", read: "text", table: "table", inner: "loop", steps: "cursor", when: "branch" };
+const KIND_ICON = { open: "external", download: "download", read: "text", table: "table", inner: "loop", steps: "cursor", when: "branch", demo: "cursor" };
 
 function ActionsCard({ data, set, act }) {
   const [more, setMore] = useState(false);
@@ -283,7 +319,7 @@ function ActionsCard({ data, set, act }) {
         { label: "刪除", danger: true, onPick: () => act("remove", { id: a.id }) }] })))) : null,
     data.suggest ? h("div", { className: "c-soft c-between" },
       h("span", null, data.suggest.text),
-      h(Btn, { size: "small", onClick: () => act("suggest", { id: data.suggest.id }) }, data.suggest.yes)) : null,
+      h(Btn, { size: "small", onClick: () => act("suggest", { id: data.suggest.id }) }, data.suggest.yes || "要")) : null,
     h("div", { className: "c-body" },
       h(Label, null, actions.length ? "還要做什麼？" : "點進去之後要做什麼？"),
       h("div", { className: "c-adds" },
@@ -298,14 +334,15 @@ function ValueCard({ id, data, set }) {
   const clean = data.clean || [];
   const add = (op) => {
     const found = (data.ops || []).find((o) => o.value === op);
-    if (found) set({ clean: [...clean, { id: `n${Date.now()}`, op, label: found.label }] });
+    if (found) set({ clean: [...clean, { id: `n${Date.now()}`, op, label: found.label, ...(found.arg != null ? { arg: found.arg } : {}) }] });
   };
   return h("div", { className: "c-body" },
     h(TextField, { id: `${id}-name`, label: "欄位名稱", value: data.name, onChange: (name) => set({ name }) }),
     h(MiniTable, { caption: "整理前後", columns: ["項目", "網頁上寫的", "會存成"], rows: data.preview || [] }),
     h(Label, null, "整理方式"),
     clean.length ? h("ol", { className: "c-list", "aria-label": "整理方式" }, clean.map((s, i) => h("li", { key: s.id, className: "c-row" },
-      h("span", { className: "c-row__main" }, s.label),
+      h("span", { className: "c-row__main" }, s.label, s.arg != null ? h(TextField, { id: `${id}-${s.id}`, ariaLabel: `「${s.label}」的字`, value: s.arg,
+        onChange: (arg) => set({ clean: changed(clean, s.id, { arg }) }) }) : null),
       h(Mover, { name: s.label, list: clean, i, onChange: (next) => set({ clean: next }) }),
       h(Btn, { size: "small", variant: "ghost", icon: "close", label: `刪除「${s.label}」`, onClick: () => set({ clean: without(clean, s.id) }) })))) : null,
     h(SelectField, { id: `${id}-add`, ariaLabel: "加一種整理方式", value: "", onChange: add, options: [{ value: "", label: "加一種整理方式…" }, ...(data.ops || [])] }));
@@ -325,9 +362,9 @@ function OutputCard({ id, data, set }) {
     h(Label, null, "Excel 裡要有"),
     sheets.map((s) => h("div", { key: s.id, className: "c-list" },
       h("div", { className: "c-row" }, h(CheckBox, { id: `${id}-${s.id}`, label: `工作表「${s.name}」`, checked: s.on, onChange: (on) => setSheet(s.id, { on }) })),
-      s.on ? h("ol", { className: "c-cols", "aria-label": `「${s.name}」的欄位` }, s.columns.map((c, i) => h("li", { key: c.name, className: "c-row" },
-        h(CheckBox, { id: `${id}-${s.id}-${c.name}`, label: c.name, hint: c.from, checked: c.on,
-          onChange: (on) => setSheet(s.id, { columns: s.columns.map((x) => (x.name === c.name ? { ...x, on } : x)) }) }),
+      s.on ? h("ol", { className: "c-cols", "aria-label": `「${s.name}」的欄位` }, s.columns.map((c, i) => h("li", { key: c.id, className: "c-row" },
+        h(CheckBox, { id: `${id}-${s.id}-${c.id}`, label: c.name, hint: c.from, checked: c.on,
+          onChange: (on) => setSheet(s.id, { columns: changed(s.columns, c.id, { on }) }) }),
         h(Mover, { name: c.name, list: s.columns, i, onChange: (columns) => setSheet(s.id, { columns }) })))) : null)),
     h("div", null, h(Btn, { size: "small", variant: "ghost", "aria-expanded": other, onClick: () => setOther(!other) }, "其他…")),
     other ? h(TextField, { id: `${id}-tpl`, label: "用我的樣板", value: data.template, placeholder: "樣板.xlsx",
@@ -358,8 +395,9 @@ const BODIES = {
 /** 浮動對話框裡的卡片：只有問題與摘要；要編輯內容時回側邊欄。 */
 export function CardBrief({ message }) {
   const p = message.payload || {};
+  const title = useTakeFocus(message.id);
   return h("div", { className: "msg-stack" },
     p.level && p.level.length > 1 ? h("span", { className: "c-note" }, p.level.join(" › ")) : null,
-    h("span", { className: "msg-text" }, message.text),
+    h("span", { className: "msg-text", ref: title, tabIndex: -1 }, message.text),
     p.summary ? h("span", { className: "c-note", "aria-live": "polite" }, p.summary) : null);
 }

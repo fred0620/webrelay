@@ -8,7 +8,7 @@ import { Icon } from "./icon.js";
  * Stageshow Button 是 <span role="button">：補上 Tab 可以到、Enter／空白鍵可以按、停用狀態。
  * icon 只有圖示時一定要給 label（螢幕報讀用的名稱）。
  */
-export function Btn({ variant = "secondary", size = "medium", icon, label, children, onClick, disabled, className, title, ...rest }) {
+export function Btn({ variant = "secondary", size = "medium", icon, label, children, onClick, disabled, reachable, className, title, ...rest }) {
   const iconOnly = children == null;
   const activate = (event) => {
     if (disabled) return;
@@ -20,7 +20,7 @@ export function Btn({ variant = "secondary", size = "medium", icon, label, child
     size,
     icon: icon ? h(Icon, { name: icon, size: size === "small" ? 12 : size === "large" ? 16 : 14 }) : undefined,
     className: cx(className, iconOnly && "btn-icon"),
-    tabIndex: disabled ? -1 : 0,
+    tabIndex: disabled && !reachable ? -1 : 0,
     "aria-disabled": disabled || undefined,
     "data-disabled": disabled || undefined,
     "aria-label": label ?? rest["aria-label"],
