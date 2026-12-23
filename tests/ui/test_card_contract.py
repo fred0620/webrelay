@@ -301,6 +301,10 @@ def test_opened_card_is_in_view_and_has_the_focus(engine, open_page, height):
     e.state("waiting")
     expect(page.get_by_role("heading", name="第 1 題", exact=True)).to_be_in_viewport()
     expect(page.locator(".c-card")).to_be_in_viewport(ratio=0.9)
+    e.send("s0", text="重播好了")                                # 有新訊息也留在正在改的卡片
+    page.wait_for_timeout(200)
+    expect(page.locator(".c-card")).to_be_in_viewport(ratio=0.9)
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
     page.locator(".answer-bar").get_by_role("button", name="下一步").focus()
     e.waiting = "m14"
     e.send("m1", answered=True)
@@ -360,3 +364,50 @@ def test_edits_are_not_read_out_as_a_whole_card(engine, open_page):
     expect(page.locator(".c-card")).to_have_attribute("aria-live", "off")
     expect(page.locator(".chat-scroll > [role=status]")).to_have_text("摘要")
     assert json.dumps(e.log) == "[]"
+
+
+def test_card_taken_away_while_composing(engine, open_page):
+    e = engine()
+    e.card("m1", "value", value(name=""))
+    page = open_page("/")
+    page.get_by_label("欄位名稱").focus()
+    page.context.new_cdp_session(page).send("Input.imeSetComposition", {"text": "ㄗ", "selectionStart": 1, "selectionEnd": 1})
+    e.waiting = None
+    e.state("running")
+    expect(page.locator(".c-card")).to_have_count(0)
+    e.waiting = "m1"
+    e.state("waiting")
+    page.get_by_label("欄位名稱").fill("資本額")
+    wait_until(lambda: page.wait_for_timeout(50) or e.data()["name"] == "資本額")
+
+
+def test_action_inside_the_card_is_sent_once(engine, open_page):
+    e = engine(delay=0.3)
+    e.card("m1", "value", value())
+    e.card("m2", "actions", {**MINIMAL["actions"], "actions": [{"id": "1", "kind": "download", "title": "下載檔案"}]})
+    page = open_page("/")
+    page.get_by_role("button", name="「下載檔案」的其他選項").click()
+    page.get_by_role("menuitem", name="有些筆沒有").click()              # 剛編輯完
+    page.evaluate("() => { const b = [...document.querySelectorAll('.c-adds [role=button]')][0]; b.click(); b.click(); }")
+    wait_until(lambda: page.wait_for_timeout(50) or any(b.get("option") for b in e.log))
+    page.wait_for_timeout(500)
+    assert [b.get("option") for b in e.log if b.get("option")] == ["add"]
+
+
+def test_refused_reopening_says_why(engine, open_page):
+    e = engine()
+    e.card("m1", "list", MINIMAL["list"], wait=False, answered=True, title="公司清單", error="網頁關掉了，請先重新打開。")
+    e.card("m2", "value", value())
+    page = open_page("/")
+    expect(page.locator(".c-line")).to_contain_text("網頁關掉了，請先重新打開。")
+
+
+def test_floating_dialog_leaves_the_stop_button_focused(engine, open_page):
+    e = engine()
+    e.card("m1", "value", value(), text="第一題")
+    page = open_page("/?view=dialog", width=420, height=220)
+    stop = page.get_by_role("button", name="停止")
+    stop.focus()
+    e.card("m2", "value", value(), text="第二題")
+    expect(page.get_by_text("第二題")).to_be_visible()
+    expect(stop).to_be_focused()

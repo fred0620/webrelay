@@ -1,7 +1,7 @@
 // 0.5.0 建立引導的卡片（docs/contracts.md 第 5.1 節）。卡片是對話裡的一則訊息：內容在這裡，按鈕固定在底部回答區。
 // 這裡只畫 payload.data、把改過的欄位送回引擎；數量、預覽、能不能按、下一張是什麼都由引擎決定。
 
-import { h, useState, useRef, useLayoutEffect } from "../h.js";
+import { h, useState, useEffect, useRef, useLayoutEffect } from "../h.js";
 import { store, useStore, useDraft } from "../store.js";
 import { sendAnswer } from "./answer.js";
 import { Btn, Badge, TextField, SelectField, TextArea, CheckBox, Seg, MiniTable, Notice } from "./ui.js";
@@ -23,7 +23,7 @@ function useTakeFocus(id) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const at = document.activeElement;
-    if (!at || at === document.body || at.closest(".answer-bar, .dialog")) ref.current?.focus({ preventScroll: true });
+    if (!at || at === document.body || at.closest(".answer")) ref.current?.focus({ preventScroll: true });
   }, [id]);
   return ref;
 }
@@ -35,13 +35,14 @@ function OpenCard({ message }) {
   const [yaml, setYaml] = useState(false);
   const [error, setError] = useState("");
   const title = useTakeFocus(id);
+  useEffect(() => () => store.composing(id, false), [id]);      // 組字到一半卡片被收起來，不會有「組完了」
   const Body = BODIES[p.card];
   const props = {
     id, data: { ...(p.data || {}), ...draft },
     set: (patch) => store.draft(id, patch),
     act: async (option, values) => {
       if (store.get().sending) return;
-      if (await store.flushDraft(id)) sendAnswer({ message: id, option, values, rev: store.nextRev() }, setError);     // 編輯沒存進去就先不做
+      if (await store.flushDraft(id) && !store.get().sending) sendAnswer({ message: id, option, values, rev: store.nextRev() }, setError);     // 編輯沒存進去就先不做
     },
   };
   return h("section", {
@@ -69,7 +70,9 @@ function CardLine({ message }) {
   const later = !message.answered && !ended;       // 正在改前面的卡片，這張等一下再回來
   const reopen = async () => {
     if (store.get().sending) return;
-    if (await store.flushAll()) sendAnswer({ message: message.id, reopen: true, rev: store.nextRev() }, setError);
+    const saved = await store.flushAll();
+    if (store.get().sending) return;
+    if (saved) sendAnswer({ message: message.id, reopen: true, rev: store.nextRev() }, setError);
     else setError("正在改的那張還沒存進去，請先看看它。");
   };
   return h("div", { className: "c-line", "data-stale": p.stale || undefined, "data-later": later || undefined },
@@ -77,7 +80,7 @@ function CardLine({ message }) {
     h("span", { className: "c-line__title", title: name }, name),
     h("span", { className: "c-line__value", title: p.summary }, p.stale ? "需要再確認" : later ? "改好後再回來" : p.summary),
     message.answered && !ended ? h(Btn, { size: "small", variant: "ghost", disabled: !!sending, onClick: reopen, "aria-label": `修改「${name}」` }, "修改") : null,
-    error ? h(Notice, null, error) : null);
+    error || (message.answered && p.error) ? h(Notice, null, error || p.error) : null);
 }
 
 /** 在「哪一層」：公司 › 報告 › 附件。最後一個是現在這層。 */

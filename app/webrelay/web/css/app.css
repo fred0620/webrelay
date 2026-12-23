@@ -562,3 +562,5 @@ html[data-view="marks"] .ss-toast { box-shadow: none; }
 .answer .answer { gap: 8px; min-width: 0; }
 .answer .answer .answer-options { min-width: 0; }
 .answer .answer .answer-options > .ss-button { max-width: 100%; overflow: hidden; justify-content: flex-start; }
+
+.chat-scroll { position: relative; }
