@@ -23,56 +23,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
-      - name: Run serially and verify browser launches
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $name = '${{ matrix.executable }}'
-          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
-          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
-          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
-          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
-          git rev-parse HEAD
-          $env:PYTHONPATH = $env:RUNNER_TEMP
-          @'
-          import os
-          import pytest
-          from playwright.sync_api import BrowserType
-          launches = []
-          def watch(original):
-              def launch(self, *args, **kwargs):
-                  result = original(self, *args, **kwargs)
-                  launches.append(str(kwargs.get("executable_path")))
-                  return result
-              return launch
-          BrowserType.launch = watch(BrowserType.launch)
-          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
-          def pytest_sessionfinish(session, exitstatus):
-              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
-              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
-              if set(launches) != {os.environ["WEBRELAY_BROWSER"]} or stats.get("skipped"):
-                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify44.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short tests/test_item_buttons.py
-          $code = $LASTEXITCODE
-          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
-            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
-            Write-Host "::notice::Observed $browsers"
-          }
-          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
-            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
-            $suite = $report.testsuites.testsuite
-            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
-            foreach ($case in $suite.testcase) {
-              if ($case.failure -or $case.error -or $case.skipped) {
-                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
-                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
-              }
-            }
-          }
-          exit $code
-      - name: Observe independent lists and double click
-        if: always()
+      - name: Check close and recovery in its own process
         shell: pwsh
         run: |
           $name = '${{ matrix.executable }}'
@@ -81,73 +32,7 @@ jobs:
           $env:PYTHONUTF8 = '1'
           $env:PYTHONPATH = "$PWD/app;$PWD/tests;$PWD/tests/ui;$PWD/scripts"
           @'
-          from test_collect_session import user,rows_of
-          import pytest,threading
-          from flask import Flask
-          from werkzeug.serving import make_server
-          @pytest.fixture
-          def local():
-           a=Flask('probes')
-           a.hits=[]
-           @a.get('/f/<name>')
-           def download(name):
-            a.hits.append(name)
-            return b'%PDF-1.4 demo'+name.encode(),200,{'Content-Disposition':'attachment; filename='+name,'Content-Type':'application/pdf'}
-           @a.get('/<kind>')
-           def listing(kind):
-            def line(i,n):
-             wrong=i==2
-             f='old' if wrong else 'new'
-             link=f'<a href="/f/{f}{i}.pdf" download>下載</a>'
-             cells='<td><a href="/details/'+kind+'/'+str(i)+'">詳細</a></td>'
-             if kind=='columns': cells='<td></td><td>'+link+'</td>' if wrong else '<td>'+link+'</td><td></td>'
-             if kind=='context':cells='<td>'+('草稿' if wrong else '正本')+' '+link+'</td>'
-             if kind=='label':cells='<td>'+link.replace(' download',' aria-label="'+('下載草稿' if wrong else '下載正本')+'" download')+'</td>'
-             if kind=='words':cells='<td>'+link.replace('下載','下載草稿' if wrong else '下載正本')+'</td>'
-             return f'<tr><td>{n}</td><td>2026-02-0{i}</td>{cells}</tr>'
-            return '<meta charset=utf-8><h1>案件</h1><table><thead><tr><th>名稱</th><th>日期</th>'+('<th>正本</th><th>草稿</th>' if kind=='columns' else '<th>操作</th>')+'</tr></thead><tbody>'+''.join(line(i,n) for i,n in enumerate(['東區','西區','北區','南區'],1))+'</tbody></table>'
-           @a.get('/details/<kind>/<int:i>')
-           def detail(kind,i):
-            data={'headers':'<table><thead><tr><th>代碼</th><th>預算</th><th>支出</th></tr></thead><tbody><tr><td>AB</td><td>100</td><td>900</td></tr></tbody></table>',
-            'cards':'<div><strong>預算</strong><span>100</span></div><div><strong>支出</strong><span>900</span></div>',
-            'sections':'<section><h3>核准</h3><dl><dt>金額</dt><dd>100</dd></dl></section>',
-            'dl':'<dl><dt>預算</dt><dd>100</dd><dt>支出</dt><dd>900</dd></dl>'}[kind]
-            if i==4:data=data.replace('核准','申請').replace('預算','X').replace('支出','預算').replace('X','支出').replace('100','X').replace('900','100').replace('X','900')
-            return '<meta charset=utf-8>'+data.replace('100',str(100+i)).replace('900',str(900+i))
-           s=make_server('127.0.0.1',0,a,threaded=True)
-           threading.Thread(target=s.serve_forever,daemon=True).start()
-           a.url=f'http://127.0.0.1:{s.server_port}'
-           yield a
-           s.shutdown()
-          @pytest.mark.parametrize('kind','context label words'.split())
-          def test_probe(user,local,kind):
-           u=user.open(local.url+'/'+kind).click('tbody td').do('yes','next')
-           if kind in ['columns','context','label','words']:
-            u.do('add',kind='download').click('tbody a')
-            if u.card!='actions':print();print('::notice::OBS',kind,u.card,u.now['text']);return
-            local.hits.clear()
-            u.do('next','next')
-            print();print('::notice::OBS',kind,rows_of(u),local.hits,u.asked)
-           else:
-            u.do('add',kind='open').click('tbody a').do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',sections='dd',dl='dd')[kind])
-            name=u.data['name'];preview=u.data['preview']
-            u.do('next','next','next')
-            print();print('::notice::OBS',kind,name,preview,rows_of(u),u.asked)
-            u.do('run')
-            print('::notice::FULL',kind,[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[(r.status,r.values.get(name)) for r in u.session.cards.summary.results])
-          from test_collect_real import real
-          import runpy,os
-          browser=runpy.run_path('tests/ui/conftest.py')['browser']
-          def test_double(real):
-           p=real.page
-           real.card('要抓的東西在哪裡？')
-           p.get_by_label('網址',exact=True).fill(real.base+'/demo/02-list.html')
-           p.locator('.answer-bar').get_by_role('button',name='下一步').dblclick(delay=55)
-           real.click('#doc-body a.doc-link','請在網頁上點其中一筆')
-           real.card('找到 5 筆，對嗎？')
-           print();print('::notice::DOUBLE',p.locator('.chat-log').inner_text()[-220:].replace('\n',' '))
-           real.press('對')
-           real.card('要哪幾筆？')
+          from test_collect_session import user
           from test_collect_session import demo_url
           def test_close(user,demo_url):
            u=user.open(demo_url+'/02-list.html')
@@ -160,6 +45,7 @@ jobs:
            print('::notice::Closed',u.card,u.now['payload'].get('error'))
            assert u.card=='where'
            u.do('next').click('#doc-body a.doc-link')
-           assert u.card=='list'
+           assert u.card=="list"
+           print("::notice::Recovered",u.now["text"])
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom44.py"
           app/.venv/Scripts/python.exe -m pytest -q -s --tb=short "$env:RUNNER_TEMP/custom44.py"
