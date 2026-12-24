@@ -1439,11 +1439,19 @@
     return target && pathFor(document.body, target, false, stripList(arg.strip));
   }
   // 回 {el} 或 {count}：0 個是找不到，2 個以上是分不出要哪一個。絕不改用同位置的另一個。
+  // 按鈕在哪裡（欄名、列名、緊鄰的字、小標題）。專屬的字與數字先去掉，才比得出是同一種地方
+  const placeText = (el, row, strip) => Object.fromEntries(Object.entries(window.__webrelayCollect.placeOf(el, row))
+    .map(([k, v]) => [k, fixedText(cut(squash(v), strip))]));
+  const inPlace = (place, near) => Object.entries(near).every(([k, v]) => place[k] === v);
   const resolvePath = (root, path, strip) => {
     const { want } = path;
     if (!want) return { el: follow(root, path.parts) };
     const all = candidatesOf(root, want, strip);
-    const hits = chosen(root, all, path.choose, strip);
+    let hits = chosen(root, all, path.choose, strip);
+    if (path.near && hits.length) {                // 選好之後再核對在哪裡，「第 2 個」才不會因為先去掉別的而變成另一個
+      window.__webrelayCollect.freshTables();
+      hits = hits.filter((x) => inPlace(placeText(x, root === document.body ? null : root, strip), path.near));
+    }
     if (hits.length && (path.choose || []).some((c) => c.by === "all")) return { all: hits };
     if (hits.length === 1) return { el: hits[0] };
     if (hits.length) return { count: hits.length };
@@ -1465,6 +1473,26 @@
     if (mine.length > 1 || (peers.length && !others.some((list) => list.length && !list.includes(text)))) return path;
     return { ...path, choose: [exact], choices: [{ by: "any" }, exact], count: 2 };
   };
+  // 示範的在哪裡，別筆的是不是也在同樣的地方。near 是每一筆都一樣的，differs 是不一樣的（正本、草稿）
+  const byPlace = (row, target, path, strip, peers) => {
+    window.__webrelayCollect.freshTables();
+    const mine = placeText(target, row, strip);
+    const others = peers.map(([box, own]) => candidatesOf(box, path.want, own).map((x) => placeText(x, row && box, own))).filter((x) => x.length);
+    const keys = Object.keys(mine).filter((k) => mine[k] || others.some((list) => list.some((x) => x[k])));
+    const all = Object.fromEntries(keys.map((k) => [k, mine[k]]));
+    const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => x[k] === mine[k]))).map((k) => [k, mine[k]]));
+    const hits = candidatesOf(row || document.body, path.want, strip);
+    const here = hits.filter((x) => inPlace(placeText(x, row, strip), all));
+    const known = !others.length || others.some((list) => list.some((x) => inPlace(x, all)));
+    const out = { ...path, near, mine: all, places: [mine, ...others.flat()].slice(0, 30) };
+    // 同一筆裡有好幾個，在哪裡就分得出來（正本欄、草稿欄）：照示範的那個，不用問
+    return hits.length > 1 && here.length === 1 && known && keys.length ? { ...out, near: all, choose: [], choices: [], count: 1 } : out;
+  };
+  if (mode === "targetPlaces") {
+    window.__webrelayCollect.freshTables();
+    const strip = ownWords(arg.strip);
+    return candidatesOf(document.body, arg.want, strip).map((x) => placeText(x, null, strip));
+  }
   if (mode === "targetPath") {
     const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`)?.closest(SELECTOR);
     if (!target) return null;
@@ -1478,7 +1506,7 @@
       const row = items[index].rowNode;
       // 整張卡片就是連結：按的就是這一筆自己
       if (row === target) return { want: features(target, own(items[index])), choose: [], choices: [], count: 1, self: true };
-      path = byNumber(row, target, pathFor(row, target, false, own(items[index]), peers), own(items[index]), peers);
+      path = byPlace(row, target, byNumber(row, target, pathFor(row, target, false, own(items[index]), peers), own(items[index]), peers), own(items[index]), peers);
       path.alone = peers.length > 0 && !peers.some(([box, words]) => candidatesOf(box, path.want, words).length);
       // 去掉這一筆專屬的字就沒有字了：可能是名稱，也可能每一筆是不同的動作（會簽、催辦）。列出來給人看
       const said = flat(rawText(target));
@@ -1493,8 +1521,11 @@
         }));
         path.sameLink = shapes.size === 1 && !shapes.has(null) && alike.length > 1;
       }
-    } else path = byNumber(document.body, target, pathFor(document.body, target, false, ownWords(arg.strip)), ownWords(arg.strip), []);
-    return { want: path.want, choose: path.choose, choices: path.choices, count: path.count, named: path.named || null, alone: !!path.alone, sameLink: !!path.sameLink };
+    } else {
+      const strip = ownWords(arg.strip);
+      path = byPlace(null, target, byNumber(document.body, target, pathFor(document.body, target, false, strip), strip, []), strip, []);
+    }
+    return { near: path.near, mine: path.mine, places: path.places, want: path.want, choose: path.choose, choices: path.choices, count: path.count, named: path.named || null, alone: !!path.alone, sameLink: !!path.sameLink };
   }
   if (mode === "targetMark") {
     const root = arg.in ? window.__webrelayCollect.queryAllDeep(`[data-webrelay-target="${CSS.escape(arg.in)}"]`)[0] : document.body;

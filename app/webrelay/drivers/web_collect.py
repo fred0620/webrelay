@@ -346,6 +346,7 @@ class WebCollectDriver:
         token = f"wr-{uuid.uuid4().hex[:12]}"
         strip = [item.raw.get(name, "") for name in find.get("strip", [])] if item else []
         before = None
+        self._inject(scope)
         while True:
             self._check_stop()
             row = None
@@ -769,6 +770,12 @@ class WebCollectDriver:
         self._inject(frame)
         return frame.evaluate(SCAN_JS, {"mode": "targetPath", "ref": ref, "row": row, "strip": strips[0] if strips else [], "strips": strips})
 
+    def places_like(self, find: dict[str, Any], item: Item) -> list[dict[str, str]]:
+        """打開的這一頁上，和示範同一種的按鈕各在哪裡。"""
+        scope = self._target_frame(self._active_page(True), self._result_frame)
+        self._inject(scope)
+        return scope.evaluate(SCAN_JS, {"mode": "targetPlaces", "want": find["want"], "strip": [item.raw.get(k, "") for k in find.get("strip", [])]})
+
     def list_url(self) -> str | None:
         """清單頁現在的網址；分頁關掉了就是 None。"""
         page = self._list_page
@@ -791,12 +798,12 @@ class WebCollectDriver:
         css = [[f'[data-webrelay-ref="{ref}"]' for ref in refs] for refs in (wanted, unwanted or [])]
         return rank_items_in(frame, *css, selector)
 
-    def describe(self, ref: str, spec: ItemsSpec | None = None, *, work: bool = False) -> dict[str, Any] | None:
+    def describe(self, ref: str, spec: ItemsSpec | None = None, *, work: bool = False, own: list[str] | None = None) -> dict[str, Any] | None:
         """使用者點的元素怎麼記。給 spec 時找它在清單的哪一列、列裡的路徑；沒在列裡時 row 是 None、css 從整頁算。"""
         frame, _ = self._web._frame_for_ref(ref)
         self._inject(frame)
         fields = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()} if spec else {}
-        return _eval_json(frame, "args => window.__webrelayCollect.describeTarget(args)", [ref, spec.row if spec else None, fields, work])
+        return _eval_json(frame, "args => window.__webrelayCollect.describeTarget(args)", [ref, spec.row if spec else None, fields, work, own or []])
 
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
@@ -1218,7 +1225,7 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
-        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "section": v.section, "shape": v.shape} for k, v in fields.items()}
+        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:
             identity = self._row_identity(scope, item)

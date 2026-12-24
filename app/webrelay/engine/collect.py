@@ -93,7 +93,7 @@ class Builder(CardFlow):
         self.picked = None                                 # 使用者剛點的元素
         self.source_of_value: dict | None = None
         self.summary = None                                # 最近一次執行的結果
-        self.ask_ways: tuple | None = None                 # 分不出要按哪一個時：(問題, [(選項, 找法)])
+        self.asks: list[tuple] = []                 # 分不出要按哪一個時：(問題, [(選項, 找法改哪裡)])
         self.snapshots: list[dict] = []
         self.finished = False
 
@@ -183,13 +183,13 @@ class Builder(CardFlow):
         elif tag == "repoint":
             self.point_action(extra, asker)
         elif tag == "which":
-            aid, finds = extra
-            old, find = self.specs[aid].find, finds[int(option[1:])]
-            self.specs[aid].find = {**find, "direct": True} if old.get("direct") else find
-            action = next(a for a in self.actions[0] if a["id"] == aid)
-            if find["want"]["text"] and not action["detail"].startswith("按「"):
-                action["detail"] = "只按寫著同樣字的"
-            self.ask_actions()
+            aid, changes = extra
+            change = changes[int(option[1:])]
+            self.specs[aid].find.update(change)
+            if option != "w0" and self.specs[aid].find["want"]["text"] or change.get("near") and option == "w0":
+                next(a for a in self.actions[0] if a["id"] == aid)["detail"] = "只按和示範一樣的"
+            if not self.ask_which(aid):
+                self.ask_actions()
         elif tag == "save":
             self.save(body.get("values") or {})
         elif tag == "keep":
@@ -587,7 +587,8 @@ class Builder(CardFlow):
         """使用者點的元素怎麼記。點錯地方就說明。"""
         if not self.picked.ref:
             raise UserError("點了之後網頁換掉了，請再試一次。")
-        info = self.web.describe(self.picked.ref, None if self.detail else self.spec, work=kind != "read")
+        info = self.web.describe(self.picked.ref, None if self.detail else self.spec, work=kind != "read",
+                                 own=[v for v in self.chosen_items()[0].raw.values() if v] if self.detail else None)
         if not info or info["css"] is None:
             raise UserError("這個地方沒有辦法記住，請點旁邊的文字或連結。")
         if not self.detail and info["row"] is None:
@@ -604,7 +605,8 @@ class Builder(CardFlow):
                                       [[i.raw.get(k, "") for k in names] for i in ([chosen] if self.detail else self.items)])
 
         def finder(found: dict, names: list[str], choose: list[dict]) -> dict:
-            return {"want": found["want"], "choose": choose, **({"strip": names} if names else {}), **({"self": True} if found.get("self") else {})}
+            return {"want": found["want"], "choose": choose, **({"strip": names} if names else {}), **({"self": True} if found.get("self") else {}),
+                    **({"near": found["near"]} if found.get("near") else {})}
 
         found = like(own)
         wider = self.own_fields(info["in_field"])
@@ -616,17 +618,20 @@ class Builder(CardFlow):
         if not found or not found["count"]:
             raise UserError("請點連結或按鈕，不要點旁邊的字。")
         find = finder(found, own, found["choose"])
-        self.ask_ways = None
+        self.asks = []
         if found["count"] > 1:
             ways = [w for w in found["choices"] if w["by"] != "all"]
-            self.ask_ways = "有好幾個差不多的按鈕，每一筆要按哪一個？", [
-                (self.WAYS[w["by"]].format(**w) if w["by"] in self.WAYS else f"第 {w['index'] + 1} 個", finder(found, own, [w])) for w in ways]
+            self.asks.append(("有好幾個差不多的按鈕，每一筆要按哪一個？", [
+                (self.WAYS[w["by"]].format(**w) if w["by"] in self.WAYS else f"第 {w['index'] + 1} 個", {"choose": [w]}) for w in ways]))
         elif found.get("named") and not found["sameLink"]:
             # 分不出是名稱還是動作（會簽、催辦、撥款）：不猜，讓使用者決定
             said = "、".join(f"「{text[:20]}」" for text in list(dict.fromkeys(found["named"]))[:4])
             only = like([])
-            self.ask_ways = f"每一筆寫的字不一樣：{said}。要按哪些？", [
-                ("這是各筆的名稱，每一筆都按", find), (f"只按寫著「{found['named'][0][:20]}」的", finder(only, [], only["choose"]))]
+            self.asks.append((f"每一筆寫的字不一樣：{said}。要按哪些？", [
+                ("這是各筆的名稱，每一筆都按", {k: find.get(k, []) for k in ("want", "strip", "choose")}), (f"只按寫著「{found['named'][0][:20]}」的", {})]))
+            find.update(want=only["want"], strip=[], choose=only["choose"])      # 還沒回答之前照最嚴的，問到一半跑掉也不會多按
+        if not found.get("self"):
+            self.check_places(kind, find, found, chosen)
         words = found["want"]["text"]                      # 每一筆都一樣的字；檔名、項目名稱這種不算
         detail = f"按「{info['text']}」" if words else "按每一筆自己的連結" if kind == "open" else "按每一筆自己的檔案"
         if kind == "open":
@@ -637,14 +642,37 @@ class Builder(CardFlow):
             return action, "點進去", detail
         return DownloadAction(css=info["css"], find=find), "下載檔案", detail
 
+    def check_places(self, kind: str, find: dict, found: dict, chosen: Item) -> None:
+        """同樣寫「下載」，但在不同的欄，或旁邊寫的不一樣（正本、草稿）：不當成同一個，列出來問。"""
+        mine, places = found["mine"], found["places"]
+        near = found["near"]
+        if self.detail and kind != "open":                 # 打開的頁面看不到別筆，所以多看兩筆
+            action, places = self.open_action(), [mine]
+            others = [i for i in self.chosen_items() if i.key_values != chosen.key_values][:2]
+            seen = []
+            for item in others if action else []:
+                self.open_item(item, action[1])
+                seen.append(self.web.places_like({**find, "want": found["want"]}, item))
+            self.leave_detail()
+            seen = [rows for rows in seen if rows]
+            near = {k: v for k, v in mine.items() if all(any(r.get(k, "") == v for r in rows) for rows in seen)}
+            places += [r for rows in seen for r in rows]
+        find["near"] = mine                                # 還沒回答之前照最嚴的
+        differs = [k for k in mine if k not in near]
+        if not differs:
+            return
+        said = list(dict.fromkeys("、".join(p.get(k) or "（沒有字）" for k in differs) for p in places))
+        self.asks.append((f"同樣的按鈕，每一筆在的欄位或旁邊寫的不一樣：{'；'.join(f'「{t[:30]}」' for t in said[:4])}。要按哪些？", [
+            (f"只按「{said[0][:30]}」的", {"near": mine}), ("這幾種都算，每一筆都按", {"near": near})]))
+
     WAYS = {"name": "名稱有「{text}」的", "heading": "「{text}」底下的", "exact": "只要寫著「{text}」的", "any": "數字不同也算，每一筆都按"}
 
     def ask_which(self, aid: str) -> bool:
-        """程式分不出來要按哪一個：問使用者。"""
-        if not self.ask_ways:
+        """程式分不出來要按哪一個：問使用者。可能不只一題，一題一題問。"""
+        if not self.asks:
             return False
-        question, ways = self.ask_ways
-        self.choose("which", question, [opt(f"w{i}", label) for i, (label, _) in enumerate(ways)], (aid, [find for _, find in ways]))
+        question, ways = self.asks.pop(0)
+        self.choose("which", question, [opt(f"w{i}", label) for i, (label, _) in enumerate(ways)], (aid, [change for _, change in ways]))
         return True
 
     def add_pointed(self, kind: str) -> None:
@@ -652,6 +680,7 @@ class Builder(CardFlow):
             self.source_of_value = self.read_source()
             self.ask_value(self.value_data(), self.source_of_value, None)
             return
+        inside = bool(self.detail)
         with self.session.busy(self):
             spec, title, detail = self.build_action(kind)
         aid = self.new_id()
@@ -662,7 +691,7 @@ class Builder(CardFlow):
         at = len(self.actions[0])
         if kind == "open":                                 # 打開之後才做的事要排在後面
             at = next((n for n, a in enumerate(self.actions[0]) if a["id"] in self.inside), at)
-        elif self.detail:
+        elif inside:
             self.inside.add(aid)
         self.actions[0] = [*self.actions[0][:at], action, *self.actions[0][at:]]
         if not self.ask_which(aid):
@@ -701,7 +730,7 @@ class Builder(CardFlow):
         if not info["css"]:
             raise UserError("請點要抓的那個字，不要點整列。")
         source = {"css": info["css"], "name": info["name"], "detail": bool(self.detail), "data": None,
-                  "beside": {"label": info["name"] or None, "tag": info["tag"] if info["name"] else None, "section": info["section"],
+                  "beside": {"label": info["name"] or None, "tag": info["tag"] if info["name"] else None, "section": info["section"], "line": info["line"],
                              "shape": info["shape"] or None}}
         with self.session.busy(self):
             source["raw"] = self.samples(source)

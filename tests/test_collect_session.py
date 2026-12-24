@@ -174,6 +174,22 @@ def site():
         "notes": _table([(n, look(f"n{i}")) for i, n in enumerate(companies, 1)]),
         "late": _table([(n, look(f"l{i}")) for i, n in enumerate(companies, 1)]),
         "reports": _table([(n, look(f"q{i}")) for i, n in enumerate(companies, 1)]),
+        # 按鈕都寫「下載」，是哪一種寫在欄名或旁邊。第 4 筆只有草稿
+        "columns": "<table><thead><tr><th>名稱</th><th>日期</th><th>正本</th><th>草稿</th></tr></thead><tbody>" + "".join(
+            f"<tr><td>{n}</td><td>2026-01-0{i}</td><td>{link(f'new{i}.pdf', '下載') if i != 2 else ''}</td><td>{link(f'old{i}.pdf', '下載') if i == 2 else ''}</td></tr>"
+            for i, n in enumerate(companies, 1)) + "</tbody></table>",
+        "both": "<table><thead><tr><th>名稱</th><th>日期</th><th>正本</th><th>草稿</th></tr></thead><tbody>" + "".join(
+            f"<tr><td>{n}</td><td>2026-01-0{i}</td><td>{link(f'new{i}.pdf', '下載') if i != 2 else ''}</td><td>{link(f'old{i}.pdf', '下載')}</td></tr>"
+            for i, n in enumerate(companies, 1)) + "</tbody></table>",
+        "beside": _table([(n, f"{'正本' if i != 2 else '草稿'} {link(f'{i}.pdf', '下載')}") for i, n in enumerate(companies, 1)]),
+        "inside": _table([(n, look(f"i{i}")) for i, n in enumerate(companies, 1)]),
+        "swapped": _table([(n, look(f"w{i}")) for i, n in enumerate(companies, 1)]),
+        "pairs": _table([(n, look(f"c{i}")) for i, n in enumerate(companies, 1)]),
+        "lines": _table([(n, look(f"m{i}")) for i, n in enumerate(companies, 1)]),
+        "cardvalues": "<div>" + "".join(f"<article><h3><a href='/x/p{i}'>{n}</a></h3>" + (
+            f"<div><strong>預算</strong><span>10{i}</span></div><div><strong>支出</strong><span>90{i}</span></div>" if i != 4 else
+            f"<div><strong>支出</strong><span>90{i}</span></div><div><strong>預算</strong><span>10{i}</span></div>") + "</article>"
+            for i, n in enumerate(companies, 1)) + "</div>",
         "sections": _table([(n, look(f"s{i}")) for i, n in enumerate(companies, 1)]),
         "cells": _table([(n, look(f"t{i}")) for i, n in enumerate(companies, 1)]),
         "longer": _table([(n, look(f"r{i}")) for i, n in enumerate(companies, 1)]),
@@ -199,6 +215,19 @@ def site():
             return page(f"<h3>{'本期' if i != 4 else '前期'}</h3><dl><dt>金額</dt><dd>{i}00</dd></dl>")
         if kind == "q":                                    # 第 1 筆是第 1 季，其他只有第 2 季
             return page(f"<h1>財報</h1><a href='/f/q{i}.pdf' download>第{1 if i == 1 else 2}季財報</a>")
+        if kind == "i":                                    # 打開的頁面：第 2 筆那一列寫的是草稿
+            return page(f"<table><tr><td>{'正本' if i != 2 else '草稿'}</td><td><a href='/f/i{i}.pdf' download>下載</a></td></tr></table>")
+        both = [("預算", f"10{i}"), ("支出", f"90{i}")]
+        both = both if i != 4 else both[::-1]              # 第 4 筆兩欄對調
+        if kind == "w":
+            return page("<table><thead><tr><th>代碼</th>" + "".join(f"<th>{k}</th>" for k, _ in both) + "</tr></thead><tbody><tr><td>AB</td>"
+                        + "".join(f"<td>{v}</td>" for _, v in both) + "</tr></tbody></table>")
+        if kind == "c":
+            return page("".join(f"<div><strong>{k}</strong><span>{v}</span></div>" for k, v in both))
+        if kind == "m":                                    # 好幾列：要的是「合計」那一列的預算，列的順序會變
+            lines = [("人事", 1), ("合計", 0)] if i != 4 else [("合計", 0), ("人事", 1)]
+            return page("<table><tr><th>項目</th>" + "".join(f"<th>{k}</th>" for k, _ in both) + "</tr>"
+                        + "".join(f"<tr><td>{n}</td>" + "".join(f"<td>{int(v) + 500 * extra}</td>" for _, v in both) + "</tr>" for n, extra in lines) + "</table>")
         if kind == "r":                                    # 每一筆的列數都不同
             return page(f"<table>{row('編號', which)}{row('資本額', f'{i}00')}{''.join(row(f'董事{n}', '某') for n in range(i))}</table>")
         return page(f"<h1>第{i}份</h1><p id=v>內容{i}</p>")
@@ -590,6 +619,9 @@ def test_common_lists_can_be_opened(user, site, kind, first, link):
     ("cells", "tr:nth-child(3) td:nth-child(2)", "資本額", ["100", "200", "300", "400"]),
     ("longer", "tr:nth-child(2) td:nth-child(2)", "資本額", ["100", "200", "300", "400"]),
     ("notes", "tr:nth-child(2) td:nth-child(2)", "資本額", ["100", None, None, None]),       # 沒有就是沒有，不拿同一列的備註
+    ("swapped", "td:nth-child(2)", "預算", ["101", "102", "103", "104"]),          # 第 4 筆欄位對調
+    ("pairs", "span", "預算", ["101", "102", "103", "104"]),
+    ("lines", "tr:nth-child(3) td:nth-child(2)", "預算", ["101", "102", "103", "104"]),
     ("late", "dd", "金額", ["100", "200", "300", None]),             # 前幾筆都在「本期」，第 4 筆只有「前期」
 ])
 def test_values_come_from_the_right_place(user, site, kind, css, name, values):
@@ -617,3 +649,45 @@ def test_numbers_on_the_opened_page_are_asked(user, site):
     assert "只要寫著「第1季財報」的" in [o["label"] for o in user.now["options"]], user.now
     user.do("w1").do("next", "next")
     assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok", "failed", "failed"], user.now
+
+
+@pytest.mark.parametrize("kind", ["columns", "beside", "inside"])
+@pytest.mark.parametrize("choice, done", [("w0", ["ok", "failed", "ok"]), ("w1", ["ok", "ok", "ok"])])
+def test_the_same_word_in_another_place_is_asked(user, site, kind, choice, done):
+    """按鈕都寫「下載」，但在「草稿」欄、旁邊寫「草稿」、或打開的那一頁寫「草稿」。"""
+    start(user, site, kind)
+    if kind == "inside":
+        user.do("add", kind="open").click("tbody a")
+    user.do("add", kind="download").click("tbody a")
+    assert user.now["kind"] == "choices" and "正本" in user.now["text"] and "草稿" in user.now["text"], user.now
+    assert user.now["options"][0]["label"].startswith("只按「正本")
+    user.do(choice).do("next", "next")
+    assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == done, user.now
+
+
+def test_the_column_tells_two_equal_buttons_apart(user, site):
+    """每一列正本、草稿都有「下載」：照示範的那一欄，不用問；沒有正本的那一筆失敗。"""
+    start(user, site, "both").do("add", kind="download").click("tbody a")
+    assert user.card == "actions", user.now
+    user.do("next", "next")
+    assert [r["status"] for r in user.data["rows"]] == ["ok", "failed", "ok"]
+    assert sorted(p.name for p in user.tmp.glob("output/試做/*/*.pdf")) == ["new1.pdf", "new3.pdf"]
+
+
+def test_changing_another_card_comes_back_to_the_question(user, site):
+    start(user, site, "columns").do("add", kind="download").click("tbody a")
+    question = user.now["text"]
+    assert all(find["near"].get("column") == "正本" for find in [user.session.cards.specs[a["id"]].find for a in user.session.cards.actions[0]])
+    user.reopen("pick").do("next")
+    assert user.now["text"] == question                            # 還沒回答之前照最嚴的，也不會漏掉這一題
+
+
+def test_values_on_the_list_follow_their_name(user, site):
+    user.open(f"{site.url}/list/cardvalues").click("article h3 a").do("yes", "next")
+    user.do("add", kind="read").click("article span")
+    if user.now["kind"] == "point":                                  # 清單自己已經認出這一欄，不用再抓
+        assert "清單裡已經有了" in user.now["text"]
+        return
+    assert user.data["name"] == "預算"
+    user.do("next", "next", "next", "run")
+    assert [r.values["預算"] for r in user.session.cards.summary.results] == ["101", "102", "103", "104"]

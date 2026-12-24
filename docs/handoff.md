@@ -9,7 +9,7 @@
 - 引擎不 import 驅動、流程資料夾、Excel 輸出；由 `wiring.py` 交給 `Engine(collector=, folders=, history=, table_writer=, result_writer=)`。
 - 自己試：啟動工具後，在側邊欄的主控台執行下面 5d 那段 `fetch(…{"kind":"collect"}…)`。測試場網址是 `http://127.0.0.1:<埠>/demo/02-list.html`。
 - 測試：`tests/test_collect_session.py`（引擎＋真的瀏覽器）、`tests/ui/test_collect_real.py`（再加上真的側邊欄與服務）。截圖 `tests/ui/screens/real-*.png`。
-- 按哪個按鈕、抓哪個值都不靠位置：流程檔的 `find`、`label`、`tag`、`section`、`shape`，見規格「As built in 6a」。做錯的案例都在 `tests/test_collect_session.py` 的 `site`，發現新的就加在那裡。
+- 按哪個按鈕、抓哪個值都不靠位置：流程檔的 `find`、`label`、`tag`、`line`、`section`、`shape`，見規格「As built in 6a」。做錯的案例都在 `tests/test_collect_session.py` 的 `site`，發現新的就加在那裡。
 - 還沒做：清單有好幾頁（看到「下一頁」會先說明）、規則編輯、樣板、草稿、執行中的完整畫面。停止時已經設定的內容不會保留。
 
 ## 0.5.0 5d 對話裡的卡片（`feat/collect-conversation`，[PR #43](https://github.com/fred0620/webrelay/pull/43) 已合併）
