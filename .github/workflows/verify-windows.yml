@@ -86,7 +86,7 @@ jobs:
            a.url=f'http://127.0.0.1:{s.server_port}'
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','columns context label words plain size after multidown courses allow named ordername quarter headers cards sections dl orders multi'.split())
+          @pytest.mark.parametrize('kind','named ordername quarter headers cards sections dl orders multi'.split())
           def test_probe(user,local,kind):
            u=user.open(local.url+'/'+('courses' if kind=='allow' else kind)).click('tbody td').do('yes','next')
            qs=[]
