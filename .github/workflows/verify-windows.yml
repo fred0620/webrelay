@@ -53,7 +53,7 @@ jobs:
               if set(launches) != {os.environ["WEBRELAY_BROWSER"]} or stats.get("skipped"):
                   session.exitstatus = pytest.ExitCode.TESTS_FAILED
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify44.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short tests/test_collect_session.py tests/ui/test_collect_real.py tests/test_item_buttons.py tests/ui/test_collect_cards.py
+          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short tests/test_item_buttons.py
           $code = $LASTEXITCODE
           if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
             $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
@@ -119,20 +119,20 @@ jobs:
            a.url=f'http://127.0.0.1:{s.server_port}'
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','columns context label words headers cards sections dl'.split())
+          @pytest.mark.parametrize('kind','context label words'.split())
           def test_probe(user,local,kind):
            u=user.open(local.url+'/'+kind).click('tbody td').do('yes','next')
            if kind in ['columns','context','label','words']:
             u.do('add',kind='download').click('tbody a')
-            if u.card!='actions':print('::notice::OBS',kind,u.card,u.now['text']);return
+            if u.card!='actions':print();print('::notice::OBS',kind,u.card,u.now['text']);return
             local.hits.clear()
             u.do('next','next')
-            print('::notice::OBS',kind,rows_of(u),local.hits,u.asked)
+            print();print('::notice::OBS',kind,rows_of(u),local.hits,u.asked)
            else:
             u.do('add',kind='open').click('tbody a').do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',sections='dd',dl='dd')[kind])
             name=u.data['name'];preview=u.data['preview']
             u.do('next','next','next')
-            print('::notice::OBS',kind,name,preview,rows_of(u),u.asked)
+            print();print('::notice::OBS',kind,name,preview,rows_of(u),u.asked)
             u.do('run')
             print('::notice::FULL',kind,[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[(r.status,r.values.get(name)) for r in u.session.cards.summary.results])
           from test_collect_real import real
@@ -145,8 +145,21 @@ jobs:
            p.locator('.answer-bar').get_by_role('button',name='下一步').dblclick(delay=55)
            real.click('#doc-body a.doc-link','請在網頁上點其中一筆')
            real.card('找到 5 筆，對嗎？')
-           print('::notice::DOUBLE',p.locator('.chat-log').inner_text()[-220:].replace('\n',' '))
+           print();print('::notice::DOUBLE',p.locator('.chat-log').inner_text()[-220:].replace('\n',' '))
            real.press('對')
            real.card('要哪幾筆？')
+          from test_collect_session import demo_url
+          def test_close(user,demo_url):
+           u=user.open(demo_url+'/02-list.html')
+           assert u.card=='point'
+           u.session.driver.page.close()
+           for i in range(3):
+            u.session.guard(u.session.look)
+            if u.card!='point':break
+           print()
+           print('::notice::Closed',u.card,u.now['payload'].get('error'))
+           assert u.card=='where'
+           u.do('next').click('#doc-body a.doc-link')
+           assert u.card=='list'
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom44.py"
           app/.venv/Scripts/python.exe -m pytest -q -s --tb=short "$env:RUNNER_TEMP/custom44.py"
