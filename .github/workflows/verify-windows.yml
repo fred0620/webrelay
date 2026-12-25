@@ -9,21 +9,72 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
-      max-parallel: 1
+      max-parallel: 8
       fail-fast: false
       matrix:
         executable: [chrome.exe, msedge.exe]
+        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, first, second]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cae97ddf07fa28ab5096c8bee14ca64015a29e9d
+          ref: 8390389a3b76f134f8f1e73b820d0e014772c742
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
+      - name: Run serially and verify browser launches
+        if: startsWith(matrix.suite, 'tests/')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $name = '${{ matrix.executable }}'
+          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
+          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
+          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
+          git rev-parse HEAD
+          $env:PYTHONPATH = $env:RUNNER_TEMP
+          @'
+          import os
+          import pytest
+          from playwright.sync_api import BrowserType
+          launches = []
+          def watch(original):
+              def launch(self, *args, **kwargs):
+                  result = original(self, *args, **kwargs)
+                  launches.append(str(kwargs.get("executable_path")))
+                  return result
+              return launch
+          BrowserType.launch = watch(BrowserType.launch)
+          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
+          def pytest_sessionfinish(session, exitstatus):
+              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
+              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
+              if set(launches) != {os.environ["WEBRELAY_BROWSER"]} or stats.get("skipped"):
+                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify44.py"
+          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
+            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
+            Write-Host "::notice::Observed $browsers"
+          }
+          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
+            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
+            $suite = $report.testsuites.testsuite
+            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
+            foreach ($case in $suite.testcase) {
+              if ($case.failure -or $case.error -or $case.skipped) {
+                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
+                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
+              }
+            }
+          }
+          exit $code
       - name: Exercise ordinary and changed lists
+        if: matrix.suite == 'first' || matrix.suite == 'second'
         shell: pwsh
         run: |
           $name = '${{ matrix.executable }}'
@@ -86,7 +137,7 @@ jobs:
            a.url=f'http://127.0.0.1:{s.server_port}'
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','named ordername quarter headers cards sections dl orders multi'.split())
+          @pytest.mark.parametrize('kind','${{ matrix.suite == 'first' && 'columns context label words plain size after multidown courses allow' || 'named ordername quarter headers cards sections dl orders multi' }}'.split())
           def test_probe(user,local,kind):
            u=user.open(local.url+'/'+('courses' if kind=='allow' else kind)).click('tbody td').do('yes','next')
            qs=[]
