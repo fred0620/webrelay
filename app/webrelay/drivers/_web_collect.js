@@ -284,6 +284,7 @@
   function resolveAttr(el, attr) {
     if (el && el.type === "password") return "";
     if (!el) return "";
+    if (!attr && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return (el.tagName === "SELECT" ? el.selectedOptions[0]?.textContent || "" : String(el.value || "")).trim();
     if (!attr) return (el.innerText || el.textContent || "").trim();
     if (attr === "href" || attr === "src") {
       const raw = el.getAttribute(attr);
@@ -602,6 +603,13 @@
 
   const flatName = (s) => String(s || "").replace(/\s+/g, " ").trim().replace(/[：:]$/, "").trim();
   const isName = (text) => !!text && text.length <= 20 && !/\d/.test(text);
+  // 大小、日期、次數、編號每一筆本來就不同；「第1季」「2023年」這種會改變意思，要留著
+  const SHIFTY = [/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, /\d{2,4}\s*[-/.年]\s*\d{1,2}\s*([-/.月]\s*\d{1,2}\s*日?)?/g, /\d{1,2}:\d{2}(:\d{2})?/g,
+    /[(（]\s*[\d,]+\s*[)）]/g, /\d+\s*(天|小時|分鐘|秒|週|個月|年)前/g, /(?<!第\s*)[\d,.]+\s*(次|筆|頁|人|個|元|份|%|％)/g, /^\s*#?\d+\s*[.、)]?\s*$/];
+  const settled = (text) => SHIFTY.reduce((t, r) => t.replace(r, " "), String(text || "")).replace(/\s+/g, " ").trim();
+  /** 「資本額：100 元」自己就寫著名稱。 */
+  const ownName = (text) => { const found = /^([^：:]{1,20})[：:]\s*\S/.exec(flatName(text)); return found && isName(found[1].trim()) ? found[1].trim() : ""; };
+  const shown = (list) => { const seen = list.filter((x) => x.getClientRects().length); return seen.length ? seen : list; };      // 手機版、桌面版各一份時，只看顯示的
 
   /** 表格攤平成格子（算進 colspan、rowspan）。一次呼叫裡只算一次，freshTables() 清掉。 */
   let grids = new WeakMap();
@@ -629,6 +637,9 @@
   /** 這一格在哪個欄名底下。兩層表頭兩層都要：「今年 預算」和「去年 預算」不同。沒有表頭是空字串。 */
   function columnOf(el) {
     const cell = el.closest("td,th"), table = cell && cell.closest("table");
+    // 手機版面用 CSS 顯示的欄名，寫在屬性裡
+    const said = el.closest("[data-label],[data-title],[data-th]");
+    if (said && !(table && gridOf(table).heads.some(Boolean))) return flatName(said.dataset.label || said.dataset.title || said.dataset.th).slice(0, 60);
     if (!table) return "";
     const { grid, at, heads } = gridOf(table);
     const place = at.get(cell);
@@ -653,13 +664,24 @@
     return left.filter((x) => /[^\d\s.,:/%$()#-]/.test(x)).join(" ").slice(0, 60);
   }
 
-  /** 緊鄰的字：「正本 [下載]」的「正本」。只看同一格、同一個容器裡的。side：previousSibling 或 nextSibling。 */
+  const CLICKABLE = "a,button,input,select,[role=button]";
+  /** 緊鄰的字：「正本 1.3 MB [下載]」的「正本 1.3 MB」。同一層的字全部接起來，遇到別的按鈕就停。只看同一格裡的。
+   *  side：previousSibling 或 nextSibling。node 是最靠近的那一個。 */
   function wordNear(el, stop, side) {
     for (let at = el, up = 0; at && at !== stop && up < 4; at = at.parentElement, up++) {
       if (/^(TD|TH|DD|LI|TR|BODY)$/.test(at.tagName)) return null;       // 隔壁格是別的資料
+      const texts = [];
+      let nearest = null;
       for (let node = at[side]; node; node = node[side]) {
-        if ((node.nodeType === 3 || node.nodeType === 1) && !/^(SCRIPT|STYLE)$/.test(node.nodeName) && flatName(node.textContent)) return { text: flatName(node.textContent), node };
+        if ((node.nodeType !== 3 && node.nodeType !== 1) || /^(SCRIPT|STYLE)$/.test(node.nodeName)) continue;
+        if (node.nodeType === 1 && (node.matches(CLICKABLE) || node.querySelector(CLICKABLE))) { nearest = nearest || node; break; }
+        const text = flatName(node.textContent);
+        if (!text) continue;
+        nearest = nearest || node;
+        if (side === "previousSibling") texts.unshift(text); else texts.push(text);
       }
+      if (texts.length && settled(texts.join(" "))) return { text: texts.join(" "), node: nearest };
+      if (nearest && nearest.nodeType === 1 && nearest.matches(CLICKABLE)) return null;
       if (at.parentElement && at.parentElement.children.length > 1 && up) return null;
     }
     return null;
@@ -670,12 +692,15 @@
   function nameBeside(el, row = null) {
     const cell = el.closest("td,dd"), before = cell && cell.previousElementSibling;
     if (cell && cell.tagName === "DD") return before?.tagName === "DT" ? flatName(before.textContent).slice(0, 30) : "";
-    const column = cell ? columnOf(cell) : "";
+    const column = columnOf(el);
     if (column) return column;
+    const own = ownName(el.textContent);
+    if (own && el.children.length <= 2) return own;
     if (before && before.tagName === "TH") return flatName(before.textContent).slice(0, 30);
     // 用一般儲存格寫名稱的表格：「資本額｜100」
     if (!row && before && !cell.closest("table")?.querySelector("th") && isName(flatName(before.textContent))) return flatName(before.textContent);
-    const word = wordBefore(el, row);
+    const all = wordBefore(el, row);
+    const word = all && { node: all.node, text: flatName(all.node.textContent) };       // 名稱只看最靠近的那一段
     if (!word || word.text.length > 30) return "";
     if (/[：:]\s*$/.test(word.node.textContent)) return word.text;
     // 「預算 101」：前面只有一段字，而且不是標題或可以點的東西
@@ -689,31 +714,39 @@
   function placeOf(el, row = null) {
     const near = (side) => {
       const word = wordNear(el, row, side);
-      const other = word && word.node.nodeType === 1 && (word.node.matches("a,button,input,select,h1,h2,h3,h4,h5,h6") || word.node.querySelector("a,button,input,select"));
-      return word && !other && word.text.length <= 30 ? word.text : "";
+      return word && !(word.node.nodeType === 1 && word.node.matches("h1,h2,h3,h4,h5,h6")) ? settled(word.text).slice(0, 80) : "";
     };
     const cell = el.closest("td,dd"), before = cell && cell.previousElementSibling;
     const line = row ? "" : cell && cell.tagName === "DD" ? (before?.tagName === "DT" ? flatName(before.textContent) : "") : cell ? lineOf(cell) : "";
-    const column = cell ? columnOf(cell) : "";
-    // 沒有欄名時看在第幾格：「2/4」。格數不同就比不出來，不拿來比
+    const column = columnOf(el);
+    // 沒有欄名時看在哪一格：有自己的 class 就用它，不然是「2/4」
     let slot = "";
     if (row && !column) {
       let box = row;
       while (box.children.length === 1 && box.children[0] !== el && box.children[0].contains(el)) box = box.children[0];
-      const at = Array.from(box.children).findIndex((x) => x.contains(el));
-      if (at >= 0 && box.children.length > 1) slot = `${at + 1}/${box.children.length}`;
+      const kids = Array.from(box.children), at = kids.findIndex((x) => x.contains(el));
+      const own = at >= 0 && semanticClasses(kids[at]).find((c) => kids.filter((x) => x.classList.contains(c)).length === 1);
+      if (at >= 0 && kids.length > 1) slot = own ? `.${own}` : `${at + 1}/${kids.length}`;
     }
     return { column, line, before: near("previousSibling"), after: near("nextSibling"), section: row ? "" : sectionOf(el), slot };
   }
 
   /** 在哪個小標題底下：「本期」「前期」。h1 是整頁的標題，每一筆都不同，不算。 */
   function sectionOf(el) {
-    for (let node = el.parentElement; node; node = node.parentElement) {
+    let heading = null;
+    for (let node = el.parentElement; node && !heading; node = node.parentElement) {
       const above = [...node.querySelectorAll("h2,h3,h4,h5,h6,legend,caption,[role=heading]")]
         .filter((x) => x.getAttribute("aria-level") !== "1" && !x.contains(el) && (x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
-      if (above.length) return above[above.length - 1].textContent.replace(/\s+/g, " ").trim().slice(0, 40);
+      heading = above[above.length - 1] || null;
     }
-    return "";
+    // 小標題常常只是一個 <div>：表格或這一組資料前面單獨的一小段字
+    let plain = null;
+    for (let at = el.closest("table,dl,ul") || el.parentElement, up = 0; at && at !== document.body && up < 3 && !plain; at = at.parentElement, up++) {
+      const above = at.previousElementSibling;
+      if (above && !above.children.length && !above.matches("h1,td,th,dt,dd,a,button,label,strong,b") && isName(flatName(above.textContent))) plain = above;
+    }
+    const last = plain && (!heading || (heading.compareDocumentPosition(plain) & Node.DOCUMENT_POSITION_FOLLOWING)) ? plain : heading;
+    return last ? last.textContent.replace(/\s+/g, " ").trim().slice(0, 40) : "";
   }
   const numberless = (s) => s.replace(/\d+/g, "#");
   // 存的是「訂單 #」時，數字每一筆都不同，不比
@@ -724,7 +757,10 @@
     for (let box = el.parentElement; box; box = box.parentElement) {
       const words = [];
       for (const x of box.querySelectorAll("*")) {
-        if (x !== el && !x.contains(el) && !el.contains(x) && !x.children.length && !/^(SCRIPT|STYLE|OPTION)$/.test(x.tagName) && isName(flatName(x.textContent))) words.push(flatName(x.textContent));
+        if (x !== el && !x.contains(el) && !el.contains(x) && !x.children.length && !/^(SCRIPT|STYLE|OPTION)$/.test(x.tagName)) {
+          const text = flatName(x.textContent), word = isName(text) ? text : ownName(text);
+          if (word) words.push(word);
+        }
         if (words.length >= 60) break;
       }
       if (words.length > 1 || box === document.body) return words;
@@ -732,8 +768,11 @@
     return [];
   }
 
+  // 有欄名的表格才要看是哪一列。「資本額｜100｜員工｜51」這種一列好幾組的，左邊是別組的字
+  const rowNameOf = (el) => (columnOf(el) ? lineOf(el) : "");
+
   /** 旁邊寫著同一個名稱的，同一種標籤。 */
-  const namedLike = (tag, label, root) => queryAllDeep(tag, root).filter((x) => nameBeside(x, root === document ? null : root) === label);
+  const namedLike = (tag, label, root) => shown(queryAllDeep(tag, root)).filter((x) => nameBeside(x, root === document ? null : root) === label);
 
   /** 路徑上每一層有幾個同類的。多一欄、少一欄時就不一樣，同一個位置不能當成同一個東西。 */
   function shapeOf(el, root) {
@@ -751,7 +790,7 @@
     freshTables();
     if (spec.label) {
       let same = namedLike(spec.tag || "*", spec.label, root);
-      if (spec.line != null) same = same.filter((x) => lineOf(x) === spec.line);
+      if (spec.line != null) same = same.filter((x) => rowNameOf(x) === spec.line);
       if (spec.section != null) same = same.filter((x) => sameSection(sectionOf(x), spec.section));
       return same.length === 1 ? same[0] : null;
     }
@@ -765,7 +804,7 @@
   function surveyValue(spec, root) {
     freshTables();
     const el = spec.label ? null : queryAllDeep(spec.css, root)[0];
-    return JSON.stringify({ places: spec.label ? namedLike(spec.tag || "*", spec.label, root).map((x) => ({ line: lineOf(x), section: sectionOf(x) })) : [],
+    return JSON.stringify({ places: spec.label ? namedLike(spec.tag || "*", spec.label, root).map((x) => ({ line: rowNameOf(x), section: sectionOf(x) })) : [],
       frame: el ? frameOf(el) : [] });
   }
 
@@ -788,15 +827,15 @@
     if (name && row && rows.length > 1 && !rows.some((x) => x !== row && namedLike(tag, name, x).length)) name = "";
     // 同名的有好幾個：先看是哪一列，還分不出來才看小標題。都分不出來就不能靠名稱
     let alike = name ? namedLike(tag, name, row || document) : [], line = null, section = null;
-    if (alike.length > 1 && !row && lineOf(el)) { line = lineOf(el); alike = alike.filter((x) => lineOf(x) === line); }
+    if (alike.length > 1 && !row && rowNameOf(el)) { line = rowNameOf(el); alike = alike.filter((x) => rowNameOf(x) === line); }
     if (alike.length > 1 && !row && sectionOf(el)) { section = sectionOf(el); alike = alike.filter((x) => sectionOf(x) === section); }
     if (alike.length > 1) { name = ""; line = section = null; }
     return JSON.stringify({
-      tag, section, line, at_line: row ? "" : lineOf(el), at_section: row ? "" : sectionOf(el),
+      tag, section, line, at_line: row ? "" : rowNameOf(el), at_section: row ? "" : sectionOf(el),
       row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
       href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
       in_field: row ? (Object.entries(fields || {}).find(([, f]) => { const x = !f.attr && f.css && queryAllDeep(f.css, row)[0]; return x && (x.contains(el) || el.contains(x)); }) || [null])[0] : null,
-      name, shape: css && !css.startsWith("#") ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
+      name, shape: css && !css.startsWith("#") && !/^[^\s>]*[.#][^\s>:]+$/.test(css.split(">").pop().trim()) ? shapeOf(el, row || document) : "", text: String(el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 80),
     });
   }
 
@@ -900,6 +939,6 @@
     queryAllDeep,
     // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
     isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
-    guessFields, resolveAttr, groupName, collectBatch, describeTarget, placeOf, freshTables, surveyValue,
+    guessFields, resolveAttr, groupName, collectBatch, describeTarget, placeOf, settled, freshTables, surveyValue,
   };
 })();

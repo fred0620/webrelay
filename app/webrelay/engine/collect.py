@@ -674,7 +674,7 @@ class Builder(CardFlow):
             return
 
         def words(place: dict) -> str:
-            texts = [f"第 {v.split('/')[0]} 格" if k == "slot" else v for k in differs if (v := place.get(k))]
+            texts = [(f"第 {v.replace('/', ' 格，共 ')} 格" if "/" in v else v) if k == "slot" else v for k in differs if (v := place.get(k))]
             return "、".join(dict.fromkeys(texts)) or "（沒有字）"
 
         said = list(dict.fromkeys(words(p) for p in places))

@@ -563,7 +563,7 @@ class _Validator:
         lists = ("words", "signs", "classes")
         rules = find.get("choose", []) if isinstance(find, dict) else None
         near = find.get("near", {}) if isinstance(find, dict) else None
-        ok = (isinstance(near, dict) and all(k in ("column", "line", "before", "after", "section", "slot") and isinstance(v, str) for k, v in near.items())
+        ok = (isinstance(near, dict) and all(k in ("column", "line", "before", "after", "section", "slot", "file") and isinstance(v, str) for k, v in near.items())
               and isinstance(want, dict) and isinstance(want.get("tag"), str) and re.fullmatch(r"[a-z][a-z0-9-]*", want["tag"])
               and isinstance(want.get("text"), str) and isinstance(want.get("file"), bool)
               and all(isinstance(want.get(k), list) and all(isinstance(x, str) for x in want[k]) for k in lists)

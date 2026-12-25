@@ -190,6 +190,19 @@ def site():
         "grid": "<div><div class=head><b>名稱</b><b>正本</b><b>草稿</b></div>" + "".join(           # 不是表格，欄名在別的地方：只能看在第幾格
             f"<section class=line><p><a href='/x/p{i}'>{n}</a></p><p>{link(f'new{i}.pdf', '下載') if i != 2 else ''}</p><p>{link(f'old{i}.pdf', '下載') if i == 2 else ''}</p></section>"
             for i, n in enumerate(companies, 1)) + "</div>",
+        "short": "<div>" + "".join(                          # 沒有的那一格整個不見，格數不同
+            f"<section class=line><p><a href='/x/p{i}'>{n}</a></p>{'<p>' + link(f'new{i}.pdf', '下載') + '</p>' if i != 2 else ''}<p>{link(f'old{i}.pdf', '下載') if i == 2 else ''}</p></section>"
+            for i, n in enumerate(companies, 1)) + "</div>",
+        "labels": "<div>" + "".join(                         # 欄名用 CSS 顯示，寫在屬性裡
+            f"<section class=line><p><a href='/x/p{i}'>{n}</a></p><p data-label={'正本' if i != 2 else '草稿'}>{link(f'{i}.pdf', '下載')}</p></section>"
+            for i, n in enumerate(companies, 1)) + "</div>",
+        "mb": _table([(n, f"{'正本' if i != 2 else '草稿'} <small>{i}.3 MB</small> {link(f'{i}.pdf', '下載')}") for i, n in enumerate(companies, 1)]),
+        "wordy": _table([(n, ("正本，已經由主管機關備查並且公告於本公司網站，供各界下載使用 " if i != 2 else "草稿，尚未核定，內容仍然可能會修改，請勿對外引用或者轉寄 ")
+                          + link(f"{i}.pdf", "下載")) for i, n in enumerate(companies, 1)]),
+        "filenames": _table([(n, link(f"{i}.pdf", f"{n}_{'正本' if i != 2 else '草稿'}.pdf")) for i, n in enumerate(companies, 1)]),
+        "people": _table([(n, f"{'王小明 李大同 陳美麗 林志強'.split()[i - 1]} {i * 2} 天前 {link(f'{i}.pdf', '下載')}") for i, n in enumerate(companies, 1)]),
+        **{name: _table([(n, look(f"{code}{i}")) for i, n in enumerate(companies, 1)])
+           for name, code in {"lead": "A", "divtitle": "B", "prices": "C", "twice": "D", "sideways": "E", "inputs": "F"}.items()},
         "sizes": _table([(n, f"{i}.{i} MB {link(f'{i}.pdf', '下載')} 2026-02-0{i}（{i * 7}）") for i, n in enumerate(companies, 1)]),
         "lectures": _table([(n, look(f"k{i}")) for i, n in enumerate(companies, 1)]),
         "years2": _table([(n, look(f"y{i}")) for i, n in enumerate(companies, 1)]),
@@ -235,6 +248,20 @@ def site():
             return page(f"<table><tr><td>{'正本' if i != 2 else '草稿'}</td><td><a href='/f/i{i}.pdf' download>下載</a></td></tr></table>")
         both = [("預算", f"10{i}"), ("支出", f"90{i}")]
         both = both if i != 4 else both[::-1]              # 第 4 筆兩欄對調
+        if kind == "A":                                    # 名稱和值寫在同一段
+            return page("".join(f"<p>{k}：{v} 元</p>" for k, v in both))
+        if kind == "B":                                    # 小標題只是 div，第 4 筆對調
+            parts = [("本期", f"10{i}"), ("前期", f"90{i}")]
+            return page("".join(f"<div>{k}</div><table><tr><th>類型</th><th>金額</th></tr><tr><td>合計</td><td>{v}</td></tr></table>" for k, v in (parts if i != 4 else parts[::-1])))
+        if kind == "C":                                    # 前面的段落數不同，但 class 認得出來
+            return page("<div>" + "".join(f"<p class=desc>這是第 {n} 段說明。</p>" for n in range(i)) + f"<p class=price>10{i}</p></div>")
+        if kind == "D":                                    # 桌面版、手機版各一份，只顯示一份
+            lines = ("<dt>備註</dt><dd>急</dd>" if i in (2, 4) else "") + f"<dt>金額</dt><dd>10{i}</dd>"
+            return page(f"<div><dl>{lines}</dl></div><div style='display:none'><dl>{lines}</dl></div>")
+        if kind == "E":                                    # 一列好幾組名稱和值
+            return page("<table><tr>" + "".join(f"<th>{k}</th><td>{v}</td>" for k, v in both) + "</tr></table>")
+        if kind == "F":
+            return page("".join(f"<label>{k}</label><input value='{v}' readonly><br>" for k, v in both))
         if kind == "w":
             return page("<table><thead><tr><th>代碼</th>" + "".join(f"<th>{k}</th>" for k, _ in both) + "</tr></thead><tbody><tr><td>AB</td>"
                         + "".join(f"<td>{v}</td>" for _, v in both) + "</tr></tbody></table>")
@@ -665,6 +692,12 @@ def test_common_lists_can_be_opened(user, site, kind, first, link):
     ("serial", "tr:nth-child(2) td:nth-child(3)", "金額", ["101", "102", "103", "104"]),       # 認「未稅」，不認序號
     ("single", "tr:nth-child(2) td:nth-child(2)", "金額", ["101", "102", "103", None]),
     ("blocks", "u", "值", ["101", "102", "103", None]),              # 沒有名稱可以對：周圍的字換了順序就不拿
+    ("lead", "p", "預算", ["預算：101 元", "預算：102 元", "預算：103 元", "預算：104 元"]),
+    ("divtitle", "td:nth-child(2)", "金額", ["101", "102", "103", "104"]),
+    ("prices", "p.price", "值", ["101", "102", "103", "104"]),
+    ("twice", "dd:last-of-type", "金額", ["101", "102", "103", "104"]),
+    ("sideways", "td", "預算", ["101", "102", "103", "104"]),
+    ("inputs", "input", "預算", ["101", "102", "103", "104"]),
     ("late", "dd", "金額", ["100", "200", "300", None]),             # 前幾筆都在「本期」，第 4 筆只有「前期」
 ])
 def test_values_come_from_the_right_place(user, site, kind, css, name, values):
@@ -694,15 +727,16 @@ def test_numbers_on_the_opened_page_are_asked(user, site):
     assert user.card == "trial" and [r["status"] for r in user.data["rows"]] == ["ok", "failed", "failed"], user.now
 
 
-@pytest.mark.parametrize("kind", ["columns", "beside", "inside", "after", "levels", "season", "grid"])
+@pytest.mark.parametrize("kind", ["columns", "beside", "inside", "after", "levels", "season", "grid", "short", "labels", "mb", "wordy", "filenames"])
 @pytest.mark.parametrize("choice, done", [("w0", ["ok", "failed", "ok"]), ("w1", ["ok", "ok", "ok"])])
 def test_the_same_word_in_another_place_is_asked(user, site, kind, choice, done):
     """按鈕都寫「下載」，但在「草稿」欄、旁邊寫「草稿」、或打開的那一頁寫「草稿」。"""
-    start(user, site, kind, "section a" if kind == "grid" else "tbody tr td")
+    cards = kind in ("grid", "short", "labels")
+    start(user, site, kind, "section a" if cards else "tbody tr td")
     if kind == "inside":
         user.do("add", kind="open").click("tbody a")
-    user.do("add", kind="download").click("section p:nth-child(2) a" if kind == "grid" else "tbody a")
-    mine, other = {"season": ("第1季", "第2季"), "grid": ("第 2 格", "第 3 格")}.get(kind, ("正本", "草稿"))
+    user.do("add", kind="download").click("section p:nth-child(2) a" if cards else "tbody a")
+    mine, other = {"season": ("第1季", "第2季"), "grid": ("第 2 格", "第 3 格"), "short": ("第 2 格，共 3 格", "第 2 格，共 2 格")}.get(kind, ("正本", "草稿"))
     assert user.now["kind"] == "choices" and mine in user.now["text"] and other in user.now["text"], user.now
     assert user.now["options"][0]["label"].startswith(f"只按「{mine}")
     user.do(choice).do("next", "next")
@@ -737,9 +771,9 @@ def test_values_on_the_list_follow_their_name(user, site):
     assert [r.values["預算"] for r in user.session.cards.summary.results] == ["101", "102", "103", "104"]
 
 
-@pytest.mark.parametrize("kind", ["sizes", "lectures"])
+@pytest.mark.parametrize("kind", ["sizes", "lectures", "people"])
 def test_ordinary_lists_are_not_asked(user, site, kind):
-    """旁邊的大小、日期、次數每一筆不同，或每一筆的標題是自己的課名：不用問，也不會失敗。"""
+    """旁邊的大小、日期、次數、上傳的人每一筆不同，或每一筆的標題是自己的課名：不用問，也不會失敗。"""
     start(user, site, kind)
     if kind == "lectures":
         user.do("add", kind="open").click("tbody a")

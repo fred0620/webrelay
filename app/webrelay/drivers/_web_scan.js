@@ -1440,13 +1440,15 @@
   }
   // 回 {el} 或 {count}：0 個是找不到，2 個以上是分不出要哪一個。絕不改用同位置的另一個。
   // 按鈕在哪裡（欄名、列名、緊鄰的字、小標題）。專屬的字與數字先去掉，才比得出是同一種地方
-  // 大小、日期、次數、編號每一筆本來就不同，不算；「第1季」「2023年」這種會改變意思，要留著
-  const SHIFTY = [/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, /\d{2,4}\s*[-/.年]\s*\d{1,2}\s*([-/.月]\s*\d{1,2}\s*日?)?/g, /\d{1,2}:\d{2}(:\d{2})?/g,
-    /[(（]\s*[\d,]+\s*[)）]/g, /[\d,.]+\s*(次|筆|頁|人|個|元|份|%|％)/g, /^\s*#?\d+\s*[.、)]?\s*$/];
-  const steady = (text, strip) => squash(cut(squash(SHIFTY.reduce((t, r) => t.replace(r, " "), text)), strip).replace(/[\s:：()（）|｜,，、.。·-]+/g, " "));
-  const placeText = (el, row, strip) => Object.fromEntries(Object.entries(window.__webrelayCollect.placeOf(el, row))
-    .map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
-  const samePlace = (k, a, b) => a === b || (k === "slot" && a.split("/")[1] !== b.split("/")[1]);
+  const steady = (text, strip) => squash(cut(squash(window.__webrelayCollect.settled(text)), strip).replace(/[\u0001\s:：()（）|｜,，、.。·_-]+/g, " "));
+  const placeText = (el, row, strip) => {
+    const place = { ...window.__webrelayCollect.placeOf(el, row) };
+    // 檔名就是連結：「甲公司_正本.pdf」和「丁公司_草稿.pdf」不同
+    const said = rawText(el);
+    place.file = new RegExp(FILE_NAME.source, "i").test(said) ? said.replace(/\.[a-z0-9]{2,5}(?=\s|$)/gi, " ") : "";
+    return Object.fromEntries(Object.entries(place).map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
+  };
+  const samePlace = (k, a, b) => a === b;
   const inPlace = (place, near) => Object.entries(near).every(([k, v]) => samePlace(k, place[k] || "", v));
   const resolvePath = (root, path, strip) => {
     const { want } = path;
@@ -1483,7 +1485,10 @@
     window.__webrelayCollect.freshTables();
     const mine = placeText(target, row, strip);
     const others = peers.map(([box, own]) => candidatesOf(box, path.want, own).map((x) => placeText(x, row && box, own))).filter((x) => x.length);
-    const keys = Object.keys(mine).filter((k) => mine[k] || others.some((list) => list.some((x) => x[k])));
+    // 四筆以上、每一筆都不同：是上傳的人、承辦人這種各筆自己的字，不是「正本、草稿」
+    const single = others.filter((list) => list.length === 1).map((list) => list[0]);
+    const personal = (k) => k !== "column" && k !== "slot" && mine[k] && single.length >= 3 && new Set([mine[k], ...single.map((x) => x[k])]).size === single.length + 1;
+    const keys = Object.keys(mine).filter((k) => (mine[k] || others.some((list) => list.some((x) => x[k]))) && !personal(k));
     const all = Object.fromEntries(keys.map((k) => [k, mine[k]]));
     const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => samePlace(k, x[k], mine[k])))).map((k) => [k, mine[k]]));
     const hits = candidatesOf(row || document.body, path.want, strip);
