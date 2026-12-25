@@ -249,7 +249,7 @@ def test_build_a_weekly_list_and_run_only_that_week(real, screens):
                 body[how] = value
             api("/api/session/answer", **body)
         last = message["id"]
-    real.engine.current().wait_until_ended(30)
+    real.engine._session.wait_until_ended(30)      # noqa: SLF001  跑得快時已經結束，current() 會是 None
     flow = next(f for f in real.store.list_flows() if f.name == "第二週教材")
     assert flow.steps[1].args["set"]["where"] == [{"field": "組別", "op": "is", "value": "第 2 週"}]
     before = set(real.output.iterdir()) if real.output.exists() else set()
