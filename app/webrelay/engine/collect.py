@@ -27,6 +27,7 @@ from ..logs import log
 from ..rules.clean import apply_clean, format_value_for_display
 from ..rules.conditions import build_key_text, evaluate_item, evaluate_pick
 from ..rules.dates import parse_date, parse_within
+from ..rules.headings import WORD, plain, settle
 from ..rules.item_sets import offer
 from ..rules.validate import validate
 from ..rules.variables import expand_filename, extract_vars
@@ -190,11 +191,12 @@ class Builder(CardFlow):
             if not self.ask_which(aid):
                 self.ask_actions()
         elif tag == "heading":
+            source, keys, then, ref = extra
             if option == "all":
-                extra["beside"].update(dict.fromkeys(extra["doubt"]))
+                source["beside"].update(dict.fromkeys(keys))
                 with self.session.busy(self):
-                    extra["raw"] = self.samples(extra)
-            self.ask_value(self.value_data(), extra, None)
+                    source["raw"] = self.samples(source)
+            self.after_value(source, then, ref)
         elif tag == "save":
             self.save(body.get("values") or {})
         elif tag == "keep":
@@ -542,12 +544,29 @@ class Builder(CardFlow):
     def open_item(self, item: Item, action: OpenAction) -> None:
         self.leave_detail()
         self.web.on_list()
-        then = self.web.open_item(item, action)
+        try:
+            then = self.web.open_item(item, action)
+        except (Stopped, UserError, DriverError):
+            raise
+        except Exception as exc:                           # 連不上時 Playwright 丟的不是 DriverError；先回到清單再說明
+            self.session.check_stop()
+            log.info("打不開一筆 session=%s err=%s", self.session.id, type(exc).__name__)
+            self.web.close_item(action.then if action.then == "tab" else "none")      # 用同一個分頁開的，驅動已經回到清單
+            self.web.on_list()
+            raise DriverError("這一筆打不開，可能是網站沒有回應。請再試一次，或換一筆示範。") from exc
         if then == "none":
             raise UserError("點了以後沒有打開新的一頁，請點別的連結。")
         self.detail = action.then = then
         self.web.on_detail()
         self.session.login()
+
+    def open_other(self, item: Item, action: OpenAction) -> bool:
+        """多看幾筆時，有一筆打不開不影響建立：當成那一筆沒有。"""
+        try:
+            self.open_item(item, action)
+            return True
+        except DriverError:
+            return False
 
     def ask_actions(self) -> None:
         first = self.chosen_items()
@@ -664,20 +683,18 @@ class Builder(CardFlow):
             others = [i for i in self.chosen_items() if i.key_values != chosen.key_values][:2]
             seen = []
             for item in others if action else []:
-                self.open_item(item, action[1])
+                if not self.open_other(item, action[1]):
+                    continue
                 seen.append(self.web.places_like({**find, "want": found["want"]}, item))
             self.leave_detail()
             seen = [rows for rows in seen if rows]
             fixed = {}
-            for key in ("section", "title") if len(seen) > 1 and all(len(rows) == 1 for rows in seen) else ():
-                texts = [mine.get(key, ""), *(rows[0].get(key, "") for rows in seen)]
-                if len(set(texts)) < len(texts):
-                    continue
-                # 每一筆的標題都不同：那是課名、訂單編號，不是「正本、草稿」。只差數字的，數字以外的字還是要一樣
-                same = {re.sub(r"\d+", "#", t) for t in texts}
-                mine = {k: v for k, v in mine.items() if k != key}
-                if len(same) == 1 and re.search(r"[^\W\d_]", pattern := same.pop()):
-                    fixed[key] = pattern
+            for key in ("section", "title") if all(len(rows) == 1 for rows in seen) else ():
+                text, unsure = settle([plain(mine.get(key, "")), *(plain(rows[0].get(key, "")) for rows in seen)])
+                if seen and not unsure:                    # 每一筆都不同的是課名、訂單編號，不是「正本、草稿」
+                    mine = {k: v for k, v in mine.items() if k != key}
+                    if text is not None:
+                        fixed[key] = text
             near = {k: v for k, v in mine.items() if all(any(r.get(k, "") == v for r in rows) for rows in seen)}
             mine, near = {**mine, **fixed}, {**near, **fixed}
             places += [r for rows in seen for r in rows]
@@ -706,14 +723,7 @@ class Builder(CardFlow):
 
     def add_pointed(self, kind: str) -> None:
         if kind == "read":
-            self.source_of_value = source = self.read_source()
-            if doubt := source.get("doubt"):
-                said = list(dict.fromkeys(t for texts in doubt.values() for t in texts))
-                mine = next(iter(doubt.values()))[0]
-                self.choose("heading", f"這個值上面的標題，每一筆不一定一樣：{'；'.join(f'「{t[:30]}」' for t in said[:4])}。要抓哪些？",
-                            [opt("same", f"只抓標題是「{mine[:30]}」的"), opt("all", "標題不同也抓，每一筆都要")], source)
-                return
-            self.ask_value(self.value_data(), source, None)
+            self.after_value(self.read_source(), "new")
             return
         inside = bool(self.detail)
         with self.session.busy(self):
@@ -732,28 +742,46 @@ class Builder(CardFlow):
         if not self.ask_which(aid):
             self.ask_actions()
 
+    def after_value(self, source: dict, then: str, ref: Any = None) -> None:
+        """指好一個值之後：標題每一筆不一定一樣就先問，再回到要做的事。then 是新的、改卡片、從動作清單重指。"""
+        if doubt := source.pop("doubt", None):
+            mine = next(iter(doubt.values()))[0]
+            said = "；".join(f"「{t[:30] or '沒有字'}」" for t in list(dict.fromkeys(t for texts in doubt.values() for t in texts))[:4])
+            self.choose("heading", f"這個值的標題或旁邊的字，每一筆不一定一樣：{said}。要抓哪些？",
+                        [opt("same", f"只抓寫著「{mine[:30]}」的" if mine else "只抓沒有寫的"), opt("all", "不一樣也抓，每一筆都要")], (source, list(doubt), then, ref))
+        elif then == "new":
+            self.source_of_value = source
+            self.ask_value(self.value_data(), source, None)
+        elif then == "card":
+            source["data"] = ref["source"]["data"]
+            ref["source"] = source
+            self.return_to(ref)
+        else:
+            aid, asker = ref
+            source["data"] = self.specs[aid]["data"]
+            self.specs[aid] = source
+            card = next((c for c in self.cards.values() if c.get("action") == aid and not c["payload"].get("replaced")), None)
+            if card:
+                card["source"] = source
+                self.refresh(card["message"]["id"])
+            next(a for a in self.actions[0] if a["id"] == aid)["detail"] = self.example(source)
+            self.return_to(asker)
+
     def new_id(self) -> str:
         self.seq += 1
         return f"a{self.seq}"
 
     def point_action(self, aid: str, asker: dict | None) -> None:
         action = next(a for a in self.actions[0] if a["id"] == aid)
+        if action["kind"] == "read":
+            self.after_value(self.read_source(), "action", (aid, asker))
+            return
         with self.session.busy(self):
-            if action["kind"] == "read":
-                source = self.read_source()
-                source["data"] = self.specs[aid]["data"]
-                self.specs[aid] = source
-                card = next((c for c in self.cards.values() if c.get("action") == aid and not c["payload"].get("replaced")), None)
-                if card:
-                    card["source"] = source
-                    self.refresh(card["message"]["id"])
-                action["detail"] = self.example(source)
-            else:
-                spec, _, action["detail"] = self.build_action(action["kind"])
-                if hasattr(spec, "optional"):
-                    spec.optional = action["optional"]
-                self.specs[aid] = spec
-        if action["kind"] == "read" or not self.ask_which(aid):
+            spec, _, action["detail"] = self.build_action(action["kind"])
+            if hasattr(spec, "optional"):
+                spec.optional = action["optional"]
+            self.specs[aid] = spec
+        if not self.ask_which(aid):
             self.return_to(asker)
 
     # ---------- 抓一個值 ----------
@@ -769,7 +797,7 @@ class Builder(CardFlow):
                              "shape": info["shape"] or None}}
         with self.session.busy(self):
             source["raw"] = self.samples(source)
-            if source["detail"] and len(self.surveys) > 1:
+            if source["detail"]:
                 learned, source["doubt"] = self.learn_beside(info, source["beside"])
                 if learned != source["beside"]:
                     source["beside"] = learned
@@ -777,47 +805,41 @@ class Builder(CardFlow):
         return source
 
     def own_pattern(self, text: str, item: Item) -> str:
-        """標題裡這一筆自己的名稱換成「＊」、數字換成「#」，其餘的字才拿來比：「甲公司 核准」→「＊ 核准」。"""
-        for own in sorted((" ".join(item.raw.get(k, "").split()) for k in self.own_fields()), key=len, reverse=True):
+        """這一筆自己的名稱換成 {欄位}，執行時再換回那一筆的：「甲公司 核准」→「{名稱} 核准」。"""
+        text = plain(text)
+        for key in self.own_fields():
+            own = plain(" ".join(item.raw.get(key, "").split()))
             if len(own) >= 2:
-                text = text.replace(own, "＊")
-        return re.sub(r"\d+", "#", text)
+                text = text.replace(own, f"{{{key}}}")
+        return text
 
     def learn_beside(self, info: dict, beside: dict) -> tuple[dict, dict]:
-        """多看幾筆之後，決定值在哪一列、哪個標題底下要不要核對。回傳要存的，以及要問使用者的 {欄位: 看到的字}。
-
-        每一筆都有的要核對。每一筆都不同的（課名）是那一筆自己的字，不比。有些一樣、有些不一樣的先照最嚴的，再問。"""
+        """多看幾筆之後，決定值在哪一列、哪個標題底下要不要核對。回傳要存的，以及要問使用者的 {欄位: 看到的字}。"""
         out, doubt, others = dict(beside), {}, self.surveys[1:]
         items = self.chosen_items()
         if not beside.get("label"):                        # 沒有名稱：記住每一筆都有的字，順序變了就不能照位置拿
-            out["frame"] = [w for w in self.surveys[0]["frame"] if all(w in s["frame"] for s in others)] or None
+            out["frame"] = [w for w in self.surveys[0]["frame"] if all(w in s["frame"] for s in others if s["places"])] or None
         for key in ("line", "section", "title"):
             mine, needed = info[f"at_{key}"], beside.get(key) is not None
-            seen = [(item, list(dict.fromkeys(p[key] for p in s["places"]))) for item, s in zip(items[1:], others, strict=False) if s["places"]]
-            if not mine or not seen:
-                continue
-            if key == "line":
-                everyone = [mine, *(t for _, texts in seen for t in texts)]
-                if any(mine in texts for _, texts in seen):
-                    out[key] = mine
-                elif not needed:
-                    out[key] = None if len(set(everyone)) == len(everyone) else mine
-                continue
+            seen = [(item, [p[key] for p in s["places"]]) for item, s in zip(items[1:], others, strict=False) if s["places"]]
             pattern = self.own_pattern(mine, items[0])
-            fixed = bool(re.search(r"[^\W\d_]", pattern))   # 去掉名稱和數字之後還有字
-            if not fixed and not needed:
-                out[key] = None
-            elif all(mine in texts for _, texts in seen):
-                out[key] = mine
-                if not needed and (varies := self.listed(mine, items)):
-                    doubt[key] = varies
-            elif fixed and all(any(self.own_pattern(t, item) == pattern for t in texts) for item, texts in seen):
-                out[key] = pattern
-            elif not needed:
-                everyone = [mine, *(t for _, texts in seen for t in texts)]
-                out[key] = None if len(set(everyone)) == len(everyone) else mine
-                if out[key]:
-                    doubt[key] = list(dict.fromkeys(everyone))
+            if needed:                                     # 同一頁有好幾個同名的，靠它分：每一頁都有才換成比較寬的寫法
+                pages = [{text for t in found for text, unsure in [settle([pattern, self.own_pattern(t, item)])] if text and not unsure} for item, found in seen]
+                if pages and (common := set.intersection(*pages)):
+                    out[key] = pattern if pattern in common else common.pop()
+                continue
+            # 別筆有好幾個同名的時，有一個寫的一樣就算一樣
+            picked = [(t := next((x for x in found if self.own_pattern(x, item) == pattern), found[0]), self.own_pattern(t, item)) for item, found in seen]
+            if key == "line" and not mine and not any(t for t, _ in picked):
+                continue
+            if not WORD.search(re.sub(r"\{[^{}]*\}", "", pattern)) and len({p for _, p in picked} | {pattern}) == 1 and mine:
+                continue                                   # 只有名稱或編號
+            if not mine and not picked:
+                continue
+            out[key], unsure = settle([pattern, *(p for _, p in picked)])
+            varies = self.listed(mine, items) if mine else []
+            if unsure or (out[key] == pattern and varies):
+                doubt[key] = list(dict.fromkeys([mine, *(t for t, _ in picked), *varies]))
         return out, doubt
 
     def listed(self, text: str, items: list[Item]) -> list[str]:
@@ -834,8 +856,13 @@ class Builder(CardFlow):
         found, out, self.surveys = self.open_action(), [], []
         for item in self.chosen_items()[:3]:
             if source["detail"]:
-                self.open_item(item, found[1])
-            read = self.web.read_fields({"值": spec}, on_detail=source["detail"], item=None if source["detail"] else item)
+                if not out:
+                    self.open_item(item, found[1])
+                elif not self.open_other(item, found[1]):
+                    out.append((self.name_of(item), None))
+                    self.surveys.append({"places": [], "frame": []})
+                    continue
+            read = self.web.read_fields({"值": spec}, on_detail=source["detail"], item=item)
             out.append((self.name_of(item), read.get("值")))
             if source["detail"]:
                 self.surveys.append(self.web.survey(spec))
@@ -856,10 +883,7 @@ class Builder(CardFlow):
         self.ask("value", 0, "抓到這個值，這樣對嗎？", [opt("next", "對", PRIMARY), opt("point", "重新指一次")], data, title="抓一個值", action=action)
 
     def point_value(self, card: dict) -> None:
-        source = self.read_source()
-        source["data"] = card["source"]["data"]
-        card["source"] = source
-        self.return_to(card)
+        self.after_value(self.read_source(), "card", card)
 
     @staticmethod
     def field_spec(source: dict, data: dict) -> FieldSpec:

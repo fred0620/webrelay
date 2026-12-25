@@ -200,11 +200,12 @@ def site():
         "wordy": _table([(n, ("正本，已經由主管機關備查並且公告於本公司網站，供各界下載使用 " if i != 2 else "草稿，尚未核定，內容仍然可能會修改，請勿對外引用或者轉寄 ")
                           + link(f"{i}.pdf", "下載")) for i, n in enumerate(companies, 1)]),
         "filenames": _table([(n, link(f"{i}.pdf", f"{n}_{'正本' if i != 2 else '草稿'}.pdf")) for i, n in enumerate(companies, 1)]),
+        "dead": _table([(n, look(f"c{i}") if i != 2 else "<a href='http://127.0.0.1:9/no'>看</a>") for i, n in enumerate(companies, 1)]),
         "states": "<table><thead><tr><th>名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>" + "".join(
             f"<tr><td>{n}</td><td>{'核准' if i != 4 else '申請'}</td><td>{look(f'G{i}')}</td></tr>" for i, n in enumerate(companies, 1)) + "</tbody></table>",
         "people": _table([(n, f"{'王小明 李大同 陳美麗 林志強'.split()[i - 1]} {i * 2} 天前 {link(f'{i}.pdf', '下載')}") for i, n in enumerate(companies, 1)]),
         **{name: _table([(n, look(f"{code}{i}")) for i, n in enumerate(companies, 1)])
-           for name, code in {"approve": "G", "approve2": "H", "approve3": "I", "approve4": "J", "approve5": "K", "lead": "A", "divtitle": "B", "prices": "C", "twice": "D", "sideways": "E", "inputs": "F"}.items()},
+           for name, code in {"voided": "L", "voided2": "M", "glued": "N", "suffix": "P", "csharp": "Q", "band": "R", "bold": "S", "twoheads": "T", "gaps": "U", "seasons": "V", "approve": "G", "approve2": "H", "approve3": "I", "approve4": "J", "approve5": "K", "lead": "A", "divtitle": "B", "prices": "C", "twice": "D", "sideways": "E", "inputs": "F"}.items()},
         "sizes": _table([(n, f"{i}.{i} MB {link(f'{i}.pdf', '下載')} 2026-02-0{i}（{i * 7}）") for i, n in enumerate(companies, 1)]),
         "lectures": _table([(n, look(f"k{i}")) for i, n in enumerate(companies, 1)]),
         "years2": _table([(n, look(f"y{i}")) for i, n in enumerate(companies, 1)]),
@@ -250,6 +251,18 @@ def site():
             return page(f"<table><tr><td>{'正本' if i != 2 else '草稿'}</td><td><a href='/f/i{i}.pdf' download>下載</a></td></tr></table>")
         both = [("預算", f"10{i}"), ("支出", f"90{i}")]
         both = both if i != 4 else both[::-1]              # 第 4 筆兩欄對調
+        if kind in "LMNPQRSTUV":                             # 標題的各種寫法。第 4 筆不是要的那一種
+            last, name, amount = i == 4, companies[i - 1], f"<dl><dt>金額</dt><dd>10{i}</dd></dl>"
+            what = "申請" if last else "核准"
+            if kind == "R":                                # 表格裡跨欄的一列
+                return page(f"<table><tr><th colspan=2>{what}</th></tr><tr><th>金額</th><td><dfn>10{i}</dfn></td></tr><tr><th>檔案</th><td><a href='/f/G{i}.pdf' download>下載</a></td></tr></table>")
+            if kind == "U" and i == 2:                     # 這一筆還沒有資料
+                return page(f"<h1>{what}</h1><p>尚無資料</p>")
+            void = "<h1>已作廢</h1>" if last else ""
+            head = {"L": void, "M": f"{void}<h2>明細</h2>", "N": f"<h1>{name}{'不予' if last else ''}核准通知</h1>", "P": f"<h1>{'王李陳林'[i - 1]}記實業 {what}</h1>",
+                    "Q": "<h1>C# 101 教材</h1>", "S": f"<p><strong>{what}</strong></p>", "T": f"<h2>{what}</h2><h2>基本資料</h2>",
+                    "U": f"<h1>{'核准' if i == 1 else '申請'}</h1>", "V": f"<h1>第{[1, 1, 2, 3][i - 1]}季營收</h1>"}[kind]
+            return page(f"{head}{amount}<p><a href='/f/G{i}.pdf' download>下載</a></p>")
         if kind in "GHIJK":                                 # 整頁的標題寫著是哪一種，前三筆都一樣，第 4 筆才不同
             what, name = ("核准", "申請")[i == 4], companies[i - 1]
             amount = f"<dl><dt>金額</dt><dd>10{i}</dd></dl>"
@@ -702,6 +715,14 @@ def test_common_lists_can_be_opened(user, site, kind, first, link):
     ("approve", "dd", "金額", ["101", "102", "103", None]),
     ("approve2", "dd", "金額", ["101", "102", "103", None]),
     ("approve3", "dd", "金額", ["101", "102", "103", None]),
+    ("voided", "dd", "金額", ["101", "102", "103", None]),           # 前三筆沒有標題，第 4 筆多了「已作廢」
+    ("voided2", "dd", "金額", ["101", "102", "103", None]),
+    ("glued", "dd", "金額", ["101", "102", "103", None]),            # 甲公司核准通知／丁公司不予核准通知
+    ("suffix", "dd", "金額", ["101", "102", "103", None]),
+    ("csharp", "dd", "金額", ["101", "102", "103", "104"]),
+    ("band", "dfn", "金額", ["101", "102", "103", None]),
+    ("bold", "dd", "金額", ["101", "102", "103", None]),
+    ("twoheads", "dd", "金額", ["101", "102", "103", None]),
     ("approve5", "dd", "金額", ["101", "102", "103", None]),
     ("approve4", "#v", "值", ["101", "102", "103", None]),
     ("lead", "p", "預算", ["預算：101 元", "預算：102 元", "預算：103 元", "預算：104 元"]),
@@ -795,7 +816,7 @@ def test_ordinary_lists_are_not_asked(user, site, kind):
     assert user.session.cards.summary.ok == 4, user.now
 
 
-@pytest.mark.parametrize("kind", ["approve", "approve2", "approve3", "approve5"])
+@pytest.mark.parametrize("kind", ["approve2", "approve5", "voided", "suffix", "band", "bold", "twoheads"])
 def test_downloads_follow_the_title_of_the_page(user, site, kind):
     start(user, site, kind).do("add", kind="open").click("tbody a").do("add", kind="download").click("a[download]")
     assert user.card == "actions", user.now
@@ -812,3 +833,25 @@ def test_titles_that_are_a_column_of_the_list_are_asked(user, site, choice, valu
     assert user.data["name"] == "金額"
     user.do("next", "next", "next", "run")
     assert [r.values.get("金額") or None for r in user.session.cards.summary.results] == values
+
+
+@pytest.mark.parametrize("kind, strict", [("gaps", ["101", None, None, None]), ("seasons", ["101", "102", None, None])])
+@pytest.mark.parametrize("choice", ["same", "all"])
+def test_titles_the_program_cannot_judge_are_asked(user, site, kind, strict, choice):
+    """只比得到兩筆，或有的一樣、有的不一樣：問，不自己猜。重新指一次也會再問。"""
+    start(user, site, kind).do("add", kind="open").click("tbody a").do("add", kind="read").click("dd")
+    assert user.now["kind"] == "choices", user.now
+    user.do("all").do("point").click("dd")
+    assert user.now["kind"] == "choices", user.now
+    user.do(choice).do("next", "next", "next", "run")
+    wanted = strict if choice == "same" else ["101", None if kind == "gaps" else "102", "103", "104"]
+    assert [r.values.get("金額") or None for r in user.session.cards.summary.results] == wanted
+
+
+def test_one_page_that_does_not_open_leaves_the_others_alone(user, site):
+    start(user, site, "dead").do("add", kind="open").click("tbody a").do("add", kind="read").click("span")
+    if user.now["kind"] == "choices":
+        user.do("same")
+    assert user.data["name"] == "預算"
+    user.do("next", "next", "next", "run")
+    assert [r.status for r in user.session.cards.summary.results] == ["ok", "failed", "ok", "ok"]

@@ -38,9 +38,11 @@ from ..contracts.batch import (
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
+from ..logs import log
 from ..rules.clean import parse_typed_number
 from ..rules.conditions import build_key_text, evaluate_pick
 from ..rules.dates import parse_date
+from ..rules.headings import plain
 from ..rules.steps import needs_query_confirmation
 from .web import SCAN_JS
 
@@ -1044,7 +1046,11 @@ class WebCollectDriver:
         self._item_url = target_url or None
         if target_url and target_url.startswith(("http://", "https://")):
             if action.then in ("same", "none"):
-                self._goto(list_page, target_url, timeout)
+                try:
+                    self._goto(list_page, target_url, timeout)
+                except Exception:
+                    self._leave_failed_page(list_page)     # 不回到清單的話，後面每一筆都會找不到
+                    raise
                 self._web.wait_ready(timeout)
                 self._detail_page = list_page
                 return action.then
@@ -1095,6 +1101,19 @@ class WebCollectDriver:
             self._detail_page = list_page
             return "none" if action.then == "none" else "same"
         return "none"
+
+    def _leave_failed_page(self, page: Any) -> None:
+        """網址打不開時，分頁會停在瀏覽器的錯誤頁（晚一點才換過去）。回到清單。"""
+        try:
+            for _ in range(10):
+                self._check_stop()
+                if not page.url.startswith("http"):
+                    break
+                page.wait_for_timeout(100)
+            self.close_item("same")
+        except Exception as exc:  # noqa: BLE001
+            self._check_stop()
+            log.info("打不開之後回不到清單 err=%s", type(exc).__name__)
 
     def opened_address(self) -> str | None:
         page = self._detail_page or self._web.page       # 用網址樣板逐筆開啟時沒有明細分頁
@@ -1231,6 +1250,10 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
+        if item is not None:                               # 標題裡這一筆自己的名稱：存的是 {欄位}
+            def fill(text: str | None) -> str | None:
+                return text and re.sub(r"\{([^{}]+)\}", lambda m: plain(" ".join(item.raw[m[1]].split())) if item.raw.get(m[1]) else m[0], text)
+            fields = {k: replace(v, line=fill(v.line), section=fill(v.section), title=fill(v.title)) for k, v in fields.items()}
         payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "title": v.title, "frame": v.frame, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:

@@ -1448,8 +1448,7 @@
     place.file = new RegExp(FILE_NAME.source, "i").test(said) ? said.replace(/\.[a-z0-9]{2,5}(?=\s|$)/gi, " ") : "";
     return Object.fromEntries(Object.entries(place).map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
   };
-  // 標題存成「訂單 # 核准」時，數字每一筆都不同，不比
-  const samePlace = (k, a, b) => ((k === "section" || k === "title") && b.includes("#") ? String(a || "").replace(/\d+/g, "#") : a) === b;
+  const samePlace = (k, a, b) => (k === "section" || k === "title" ? window.__webrelayCollect.sameHeading(a, b) : a === b);
   const inPlace = (place, near) => Object.entries(near).every(([k, v]) => samePlace(k, place[k] || "", v));
   const resolvePath = (root, path, strip) => {
     const { want } = path;
@@ -1489,7 +1488,7 @@
     // 四筆以上、每一筆都不同：是上傳的人、承辦人這種各筆自己的字，不是「正本、草稿」
     const single = others.filter((list) => list.length === 1).map((list) => list[0]);
     const personal = (k) => k !== "column" && k !== "slot" && mine[k] && single.length >= 3 && new Set([mine[k], ...single.map((x) => x[k])]).size === single.length + 1;
-    const keys = Object.keys(mine).filter((k) => (mine[k] || others.some((list) => list.some((x) => x[k]))) && !personal(k));
+    const keys = Object.keys(mine).filter((k) => (mine[k] || (!row && (k === "section" || k === "title")) || others.some((list) => list.some((x) => x[k]))) && !personal(k));
     const all = Object.fromEntries(keys.map((k) => [k, mine[k]]));
     const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => samePlace(k, x[k], mine[k])))).map((k) => [k, mine[k]]));
     const hits = candidatesOf(row || document.body, path.want, strip);

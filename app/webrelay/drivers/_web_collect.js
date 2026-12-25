@@ -733,6 +733,25 @@
     return { column, line, before: near("previousSibling"), after: near("nextSibling"), ...(row ? { section: "", title: "" } : headingsOf(el)), slot };
   }
 
+  /** 沒有用標題標籤的小標題：表格裡跨欄的一列，或表格、這一組資料前面單獨的一小段字（div、整段粗體）。 */
+  function plainHeading(el) {
+    const like = (x, longest) => {
+      const text = flatName(x.textContent), only = x.children.length === 1 && flatName(x.children[0].textContent) === text && x.children[0].matches("strong,b,em,span,font");
+      return (!x.children.length || only) && text.length <= longest && /\p{L}/u.test(settled(text)) && !ownName(text) && !/[。.!！?？]$/.test(text);
+    };
+    const tr = el.closest("tr");
+    for (let row = tr && tr.previousElementSibling; row; row = row.previousElementSibling) {
+      if (row.cells && row.cells.length === 1 && row.cells[0].colSpan > 1 && like(row.cells[0], 40)) return row.cells[0];
+    }
+    for (let at = el.closest("table,dl,ul") || el.parentElement, up = 0; at && at !== document.body && up < 3; at = at.parentElement, up++) {
+      for (let one = at.previousElementSibling, near = true; one && !one.matches("h1,h2,h3,h4,h5,h6,[role=heading]"); one = one.previousElementSibling, near = false) {
+        // 緊接在前面的一小段字；隔著別的內容時，整段是粗體才算
+        if ((near || (one.children.length === 1 && one.children[0].matches("strong,b"))) && !one.matches("td,th,dt,dd,a,button,label,strong,b,script,style") && like(one, 20)) return one;
+      }
+    }
+    return null;
+  }
+
   /** 在哪個標題底下。section 是最近的那一個（「本期」），title 是它上面的（「核准 › 明細」的「核准」）。
    *  每一筆都不同的標題（課名、訂單 1）由 engine 比過幾筆之後決定不看。 */
   function headingsOf(el) {
@@ -743,27 +762,23 @@
       .filter((x) => !/^(LEGEND|CAPTION)$/.test(x.tagName) || x.parentElement.contains(el));
     let heading = null;
     for (let node = el.parentElement; node && !heading; node = node.parentElement) heading = above.filter((x) => node.contains(x)).pop() || null;
-    // 小標題常常只是一個 <div>：表格或這一組資料前面單獨的一小段字
-    let plain = null;
-    for (let at = el.closest("table,dl,ul") || el.parentElement, up = 0; at && at !== document.body && up < 3 && !plain; at = at.parentElement, up++) {
-      const one = at.previousElementSibling;
-      if (one && !one.children.length && !one.matches("h1,h2,h3,h4,h5,h6,td,th,dt,dd,a,button,label,strong,b") && isName(flatName(one.textContent))) plain = one;
-    }
-    const last = plain && (!heading || (heading.compareDocumentPosition(plain) & Node.DOCUMENT_POSITION_FOLLOWING)) ? plain : heading;
+    const last = [heading, plainHeading(el)].filter(Boolean).sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)).pop();
     if (!last) return { section: "", title: "" };
     const higher = [];
-    let top = last === plain ? 7 : level(last);
+    let top = last === heading ? level(last) : 7, below = last;
     for (const x of above.filter((h) => h !== last && (h.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING)).reverse()) {
-      if (level(x) < top) { higher.unshift(text(x)); top = level(x); }
+      // 同一級的兩個標題緊接著（核准、基本資料），前一個也是上面的標題
+      if (level(x) < top || (level(x) === top && x.nextElementSibling === below)) { higher.unshift(text(x)); top = level(x); below = x; }
     }
     return { section: text(last), title: higher.join(" › ") };
   }
   const sectionOf = (el) => headingsOf(el).section;
-  // 存的字裡「#」是每一筆不同的數字，「＊」是那一筆自己的名稱，都不比
+  // 存的字裡「＃」是每一筆不同的數字、「＊」是每一筆不同的一個詞（rules/headings.py）。網頁自己寫的先換成半形
   const sameHeading = (text, want) => {
-    const got = want.includes("#") ? text.replace(/\d+/g, "#") : text;
-    if (!want.includes("＊")) return got === want;
-    return new RegExp(`^${want.split("＊").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(got);
+    const got = String(text || "").replace(/＃/g, "#").replace(/＊/g, "*");
+    if (!/[＃＊]/.test(want)) return got === want;
+    const marks = { "＃": "\\d+", "＊": "[^\\s:：|｜/()（）\\[\\]【】「」,，、·_-]+" };
+    return new RegExp(`^${want.split(/([＃＊])/).map((x) => marks[x] || x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("")}$`).test(got);
   };
   const underHeadings = (el, spec) => {
     if (spec.section == null && spec.title == null) return true;
@@ -809,7 +824,7 @@
     freshTables();
     if (spec.label) {
       let same = namedLike(spec.tag || "*", spec.label, root);
-      if (spec.line != null) same = same.filter((x) => rowNameOf(x) === spec.line);
+      if (spec.line != null) same = same.filter((x) => sameHeading(rowNameOf(x), spec.line));
       same = same.filter((x) => underHeadings(x, spec));
       return same.length === 1 ? same[0] : null;
     }
@@ -959,6 +974,6 @@
     queryAllDeep,
     // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
     isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
-    guessFields, resolveAttr, groupName, collectBatch, describeTarget, placeOf, settled, freshTables, surveyValue,
+    guessFields, resolveAttr, groupName, collectBatch, describeTarget, placeOf, settled, sameHeading, freshTables, surveyValue,
   };
 })();
