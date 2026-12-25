@@ -664,6 +664,7 @@
     return left.filter((x) => /[^\d\s.,:/%$()#-]/.test(x)).join(" ").slice(0, 60);
   }
 
+  const OTHER_BLOCK = "h1,h2,h3,h4,h5,h6,table,dl,ul,ol,section,article,header,footer,nav,hr,form,fieldset";
   const CLICKABLE = "a,button,input,select,[role=button]";
   /** 緊鄰的字：「正本 1.3 MB [下載]」的「正本 1.3 MB」。同一層的字全部接起來，遇到別的按鈕就停。只看同一格裡的。
    *  side：previousSibling 或 nextSibling。node 是最靠近的那一個。 */
@@ -675,13 +676,14 @@
       for (let node = at[side]; node; node = node[side]) {
         if ((node.nodeType !== 3 && node.nodeType !== 1) || /^(SCRIPT|STYLE)$/.test(node.nodeName)) continue;
         if (node.nodeType === 1 && (node.matches(CLICKABLE) || node.querySelector(CLICKABLE))) { nearest = nearest || node; break; }
+        if (node.nodeType === 1 && node.matches(OTHER_BLOCK)) { nearest = nearest || node; break; }      // 整張表、整段資料、標題不是「旁邊的字」
         const text = flatName(node.textContent);
         if (!text) continue;
         nearest = nearest || node;
         if (side === "previousSibling") texts.unshift(text); else texts.push(text);
       }
       if (texts.length && settled(texts.join(" "))) return { text: texts.join(" "), node: nearest };
-      if (nearest && nearest.nodeType === 1 && nearest.matches(CLICKABLE)) return null;
+      if (nearest && nearest.nodeType === 1 && (nearest.matches(CLICKABLE) || nearest.matches(OTHER_BLOCK))) return null;
       if (at.parentElement && at.parentElement.children.length > 1 && up) return null;
     }
     return null;
@@ -728,29 +730,46 @@
       const own = at >= 0 && semanticClasses(kids[at]).find((c) => kids.filter((x) => x.classList.contains(c)).length === 1);
       if (at >= 0 && kids.length > 1) slot = own ? `.${own}` : `${at + 1}/${kids.length}`;
     }
-    return { column, line, before: near("previousSibling"), after: near("nextSibling"), section: row ? "" : sectionOf(el), slot };
+    return { column, line, before: near("previousSibling"), after: near("nextSibling"), ...(row ? { section: "", title: "" } : headingsOf(el)), slot };
   }
 
-  /** 在哪個小標題底下：「本期」「前期」。h1 是整頁的標題，每一筆都不同，不算。 */
-  function sectionOf(el) {
+  /** 在哪個標題底下。section 是最近的那一個（「本期」），title 是它上面的（「核准 › 明細」的「核准」）。
+   *  每一筆都不同的標題（課名、訂單 1）由 engine 比過幾筆之後決定不看。 */
+  function headingsOf(el) {
+    const level = (x) => Number(x.getAttribute("aria-level") || (/^H([1-6])$/.exec(x.tagName) || [])[1] || 7);
+    const text = (x) => x.textContent.replace(/\s+/g, " ").trim().slice(0, 120);
+    const above = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,legend,caption,[role=heading]")]
+      .filter((x) => !x.contains(el) && text(x) && (x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+      .filter((x) => !/^(LEGEND|CAPTION)$/.test(x.tagName) || x.parentElement.contains(el));
     let heading = null;
-    for (let node = el.parentElement; node && !heading; node = node.parentElement) {
-      const above = [...node.querySelectorAll("h2,h3,h4,h5,h6,legend,caption,[role=heading]")]
-        .filter((x) => x.getAttribute("aria-level") !== "1" && !x.contains(el) && (x.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
-      heading = above[above.length - 1] || null;
-    }
+    for (let node = el.parentElement; node && !heading; node = node.parentElement) heading = above.filter((x) => node.contains(x)).pop() || null;
     // 小標題常常只是一個 <div>：表格或這一組資料前面單獨的一小段字
     let plain = null;
     for (let at = el.closest("table,dl,ul") || el.parentElement, up = 0; at && at !== document.body && up < 3 && !plain; at = at.parentElement, up++) {
-      const above = at.previousElementSibling;
-      if (above && !above.children.length && !above.matches("h1,td,th,dt,dd,a,button,label,strong,b") && isName(flatName(above.textContent))) plain = above;
+      const one = at.previousElementSibling;
+      if (one && !one.children.length && !one.matches("h1,h2,h3,h4,h5,h6,td,th,dt,dd,a,button,label,strong,b") && isName(flatName(one.textContent))) plain = one;
     }
     const last = plain && (!heading || (heading.compareDocumentPosition(plain) & Node.DOCUMENT_POSITION_FOLLOWING)) ? plain : heading;
-    return last ? last.textContent.replace(/\s+/g, " ").trim().slice(0, 40) : "";
+    if (!last) return { section: "", title: "" };
+    const higher = [];
+    let top = last === plain ? 7 : level(last);
+    for (const x of above.filter((h) => h !== last && (h.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING)).reverse()) {
+      if (level(x) < top) { higher.unshift(text(x)); top = level(x); }
+    }
+    return { section: text(last), title: higher.join(" › ") };
   }
-  const numberless = (s) => s.replace(/\d+/g, "#");
-  // 存的是「訂單 #」時，數字每一筆都不同，不比
-  const sameSection = (text, want) => (want.includes("#") ? numberless(text) : text) === want;
+  const sectionOf = (el) => headingsOf(el).section;
+  // 存的字裡「#」是每一筆不同的數字，「＊」是那一筆自己的名稱，都不比
+  const sameHeading = (text, want) => {
+    const got = want.includes("#") ? text.replace(/\d+/g, "#") : text;
+    if (!want.includes("＊")) return got === want;
+    return new RegExp(`^${want.split("＊").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(got);
+  };
+  const underHeadings = (el, spec) => {
+    if (spec.section == null && spec.title == null) return true;
+    const at = headingsOf(el);
+    return ["section", "title"].every((k) => spec[k] == null || sameHeading(at[k], spec[k]));
+  };
 
   /** 周圍固定的字，照順序。沒有名稱可以對時用：欄位換了位置，這些字的順序也會變。 */
   function frameOf(el) {
@@ -791,11 +810,11 @@
     if (spec.label) {
       let same = namedLike(spec.tag || "*", spec.label, root);
       if (spec.line != null) same = same.filter((x) => rowNameOf(x) === spec.line);
-      if (spec.section != null) same = same.filter((x) => sameSection(sectionOf(x), spec.section));
+      same = same.filter((x) => underHeadings(x, spec));
       return same.length === 1 ? same[0] : null;
     }
     const el = queryAllDeep(spec.css, root)[0] || null;
-    if (!el || (spec.shape && shapeOf(el, root) !== spec.shape)) return null;
+    if (!el || (spec.shape && shapeOf(el, root) !== spec.shape) || !underHeadings(el, spec)) return null;
     if (spec.frame && frameOf(el).filter((x) => spec.frame.includes(x)).join("\n") !== spec.frame.join("\n")) return null;
     return el;
   }
@@ -804,7 +823,8 @@
   function surveyValue(spec, root) {
     freshTables();
     const el = spec.label ? null : queryAllDeep(spec.css, root)[0];
-    return JSON.stringify({ places: spec.label ? namedLike(spec.tag || "*", spec.label, root).map((x) => ({ line: rowNameOf(x), section: sectionOf(x) })) : [],
+    const seen = spec.label ? namedLike(spec.tag || "*", spec.label, root) : el ? [el] : [];
+    return JSON.stringify({ places: seen.map((x) => ({ line: rowNameOf(x), ...headingsOf(x) })),
       frame: el ? frameOf(el) : [] });
   }
 
@@ -831,7 +851,7 @@
     if (alike.length > 1 && !row && sectionOf(el)) { section = sectionOf(el); alike = alike.filter((x) => sectionOf(x) === section); }
     if (alike.length > 1) { name = ""; line = section = null; }
     return JSON.stringify({
-      tag, section, line, at_line: row ? "" : rowNameOf(el), at_section: row ? "" : sectionOf(el),
+      tag, section, line, at_line: row ? "" : rowNameOf(el), at_section: row ? "" : sectionOf(el), at_title: row ? "" : headingsOf(el).title,
       row: row ? rows.indexOf(row) : null, css, link: el.matches("a[href]") ? el.href : null,
       href_field: (same.find(([, f]) => f.attr === "href") || [null])[0], text_field: (same.find(([, f]) => !f.attr) || [null])[0],
       in_field: row ? (Object.entries(fields || {}).find(([, f]) => { const x = !f.attr && f.css && queryAllDeep(f.css, row)[0]; return x && (x.contains(el) || el.contains(x)); }) || [null])[0] : null,

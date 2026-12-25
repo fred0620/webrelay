@@ -72,6 +72,7 @@ class FieldSpec:
     tag: str | None = None             # 有 label 時，要的是哪一種標籤
     line: str | None = None            # 同一欄有好幾列時，是第一格寫著什麼的那一列
     section: str | None = None         # 同一頁有好幾個同名的：在哪個小標題底下
+    title: str | None = None           # 小標題上面的標題（整頁的標題）
     frame: list[str] | None = None     # 沒有名稱時，周圍固定的字的順序
     shape: str | None = None           # 沒有名稱時，路徑上的結構；多一欄少一欄時不拿同位置的
 
@@ -93,6 +94,8 @@ class FieldSpec:
             out["line"] = self.line
         if self.section is not None:
             out["section"] = self.section
+        if self.title is not None:
+            out["title"] = self.title
         if self.frame:
             out["frame"] = list(self.frame)
         if self.shape:
@@ -107,7 +110,7 @@ class FieldSpec:
             type=data.get("type") or "text",
             format=data.get("format"),
             clean=list(data.get("clean") or []),
-            label=data.get("label"), tag=data.get("tag"), line=data.get("line"), section=data.get("section"), frame=data.get("frame"), shape=data.get("shape"),
+            label=data.get("label"), tag=data.get("tag"), line=data.get("line"), section=data.get("section"), title=data.get("title"), frame=data.get("frame"), shape=data.get("shape"),
         )
 
 

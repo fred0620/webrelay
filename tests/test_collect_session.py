@@ -200,9 +200,11 @@ def site():
         "wordy": _table([(n, ("正本，已經由主管機關備查並且公告於本公司網站，供各界下載使用 " if i != 2 else "草稿，尚未核定，內容仍然可能會修改，請勿對外引用或者轉寄 ")
                           + link(f"{i}.pdf", "下載")) for i, n in enumerate(companies, 1)]),
         "filenames": _table([(n, link(f"{i}.pdf", f"{n}_{'正本' if i != 2 else '草稿'}.pdf")) for i, n in enumerate(companies, 1)]),
+        "states": "<table><thead><tr><th>名稱</th><th>狀態</th><th>操作</th></tr></thead><tbody>" + "".join(
+            f"<tr><td>{n}</td><td>{'核准' if i != 4 else '申請'}</td><td>{look(f'G{i}')}</td></tr>" for i, n in enumerate(companies, 1)) + "</tbody></table>",
         "people": _table([(n, f"{'王小明 李大同 陳美麗 林志強'.split()[i - 1]} {i * 2} 天前 {link(f'{i}.pdf', '下載')}") for i, n in enumerate(companies, 1)]),
         **{name: _table([(n, look(f"{code}{i}")) for i, n in enumerate(companies, 1)])
-           for name, code in {"lead": "A", "divtitle": "B", "prices": "C", "twice": "D", "sideways": "E", "inputs": "F"}.items()},
+           for name, code in {"approve": "G", "approve2": "H", "approve3": "I", "approve4": "J", "approve5": "K", "lead": "A", "divtitle": "B", "prices": "C", "twice": "D", "sideways": "E", "inputs": "F"}.items()},
         "sizes": _table([(n, f"{i}.{i} MB {link(f'{i}.pdf', '下載')} 2026-02-0{i}（{i * 7}）") for i, n in enumerate(companies, 1)]),
         "lectures": _table([(n, look(f"k{i}")) for i, n in enumerate(companies, 1)]),
         "years2": _table([(n, look(f"y{i}")) for i, n in enumerate(companies, 1)]),
@@ -248,6 +250,11 @@ def site():
             return page(f"<table><tr><td>{'正本' if i != 2 else '草稿'}</td><td><a href='/f/i{i}.pdf' download>下載</a></td></tr></table>")
         both = [("預算", f"10{i}"), ("支出", f"90{i}")]
         both = both if i != 4 else both[::-1]              # 第 4 筆兩欄對調
+        if kind in "GHIJK":                                 # 整頁的標題寫著是哪一種，前三筆都一樣，第 4 筆才不同
+            what, name = ("核准", "申請")[i == 4], companies[i - 1]
+            amount = f"<dl><dt>金額</dt><dd>10{i}</dd></dl>"
+            return page({"G": f"<section><h1>{what}</h1>{amount}</section>", "H": f"<h1>{what}</h1><h2>明細</h2>{amount}",
+                         "I": f"<h1>{name} {what}</h1>{amount}", "J": f"<h1>{what}</h1><p id=v>10{i}</p>", "K": f"<h1>訂單 {i} {what}</h1>{amount}"}[kind] + f"<a href='/f/G{i}.pdf' download>下載</a>")
         if kind == "A":                                    # 名稱和值寫在同一段
             return page("".join(f"<p>{k}：{v} 元</p>" for k, v in both))
         if kind == "B":                                    # 小標題只是 div，第 4 筆對調
@@ -692,6 +699,11 @@ def test_common_lists_can_be_opened(user, site, kind, first, link):
     ("serial", "tr:nth-child(2) td:nth-child(3)", "金額", ["101", "102", "103", "104"]),       # 認「未稅」，不認序號
     ("single", "tr:nth-child(2) td:nth-child(2)", "金額", ["101", "102", "103", None]),
     ("blocks", "u", "值", ["101", "102", "103", None]),              # 沒有名稱可以對：周圍的字換了順序就不拿
+    ("approve", "dd", "金額", ["101", "102", "103", None]),
+    ("approve2", "dd", "金額", ["101", "102", "103", None]),
+    ("approve3", "dd", "金額", ["101", "102", "103", None]),
+    ("approve5", "dd", "金額", ["101", "102", "103", None]),
+    ("approve4", "#v", "值", ["101", "102", "103", None]),
     ("lead", "p", "預算", ["預算：101 元", "預算：102 元", "預算：103 元", "預算：104 元"]),
     ("divtitle", "td:nth-child(2)", "金額", ["101", "102", "103", "104"]),
     ("prices", "p.price", "值", ["101", "102", "103", "104"]),
@@ -781,3 +793,22 @@ def test_ordinary_lists_are_not_asked(user, site, kind):
     assert user.card == "actions", user.now
     user.do("next", "next", "run")
     assert user.session.cards.summary.ok == 4, user.now
+
+
+@pytest.mark.parametrize("kind", ["approve", "approve2", "approve3", "approve5"])
+def test_downloads_follow_the_title_of_the_page(user, site, kind):
+    start(user, site, kind).do("add", kind="open").click("tbody a").do("add", kind="download").click("a[download]")
+    assert user.card == "actions", user.now
+    user.do("next", "next", "run")
+    assert [r.status for r in user.session.cards.summary.results] == ["ok", "ok", "ok", "failed"]
+
+
+@pytest.mark.parametrize("choice, values", [("same", ["101", "102", "103", None]), ("all", ["101", "102", "103", "104"])])
+def test_titles_that_are_a_column_of_the_list_are_asked(user, site, choice, values):
+    """頁面的標題就是清單的「狀態」：分不出是公司名稱還是核准、申請，問使用者。"""
+    start(user, site, "states").do("add", kind="open").click("tbody a").do("add", kind="read").click("dd")
+    assert user.now["kind"] == "choices" and "「核准」；「申請」" in user.now["text"], user.now
+    user.do(choice)
+    assert user.data["name"] == "金額"
+    user.do("next", "next", "next", "run")
+    assert [r.values.get("金額") or None for r in user.session.cards.summary.results] == values

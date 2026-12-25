@@ -1448,7 +1448,8 @@
     place.file = new RegExp(FILE_NAME.source, "i").test(said) ? said.replace(/\.[a-z0-9]{2,5}(?=\s|$)/gi, " ") : "";
     return Object.fromEntries(Object.entries(place).map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
   };
-  const samePlace = (k, a, b) => a === b;
+  // 標題存成「訂單 # 核准」時，數字每一筆都不同，不比
+  const samePlace = (k, a, b) => ((k === "section" || k === "title") && b.includes("#") ? String(a || "").replace(/\d+/g, "#") : a) === b;
   const inPlace = (place, near) => Object.entries(near).every(([k, v]) => samePlace(k, place[k] || "", v));
   const resolvePath = (root, path, strip) => {
     const { want } = path;

@@ -189,6 +189,12 @@ class Builder(CardFlow):
                 next(a for a in self.actions[0] if a["id"] == aid)["detail"] = "只按和示範一樣的"
             if not self.ask_which(aid):
                 self.ask_actions()
+        elif tag == "heading":
+            if option == "all":
+                extra["beside"].update(dict.fromkeys(extra["doubt"]))
+                with self.session.busy(self):
+                    extra["raw"] = self.samples(extra)
+            self.ask_value(self.value_data(), extra, None)
         elif tag == "save":
             self.save(body.get("values") or {})
         elif tag == "keep":
@@ -662,11 +668,18 @@ class Builder(CardFlow):
                 seen.append(self.web.places_like({**find, "want": found["want"]}, item))
             self.leave_detail()
             seen = [rows for rows in seen if rows]
-            if len(seen) > 1:                              # 每一筆的標題都不同：那是課名、訂單編號，不是「正本、草稿」
-                titles = [mine.get("section", ""), *(rows[0].get("section", "") for rows in seen)]
-                if all(len(rows) == 1 for rows in seen) and len(set(titles)) == len(titles):
-                    mine = {k: v for k, v in mine.items() if k != "section"}
+            fixed = {}
+            for key in ("section", "title") if len(seen) > 1 and all(len(rows) == 1 for rows in seen) else ():
+                texts = [mine.get(key, ""), *(rows[0].get(key, "") for rows in seen)]
+                if len(set(texts)) < len(texts):
+                    continue
+                # 每一筆的標題都不同：那是課名、訂單編號，不是「正本、草稿」。只差數字的，數字以外的字還是要一樣
+                same = {re.sub(r"\d+", "#", t) for t in texts}
+                mine = {k: v for k, v in mine.items() if k != key}
+                if len(same) == 1 and re.search(r"[^\W\d_]", pattern := same.pop()):
+                    fixed[key] = pattern
             near = {k: v for k, v in mine.items() if all(any(r.get(k, "") == v for r in rows) for rows in seen)}
+            mine, near = {**mine, **fixed}, {**near, **fixed}
             places += [r for rows in seen for r in rows]
         find["near"] = mine                                # 還沒回答之前照最嚴的
         differs = [k for k in mine if k not in near]
@@ -693,8 +706,14 @@ class Builder(CardFlow):
 
     def add_pointed(self, kind: str) -> None:
         if kind == "read":
-            self.source_of_value = self.read_source()
-            self.ask_value(self.value_data(), self.source_of_value, None)
+            self.source_of_value = source = self.read_source()
+            if doubt := source.get("doubt"):
+                said = list(dict.fromkeys(t for texts in doubt.values() for t in texts))
+                mine = next(iter(doubt.values()))[0]
+                self.choose("heading", f"這個值上面的標題，每一筆不一定一樣：{'；'.join(f'「{t[:30]}」' for t in said[:4])}。要抓哪些？",
+                            [opt("same", f"只抓標題是「{mine[:30]}」的"), opt("all", "標題不同也抓，每一筆都要")], source)
+                return
+            self.ask_value(self.value_data(), source, None)
             return
         inside = bool(self.detail)
         with self.session.busy(self):
@@ -746,38 +765,68 @@ class Builder(CardFlow):
         if not info["css"]:
             raise UserError("請點要抓的那個字，不要點整列。")
         source = {"css": info["css"], "name": info["name"], "detail": bool(self.detail), "data": None,
-                  "beside": {"label": info["name"] or None, "tag": info["tag"] if info["name"] else None, "section": info["section"], "line": info["line"],
+                  "beside": {"label": info["name"] or None, "tag": info["tag"] if info["name"] else None, "section": info["section"], "title": None, "line": info["line"],
                              "shape": info["shape"] or None}}
         with self.session.busy(self):
             source["raw"] = self.samples(source)
             if source["detail"] and len(self.surveys) > 1:
-                learned = self.learn_beside(info, source["beside"])
+                learned, source["doubt"] = self.learn_beside(info, source["beside"])
                 if learned != source["beside"]:
                     source["beside"] = learned
                     source["raw"] = self.samples(source)
         return source
 
-    def learn_beside(self, info: dict, beside: dict) -> dict:
-        """多看幾筆之後，決定值在哪一列、哪個小標題底下要不要核對。
+    def own_pattern(self, text: str, item: Item) -> str:
+        """標題裡這一筆自己的名稱換成「＊」、數字換成「#」，其餘的字才拿來比：「甲公司 核准」→「＊ 核准」。"""
+        for own in sorted((" ".join(item.raw.get(k, "").split()) for k in self.own_fields()), key=len, reverse=True):
+            if len(own) >= 2:
+                text = text.replace(own, "＊")
+        return re.sub(r"\d+", "#", text)
 
-        每一筆都有的要核對。有些有、有些沒有的也要，那就是那幾筆沒有這個值。每一筆都不同的（訂單 1、訂單 2）是那一筆自己的字，不比。"""
-        out, others = dict(beside), self.surveys[1:]
+    def learn_beside(self, info: dict, beside: dict) -> tuple[dict, dict]:
+        """多看幾筆之後，決定值在哪一列、哪個標題底下要不要核對。回傳要存的，以及要問使用者的 {欄位: 看到的字}。
+
+        每一筆都有的要核對。每一筆都不同的（課名）是那一筆自己的字，不比。有些一樣、有些不一樣的先照最嚴的，再問。"""
+        out, doubt, others = dict(beside), {}, self.surveys[1:]
+        items = self.chosen_items()
         if not beside.get("label"):                        # 沒有名稱：記住每一筆都有的字，順序變了就不能照位置拿
-            common = [w for w in self.surveys[0]["frame"] if all(w in s["frame"] for s in others)]
-            return {**out, "frame": common or None}
-        for key in ("line", "section"):
+            out["frame"] = [w for w in self.surveys[0]["frame"] if all(w in s["frame"] for s in others)] or None
+        for key in ("line", "section", "title"):
             mine, needed = info[f"at_{key}"], beside.get(key) is not None
-            seen = [{p[key] for p in s["places"]} for s in others if s["places"]]
+            seen = [(item, list(dict.fromkeys(p[key] for p in s["places"]))) for item, s in zip(items[1:], others, strict=False) if s["places"]]
             if not mine or not seen:
                 continue
-            if any(mine in texts for texts in seen):
+            if key == "line":
+                everyone = [mine, *(t for _, texts in seen for t in texts)]
+                if any(mine in texts for _, texts in seen):
+                    out[key] = mine
+                elif not needed:
+                    out[key] = None if len(set(everyone)) == len(everyone) else mine
+                continue
+            pattern = self.own_pattern(mine, items[0])
+            fixed = bool(re.search(r"[^\W\d_]", pattern))   # 去掉名稱和數字之後還有字
+            if not fixed and not needed:
+                out[key] = None
+            elif all(mine in texts for _, texts in seen):
                 out[key] = mine
-            elif key == "section" and all(any(re.sub(r"\d+", "#", t) == re.sub(r"\d+", "#", mine) for t in texts) for texts in seen):
-                out[key] = re.sub(r"\d+", "#", mine) if needed else None
+                if not needed and (varies := self.listed(mine, items)):
+                    doubt[key] = varies
+            elif fixed and all(any(self.own_pattern(t, item) == pattern for t in texts) for item, texts in seen):
+                out[key] = pattern
             elif not needed:
-                everyone = [mine, *(t for texts in seen for t in texts)]
+                everyone = [mine, *(t for _, texts in seen for t in texts)]
                 out[key] = None if len(set(everyone)) == len(everyone) else mine
-        return out
+                if out[key]:
+                    doubt[key] = list(dict.fromkeys(everyone))
+        return out, doubt
+
+    def listed(self, text: str, items: list[Item]) -> list[str]:
+        """標題就是清單某一欄的字（公司、狀態），而且別筆的那一欄不一樣：後面幾筆的標題一定會變，先問。"""
+        for key in self.spec.fields:
+            texts = [" ".join(i.raw.get(key, "").split()) for i in items]
+            if texts[0] == text and len(set(texts)) > 1:
+                return list(dict.fromkeys(t for t in texts if t))
+        return []
 
     def samples(self, source: dict) -> list[tuple[str, str | None]]:
         """前三筆各讀一次，使用者才看得出整理得對不對。None 是那一筆找不到。"""

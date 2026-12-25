@@ -295,7 +295,7 @@
 
 - 流程模型：`BatchFlow`（`webrelay`、`id`、`description`、`system`、`start`、`items`、`pick`、`each`、`output`、`run`）。顯示名稱取自資料夾名稱，`flow.yaml` 不含 `name`。
 - `items`：`ItemsSpec`（`from` → Python 屬性 `from_kind`: `page`｜`list`、`row`、`frame`、`fields: dict[str, FieldSpec]`、`more: MoreSpec | None`、`source: ListSource | None`、`url`、`key: list[str]`）。
-- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。只用在 `read`：`label`（旁邊寫的名稱，對不上時改找同名的）、`tag`、`line`（同一欄有好幾列時，第一格寫著什麼的那一列）、`section`（同名的有好幾個時，在哪個小標題底下）、`frame`、`shape`（沒有名稱時，周圍固定的字的順序與位置結構）。對不上就算找不到。
+- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。只用在 `read`：`label`（旁邊寫的名稱，對不上時改找同名的）、`tag`、`line`（同一欄有好幾列時，第一格寫著什麼的那一列）、`section`（同名的有好幾個時，在哪個標題底下）、`title`（那個標題上面的標題；兩者的 `＊` 代表那一筆的名稱、`#` 代表數字）、`frame`、`shape`（沒有名稱時，周圍固定的字的順序與位置結構）。對不上就算找不到。
 - `MoreSpec`：`next`＋`max_pages`，或 `scroll: true`＋`max_items`。
 - `ListSource`：`kind`（`paste`｜`excel`）、`path`（相對流程資料夾）、`sheet`。
 - `pick`：`PickSpec`（`mode`: `all`｜`rules`｜`ask`、`match`: `all`｜`any`、`where: list[Condition]`、`order: OrderSpec | None`、`limit: int | None`、`only_new: OnlyNewSpec | None`）。

@@ -1231,7 +1231,7 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
-        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "frame": v.frame, "shape": v.shape} for k, v in fields.items()}
+        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "title": v.title, "frame": v.frame, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:
             identity = self._row_identity(scope, item)
