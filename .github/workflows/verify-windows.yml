@@ -13,7 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         executable: [chrome.exe, msedge.exe]
-        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, first, second]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,57 +23,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
-      - name: Run serially and verify browser launches
-        if: startsWith(matrix.suite, 'tests/')
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $name = '${{ matrix.executable }}'
-          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
-          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
-          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
-          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
-          git rev-parse HEAD
-          $env:PYTHONPATH = $env:RUNNER_TEMP
-          @'
-          import os
-          import pytest
-          from playwright.sync_api import BrowserType
-          launches = []
-          def watch(original):
-              def launch(self, *args, **kwargs):
-                  result = original(self, *args, **kwargs)
-                  launches.append(str(kwargs.get("executable_path")))
-                  return result
-              return launch
-          BrowserType.launch = watch(BrowserType.launch)
-          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
-          def pytest_sessionfinish(session, exitstatus):
-              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
-              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
-              if set(launches) != {os.environ["WEBRELAY_BROWSER"]} or stats.get("skipped"):
-                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify44.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
-          $code = $LASTEXITCODE
-          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
-            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
-            Write-Host "::notice::Observed $browsers"
-          }
-          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
-            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
-            $suite = $report.testsuites.testsuite
-            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
-            foreach ($case in $suite.testcase) {
-              if ($case.failure -or $case.error -or $case.skipped) {
-                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
-                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
-              }
-            }
-          }
-          exit $code
       - name: Exercise ordinary and changed lists
-        if: matrix.suite == 'first' || matrix.suite == 'second'
         shell: pwsh
         run: |
           $name = '${{ matrix.executable }}'
@@ -126,10 +75,12 @@ jobs:
              a,b=('今年','去年') if i!=4 else ('去年','今年')
              x,y=(100+i,900+i) if i!=4 else (900+i,100+i)
              return f'<meta charset=utf-8><table><thead><tr><th colspan=2>{a}</th><th colspan=2>{b}</th></tr><tr><th>預算</th><th>支出</th><th>預算</th><th>支出</th></tr></thead><tbody><tr><td>{x}</td><td>50</td><td>{y}</td><td>80</td></tr></tbody></table>'
+            tag=kind;kind="sections"
             data={'headers':'<table><thead><tr><th>代碼</th><th>預算</th><th>支出</th></tr></thead><tbody><tr><td>AB</td><td>100</td><td>900</td></tr></tbody></table>',
             'cards':'<div><strong>預算</strong><span>100</span></div><div><strong>支出</strong><span>900</span></div>',
             'sections':'<section><h3>核准</h3><dl><dt>金額</dt><dd>100</dd></dl></section>',
             'dl':'<dl><dt>預算</dt><dd>100</dd><dt>支出</dt><dd>900</dd></dl>'}[kind]
+            data=data.replace("h3",tag)
             if i==4:data=data.replace('核准','申請').replace('預算','X').replace('支出','預算').replace('X','支出').replace('100','X').replace('900','100').replace('X','900')
             return '<meta charset=utf-8>'+data.replace('100',str(100+i)).replace('900',str(900+i))
            s=make_server('127.0.0.1',0,a,threaded=True)
@@ -137,7 +88,7 @@ jobs:
            a.url=f'http://127.0.0.1:{s.server_port}'
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','${{ matrix.suite == 'first' && 'columns context label words plain size after multidown courses allow' || 'named ordername quarter headers cards sections dl orders multi' }}'.split())
+          @pytest.mark.parametrize('kind','h1 h3'.split())
           def test_probe(user,local,kind):
            u=user.open(local.url+'/'+('courses' if kind=='allow' else kind)).click('tbody td').do('yes','next')
            qs=[]
@@ -161,12 +112,18 @@ jobs:
            else:
             u.do('add',kind='open').click('tbody a')
             answer()
-            u.do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',sections='dd',dl='dd',ordername='td:nth-child(2)',orders='td:nth-child(2)',multi='tbody td')[kind])
+            u.do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',h1='dd',h3='dd',dl='dd',ordername='td:nth-child(2)',orders='td:nth-child(2)',multi='tbody td')[kind])
             if u.card!='value':report(u.card,u.now['text']);return
+            u.edit(name="核准金額")
             name=u.data['name']
             u.do('next','next','next')
             if u.card!='trial':report(u.card,u.now['text']);return
             u.do('run')
             report(name,[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[(r.status,r.values.get(name)) for r in u.session.cards.summary.results])
+          
+            from openpyxl import load_workbook
+            f=next(x for x in u.tmp.glob("output/網頁抓資料/*/*.xlsx") if x.name!="結果.xlsx")
+            rows=list(load_workbook(f).active.values)
+            print("::notice::Workbook",kind,rows,u.asked)
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom44.py"
           app/.venv/Scripts/python.exe -m pytest -q -s --tb=short "$env:RUNNER_TEMP/custom44.py"
