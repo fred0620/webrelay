@@ -14,7 +14,6 @@ import re
 import time
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -380,12 +379,20 @@ class Builder(CardFlow):
         good = [k for k in fields if len({i.raw.get(k, "") for i in self.items}) > len(self.items) / 2 and self.spec.fields[k].type == "text"]
         # 每一筆都有字的先，編號（doc-01）放後面；其他照網頁上的順序。不能先挑有連結的：「會簽、催辦」也是連結
         good.sort(key=lambda k: (any(not i.raw.get(k, "").strip() for i in self.items),
-                                 all(re.fullmatch(r"[\w./-]*\d[\w./-]*", i.raw.get(k, "").strip(), re.ASCII) for i in self.items)))
+                                 all(self.is_code(i.raw.get(k, "")) for i in self.items)))
         return good[:1] + [k for k in fields if k not in good[:1]]
 
+    @staticmethod
+    def is_code(text: str) -> bool:
+        return bool(re.fullmatch(r"[\w./-]*\d[\w./-]*", text.strip(), re.ASCII))
+
     def own_fields(self, clicked: str | None = None) -> list[str]:
-        """哪些欄位的字是每一筆專屬的：名稱，以及點的連結自己那一欄（公告的主旨）。認按鈕時先去掉，不同筆才比得出是同一種。"""
-        return [k for k in dict.fromkeys([self.name_fields()[0], clicked]) if k and len({i.raw.get(k, "") for i in self.items}) > len(self.items) / 2]
+        """哪些欄位的字是每一筆專屬的：名稱、編號（doc-01），以及點的連結自己那一欄（公告的主旨）。
+        認按鈕時先去掉，不同筆才比得出是同一種。其他欄位不去，裡面可能是動作或「正本、草稿」。"""
+        names = self.name_fields()
+        texts = {k: [i.raw.get(k, "") for i in self.items] for k in self.spec.fields}
+        codes = [k for k in names if len(set(texts[k])) == len(self.items) and all(self.is_code(t) for t in texts[k])]
+        return [k for k in dict.fromkeys([names[0], *codes, clicked]) if k and len(set(texts[k])) > len(self.items) / 2]
 
     def name_of(self, item: Item) -> str:
         return next((text for k in self.name_fields() if (text := " ".join(item.raw.get(k, "").split()))), item.key_values[0] if item.key_values else "")[:80]
@@ -655,13 +662,22 @@ class Builder(CardFlow):
                 seen.append(self.web.places_like({**find, "want": found["want"]}, item))
             self.leave_detail()
             seen = [rows for rows in seen if rows]
+            if len(seen) > 1:                              # 每一筆的標題都不同：那是課名、訂單編號，不是「正本、草稿」
+                titles = [mine.get("section", ""), *(rows[0].get("section", "") for rows in seen)]
+                if all(len(rows) == 1 for rows in seen) and len(set(titles)) == len(titles):
+                    mine = {k: v for k, v in mine.items() if k != "section"}
             near = {k: v for k, v in mine.items() if all(any(r.get(k, "") == v for r in rows) for rows in seen)}
             places += [r for rows in seen for r in rows]
         find["near"] = mine                                # 還沒回答之前照最嚴的
         differs = [k for k in mine if k not in near]
         if not differs:
             return
-        said = list(dict.fromkeys("、".join(p.get(k) or "（沒有字）" for k in differs) for p in places))
+
+        def words(place: dict) -> str:
+            texts = [f"第 {v.split('/')[0]} 格" if k == "slot" else v for k in differs if (v := place.get(k))]
+            return "、".join(dict.fromkeys(texts)) or "（沒有字）"
+
+        said = list(dict.fromkeys(words(p) for p in places))
         self.asks.append((f"同樣的按鈕，每一筆在的欄位或旁邊寫的不一樣：{'；'.join(f'「{t[:30]}」' for t in said[:4])}。要按哪些？", [
             (f"只按「{said[0][:30]}」的", {"near": mine}), ("這幾種都算，每一筆都按", {"near": near})]))
 
@@ -734,23 +750,48 @@ class Builder(CardFlow):
                              "shape": info["shape"] or None}}
         with self.session.busy(self):
             source["raw"] = self.samples(source)
-            sections = {section for _, _, section in self.sampled if section}
-            if info["name"] and len(self.sampled) > 1 and len(sections) == 1 and all(section for _, _, section in self.sampled):
-                source["beside"]["section"] = sections.pop()      # 每一筆都在同一個小標題底下：之後在別的標題底下的不算
+            if source["detail"] and len(self.surveys) > 1:
+                learned = self.learn_beside(info, source["beside"])
+                if learned != source["beside"]:
+                    source["beside"] = learned
+                    source["raw"] = self.samples(source)
         return source
+
+    def learn_beside(self, info: dict, beside: dict) -> dict:
+        """多看幾筆之後，決定值在哪一列、哪個小標題底下要不要核對。
+
+        每一筆都有的要核對。有些有、有些沒有的也要，那就是那幾筆沒有這個值。每一筆都不同的（訂單 1、訂單 2）是那一筆自己的字，不比。"""
+        out, others = dict(beside), self.surveys[1:]
+        if not beside.get("label"):                        # 沒有名稱：記住每一筆都有的字，順序變了就不能照位置拿
+            common = [w for w in self.surveys[0]["frame"] if all(w in s["frame"] for s in others)]
+            return {**out, "frame": common or None}
+        for key in ("line", "section"):
+            mine, needed = info[f"at_{key}"], beside.get(key) is not None
+            seen = [{p[key] for p in s["places"]} for s in others if s["places"]]
+            if not mine or not seen:
+                continue
+            if any(mine in texts for texts in seen):
+                out[key] = mine
+            elif key == "section" and all(any(re.sub(r"\d+", "#", t) == re.sub(r"\d+", "#", mine) for t in texts) for texts in seen):
+                out[key] = re.sub(r"\d+", "#", mine) if needed else None
+            elif not needed:
+                everyone = [mine, *(t for texts in seen for t in texts)]
+                out[key] = None if len(set(everyone)) == len(everyone) else mine
+        return out
 
     def samples(self, source: dict) -> list[tuple[str, str | None]]:
         """前三筆各讀一次，使用者才看得出整理得對不對。None 是那一筆找不到。"""
         spec = FieldSpec(css=source["css"], **source["beside"])
-        field = {"值": spec, "標題": replace(spec, attr="@section")}
-        found, self.sampled = self.open_action(), []
+        found, out, self.surveys = self.open_action(), [], []
         for item in self.chosen_items()[:3]:
             if source["detail"]:
                 self.open_item(item, found[1])
-            read = self.web.read_fields(field, on_detail=source["detail"], item=None if source["detail"] else item)
-            self.sampled.append((self.name_of(item), read.get("值"), read.get("標題")))
+            read = self.web.read_fields({"值": spec}, on_detail=source["detail"], item=None if source["detail"] else item)
+            out.append((self.name_of(item), read.get("值")))
+            if source["detail"]:
+                self.surveys.append(self.web.survey(spec))
         self.leave_detail()
-        return [(name, value) for name, value, _ in self.sampled]
+        return out
 
     def value_data(self) -> dict:
         used = {*self.spec.fields, *(s["data"]["name"] for s in self.specs.values() if isinstance(s, dict) and s["data"]), GROUP_FIELD, *FILE_VARS}

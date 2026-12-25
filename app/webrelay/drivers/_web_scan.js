@@ -1440,9 +1440,14 @@
   }
   // 回 {el} 或 {count}：0 個是找不到，2 個以上是分不出要哪一個。絕不改用同位置的另一個。
   // 按鈕在哪裡（欄名、列名、緊鄰的字、小標題）。專屬的字與數字先去掉，才比得出是同一種地方
+  // 大小、日期、次數、編號每一筆本來就不同，不算；「第1季」「2023年」這種會改變意思，要留著
+  const SHIFTY = [/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, /\d{2,4}\s*[-/.年]\s*\d{1,2}\s*([-/.月]\s*\d{1,2}\s*日?)?/g, /\d{1,2}:\d{2}(:\d{2})?/g,
+    /[(（]\s*[\d,]+\s*[)）]/g, /[\d,.]+\s*(次|筆|頁|人|個|元|份|%|％)/g, /^\s*#?\d+\s*[.、)]?\s*$/];
+  const steady = (text, strip) => squash(cut(squash(SHIFTY.reduce((t, r) => t.replace(r, " "), text)), strip).replace(/[\s:：()（）|｜,，、.。·-]+/g, " "));
   const placeText = (el, row, strip) => Object.fromEntries(Object.entries(window.__webrelayCollect.placeOf(el, row))
-    .map(([k, v]) => [k, fixedText(cut(squash(v), strip))]));
-  const inPlace = (place, near) => Object.entries(near).every(([k, v]) => place[k] === v);
+    .map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
+  const samePlace = (k, a, b) => a === b || (k === "slot" && a.split("/")[1] !== b.split("/")[1]);
+  const inPlace = (place, near) => Object.entries(near).every(([k, v]) => samePlace(k, place[k] || "", v));
   const resolvePath = (root, path, strip) => {
     const { want } = path;
     if (!want) return { el: follow(root, path.parts) };
@@ -1480,7 +1485,7 @@
     const others = peers.map(([box, own]) => candidatesOf(box, path.want, own).map((x) => placeText(x, row && box, own))).filter((x) => x.length);
     const keys = Object.keys(mine).filter((k) => mine[k] || others.some((list) => list.some((x) => x[k])));
     const all = Object.fromEntries(keys.map((k) => [k, mine[k]]));
-    const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => x[k] === mine[k]))).map((k) => [k, mine[k]]));
+    const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => samePlace(k, x[k], mine[k])))).map((k) => [k, mine[k]]));
     const hits = candidatesOf(row || document.body, path.want, strip);
     const here = hits.filter((x) => inPlace(placeText(x, row, strip), all));
     const known = !others.length || others.some((list) => list.some((x) => inPlace(x, all)));

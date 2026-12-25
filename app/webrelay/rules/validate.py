@@ -28,7 +28,7 @@ START_KEYS = frozenset({"url"})
 ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts", "group", "examples"})
 GROUP_KEYS = frozenset({"css", "name", "before"})
 EXAMPLES_KEYS = frozenset({"wanted", "unwanted", "chosen"})
-FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "tag", "line", "section", "shape"})
+FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "tag", "line", "section", "frame", "shape"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
 MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
 SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
@@ -179,6 +179,8 @@ class _Validator:
         for key in ("label", "tag", "line", "section", "shape"):
             if spec.get(key) is not None and not isinstance(spec[key], str):
                 self.add(f"{path}.{key}", f"{key} 必須是文字")
+        if spec.get("frame") is not None and not (isinstance(spec["frame"], list) and all(isinstance(x, str) for x in spec["frame"])):
+            self.add(f"{path}.frame", "frame 必須是文字清單")
         if isinstance(spec.get("tag"), str) and not re.fullmatch(r"[a-z][a-z0-9-]*", spec["tag"]):
             self.add(f"{path}.tag", "tag 必須是標籤名稱，例如 td")
         f_type = spec.get("type", "text")
@@ -561,7 +563,7 @@ class _Validator:
         lists = ("words", "signs", "classes")
         rules = find.get("choose", []) if isinstance(find, dict) else None
         near = find.get("near", {}) if isinstance(find, dict) else None
-        ok = (isinstance(near, dict) and all(k in ("column", "line", "before", "section") and isinstance(v, str) for k, v in near.items())
+        ok = (isinstance(near, dict) and all(k in ("column", "line", "before", "after", "section", "slot") and isinstance(v, str) for k, v in near.items())
               and isinstance(want, dict) and isinstance(want.get("tag"), str) and re.fullmatch(r"[a-z][a-z0-9-]*", want["tag"])
               and isinstance(want.get("text"), str) and isinstance(want.get("file"), bool)
               and all(isinstance(want.get(k), list) and all(isinstance(x, str) for x in want[k]) for k in lists)

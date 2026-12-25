@@ -770,6 +770,12 @@ class WebCollectDriver:
         self._inject(frame)
         return frame.evaluate(SCAN_JS, {"mode": "targetPath", "ref": ref, "row": row, "strip": strips[0] if strips else [], "strips": strips})
 
+    def survey(self, field: FieldSpec) -> dict[str, Any]:
+        """打開的這一頁上，同名的值各在哪一列、哪個小標題底下（places），以及周圍固定的字（frame）。"""
+        scope = self._target_frame(self._active_page(True), self._result_frame)
+        self._inject(scope)
+        return _eval_json(scope, "spec => window.__webrelayCollect.surveyValue(spec, document)", {"css": field.css, "label": field.label, "tag": field.tag})
+
     def places_like(self, find: dict[str, Any], item: Item) -> list[dict[str, str]]:
         """打開的這一頁上，和示範同一種的按鈕各在哪裡。"""
         scope = self._target_frame(self._active_page(True), self._result_frame)
@@ -1225,7 +1231,7 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
-        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "shape": v.shape} for k, v in fields.items()}
+        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "frame": v.frame, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:
             identity = self._row_identity(scope, item)
