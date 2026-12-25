@@ -13,17 +13,166 @@ jobs:
       fail-fast: false
       matrix:
         executable: [chrome.exe, msedge.exe]
+        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, first, second, approval, tests/test_headings.py]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8390389a3b76f134f8f1e73b820d0e014772c742
+          ref: bb0b375e6a9928f72af474a15273804910aa7500
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
+      - name: Run serially and verify browser launches
+        if: startsWith(matrix.suite, 'tests/')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $name = '${{ matrix.executable }}'
+          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
+          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
+          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
+          git rev-parse HEAD
+          $env:PYTHONPATH = $env:RUNNER_TEMP
+          @'
+          import os
+          import pytest
+          from playwright.sync_api import BrowserType
+          launches = []
+          def watch(original):
+              def launch(self, *args, **kwargs):
+                  result = original(self, *args, **kwargs)
+                  launches.append(str(kwargs.get("executable_path")))
+                  return result
+              return launch
+          BrowserType.launch = watch(BrowserType.launch)
+          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
+          def pytest_sessionfinish(session, exitstatus):
+              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
+              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
+              if set(launches) != (set() if "${{ matrix.suite }}" == "tests/test_headings.py" else {os.environ["WEBRELAY_BROWSER"]}) or stats.get("skipped"):
+                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify44.py"
+          app/.venv/Scripts/python.exe -m pytest -p verify44 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
+            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
+            Write-Host "::notice::Observed $browsers"
+          }
+          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
+            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
+            $suite = $report.testsuites.testsuite
+            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
+            foreach ($case in $suite.testcase) {
+              if ($case.failure -or $case.error -or $case.skipped) {
+                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
+                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
+              }
+            }
+          }
+          exit $code
       - name: Exercise ordinary and changed lists
+        if: matrix.suite == 'first' || matrix.suite == 'second'
+        shell: pwsh
+        run: |
+          $name = '${{ matrix.executable }}'
+          $env:WEBRELAY_BROWSER = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONPATH = "$PWD/app;$PWD/tests;$PWD/scripts"
+          @'
+          from test_collect_session import user,rows_of
+          import pytest,threading
+          from flask import Flask
+          from werkzeug.serving import make_server
+          @pytest.fixture
+          def local():
+           a=Flask('probes')
+           a.hits=[]
+           @a.get('/f/<name>')
+           def download(name):
+            a.hits.append(name)
+            return b'%PDF-1.4 demo'+name.encode(),200,{'Content-Disposition':'attachment; filename='+name,'Content-Type':'application/pdf'}
+           @a.get('/<kind>')
+           def listing(kind):
+            def line(i,n):
+             wrong=i==2
+             f='old' if wrong and kind not in ('plain','size','quarter') else 'new'
+             link=f'<a href="/f/{f}{i}.pdf" download>下載</a>'
+             cells='<td><a href="/details/'+kind+'/'+str(i)+'">詳細</a></td>'
+             if kind=='columns': cells='<td></td><td>'+link+'</td>' if wrong else '<td>'+link+'</td><td></td>'
+             if kind=='context':cells='<td>'+('草稿' if wrong else '正本')+' '+link+'</td>'
+             if kind=='label':cells='<td>'+link.replace(' download',' aria-label="'+('下載草稿' if wrong else '下載正本')+'" download')+'</td>'
+             if kind=='words':cells='<td>'+link.replace('下載','下載草稿' if wrong else '下載正本')+'</td>'
+             if kind in ['plain','size','after','multidown']:
+              if kind=='plain':cells='<td>'+link+'</td>'
+              if kind=='size':cells=f'<td><span>{i}.2 MB</span> '+link+'</td>'
+              if kind=='after':cells='<td>'+link+(' 草稿' if wrong else ' 正本')+'</td>'
+              if kind=='multidown':cells='<td></td><td>'+link+'</td>' if wrong else '<td>'+link+'</td><td></td>'
+             if kind=='quarter':cells='<td>'+('第2季' if wrong else '第1季')+' '+link+'</td>'
+             if kind=='named':n=['國文','英文','物理','化學'][i-1]
+             if kind=='ordername':n=['星河','旭日','新光','大同'][i-1]
+             return f'<tr><td>{n}</td><td>2026-02-0{i}</td>{cells}</tr>'
+            if kind=='multidown':return '<meta charset=utf-8><h1>案件</h1><table><thead><tr><th rowspan=2>名稱</th><th rowspan=2>日期</th><th>正本</th><th>草稿</th></tr><tr><th>PDF</th><th>PDF</th></tr></thead><tbody>'+''.join(line(i,n) for i,n in enumerate(['東區','西區','北區','南區'],1))+'</tbody></table>'
+            return '<meta charset=utf-8><h1>案件</h1><table><thead><tr><th>名稱</th><th>日期</th>'+('<th>正本</th><th>草稿</th>' if kind=='columns' else '<th>操作</th>')+'</tr></thead><tbody>'+''.join(line(i,n) for i,n in enumerate(['東區','西區','北區','南區'],1))+'</tbody></table>'
+           @a.get('/details/<kind>/<int:i>')
+           def detail(kind,i):
+            if kind=='ordername':return f'<meta charset=utf-8><h1>{["星河","旭日","新光","大同"][i-1]}</h1><table><tr><th>類型</th><th>金額</th></tr><tr><td>未稅</td><td>{100+i}</td></tr><tr><td>含稅</td><td>{900+i}</td></tr></table>'
+            if kind in ('named','courses'):return f'<meta charset=utf-8><h1>課程{["國文","英文","物理","化學"][i-1]}</h1><a href="/f/lesson{i}.pdf" download>下載講義</a>'
+            if kind=='orders':return f'<meta charset=utf-8><h1>訂單 {i}</h1><table><tr><th>類型</th><th>金額</th></tr><tr><td>未稅</td><td>{100+i}</td></tr><tr><td>含稅</td><td>{900+i}</td></tr></table>'
+            if kind=='multi':
+             a,b=('今年','去年') if i!=4 else ('去年','今年')
+             x,y=(100+i,900+i) if i!=4 else (900+i,100+i)
+             return f'<meta charset=utf-8><table><thead><tr><th colspan=2>{a}</th><th colspan=2>{b}</th></tr><tr><th>預算</th><th>支出</th><th>預算</th><th>支出</th></tr></thead><tbody><tr><td>{x}</td><td>50</td><td>{y}</td><td>80</td></tr></tbody></table>'
+            data={'headers':'<table><thead><tr><th>代碼</th><th>預算</th><th>支出</th></tr></thead><tbody><tr><td>AB</td><td>100</td><td>900</td></tr></tbody></table>',
+            'cards':'<div><strong>預算</strong><span>100</span></div><div><strong>支出</strong><span>900</span></div>',
+            'sections':'<section><h3>核准</h3><dl><dt>金額</dt><dd>100</dd></dl></section>',
+            'dl':'<dl><dt>預算</dt><dd>100</dd><dt>支出</dt><dd>900</dd></dl>'}[kind]
+            if i==4:data=data.replace('核准','申請').replace('預算','X').replace('支出','預算').replace('X','支出').replace('100','X').replace('900','100').replace('X','900')
+            return '<meta charset=utf-8>'+data.replace('100',str(100+i)).replace('900',str(900+i))
+           s=make_server('127.0.0.1',0,a,threaded=True)
+           threading.Thread(target=s.serve_forever,daemon=True).start()
+           a.url=f'http://127.0.0.1:{s.server_port}'
+           yield a
+           s.shutdown()
+          @pytest.mark.parametrize('kind','${{ matrix.suite == 'first' && 'columns context label words plain size after multidown courses allow' || 'named ordername quarter headers cards sections dl orders multi' }}'.split())
+          def test_probe(user,local,kind):
+           u=user.open(local.url+'/'+('courses' if kind=='allow' else kind)).click('tbody td').do('yes','next')
+           qs=[]
+           def answer():
+            while u.card=='choices' and len(qs)<4:
+             qs.append(u.now['text'])
+             u.do(u.now['options'][-1 if kind=='allow' else 0]['id'])
+           def report(*args):
+            print()
+            print('::notice::',kind,*args,qs,u.asked)
+           if kind in ['columns','context','label','words','plain','size','after','multidown','allow','courses','named','quarter']:
+            if kind in ('allow','courses','named'):
+             u.do('add',kind='open').click('tbody a')
+             answer()
+            u.do('add',kind='download').click('a' if kind in ('allow','courses','named') else 'tbody a')
+            answer()
+            if u.card!='actions':report(u.card,u.now['text']);return
+            local.hits.clear()
+            u.do('next','next')
+            report(rows_of(u),local.hits)
+           else:
+            u.do('add',kind='open').click('tbody a')
+            answer()
+            u.do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',sections='dd',dl='dd',ordername='td:nth-child(2)',orders='td:nth-child(2)',multi='tbody td')[kind])
+            answer()
+            if u.card!='value':report(u.card,u.now['text']);return
+            name=u.data['name']
+            u.do('next','next','next')
+            if u.card!='trial':report(u.card,u.now['text']);return
+            u.do('run')
+            report(name,[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[(r.status,r.values.get(name)) for r in u.session.cards.summary.results])
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom44.py"
+          app/.venv/Scripts/python.exe -m pytest -q -s --tb=short "$env:RUNNER_TEMP/custom44.py"
+      - name: Compare h1 and h3 and check Excel
+        if: matrix.suite == 'approval'
         shell: pwsh
         run: |
           $name = '${{ matrix.executable }}'
@@ -113,6 +262,7 @@ jobs:
             u.do('add',kind='open').click('tbody a')
             answer()
             u.do('add',kind='read').click(dict(headers='tbody td:nth-child(2)',cards='span',h1='dd',h3='dd',dl='dd',ordername='td:nth-child(2)',orders='td:nth-child(2)',multi='tbody td')[kind])
+            answer()
             if u.card!='value':report(u.card,u.now['text']);return
             u.edit(name="核准金額")
             name=u.data['name']
