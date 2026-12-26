@@ -116,7 +116,7 @@ def test_a33(tmp_path):
     assert "A_報名3_3_1_x.pdf" not in calls
     for file in ["items", "plan"]:
         records = [json.loads(line) for line in (tmp_path / f"one/{file}.jsonl").read_text().splitlines()]
-        assert any(r["path"] == ["a", "報名1", "檔名1"] for r in records)
+        assert any(r["path"] == ["A", "報名1", "檔名1"] for r in records)
     retry = Site(tmp_path, reports=4)
     result = _run_steps(retry, tmp_path, _steps(FAKE), run="retry",
                         rerun_failed_from=tmp_path / "one/items.jsonl")
@@ -501,7 +501,7 @@ def test_progress_at_start_of_each_parent(tmp_path, monkeypatch):
             yield from super().collect_detail(spec, **kw)
     starts = []
     _run_steps(Observed(tmp_path), tmp_path, _steps(FAKE), "AB")
-    assert starts == [["a"], ["b"]]
+    assert starts == [["A"], ["B"]]
 
 
 def test_when_only_selector_is_stale(collector, query_site, tmp_path):

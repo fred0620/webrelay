@@ -304,7 +304,7 @@ class CardFlow:
         self.finish(card)
         if name == "adjust":                             # 結果都在清單裡，要改從清單再按一次「進階調整」
             self.replace(card)
-        if "before" in card and (name, option) not in (("list", "more"), ("list", "adjust")):
+        if "before" in card and (name, option) not in (("list", "more"), ("list", "adjust"), ("list", "paged")):
             self.confirmed(card, option)                 # 改的是前面的卡片，或正在重新確認
             return None
         self.state("running")

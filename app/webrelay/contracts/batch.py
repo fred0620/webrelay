@@ -118,6 +118,7 @@ class FieldSpec:
 class MoreSpec:
     """分頁或往下捲動載入更多。"""
     next: str | None = None
+    text: str | None = None            # 按鈕寫什麼（「下一頁」）。有它就認字，next 只說是哪一種標籤
     max_pages: int | None = None
     scroll: bool = False
     max_items: int | None = None
@@ -125,12 +126,13 @@ class MoreSpec:
     def to_dict(self) -> dict[str, Any]:
         if self.scroll:
             return _clean_dict({"scroll": True, "max_items": self.max_items})
-        return _clean_dict({"next": self.next, "max_pages": self.max_pages})
+        return _clean_dict({"next": self.next, "text": self.text, "max_pages": self.max_pages})
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MoreSpec":
         return cls(
             next=data.get("next"),
+            text=data.get("text"),
             max_pages=data.get("max_pages"),
             scroll=bool(data.get("scroll", False)),
             max_items=data.get("max_items"),

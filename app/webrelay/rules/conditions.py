@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -39,7 +40,8 @@ def key_hash(key_text: str) -> str:
 
 def build_key_text(key_values: list[Any]) -> str:
     """將複合 key 轉為穩定文字；全部空白時回空字串（視為 undecided）。"""
-    parts = [normalize_text(v) for v in key_values]
+    # 保留大小寫：網址與代碼的 A01、a01 可以是兩筆。做過的紀錄（key_hash）仍不分大小寫，舊紀錄才認得
+    parts = [unicodedata.normalize("NFKC", "" if v is None else str(v)).strip() for v in key_values]
     if not parts or all(p == "" for p in parts):
         return ""
     return "\x1f".join(parts)
