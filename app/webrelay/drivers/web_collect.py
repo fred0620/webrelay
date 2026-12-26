@@ -287,6 +287,14 @@ class WebCollectDriver:
     def _inject(self, scope: Any) -> None:
         inject_collect(scope)
 
+    @staticmethod
+    def _reloaded(scope) -> bool:
+        """按了下一頁之後，已經是重新載入好的網頁（不是還停在舊的）。"""
+        try:
+            return scope.evaluate("!window.__webrelayBeforeNext && document.readyState === 'complete'")
+        except Exception:  # noqa: BLE001 正在換頁
+            return False
+
     def _row_identity(self, scope, item):
         spec = self._spec
         key = self._row_key(item.raw, spec)
@@ -792,11 +800,47 @@ class WebCollectDriver:
     def title(self) -> str:
         return self._web.page.title()[:120]
 
-    def has_next_page(self) -> bool:
-        """清單頁上有沒有還能按的「下一頁」。"""
-        return bool(self._web.page.evaluate("""() => [...document.querySelectorAll("a,button")].some((el) =>
-            /^(下一頁|下頁|next|next page|›|»|>)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim())
-            && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getClientRects().length)"""))
+    def next_control(self, spec: ItemsSpec, ref: str | None = None) -> dict[str, Any] | None:
+        """清單的「下一頁」怎麼認：{next, text}。ref 是使用者指的；沒有就找常見的寫法，找不到回 None。"""
+        scope = self._target_frame(self.page, spec.frame)
+        if ref:
+            scope, _ = self._web._frame_for_ref(ref)
+        self._inject(scope)
+        found = _eval_json(scope, "args => window.__webrelayCollect.findNextControl(args)", [spec.row or "", ref])
+        if found.get("problem"):
+            raise DriverError(found["problem"])
+        return found if found.get("text") else None
+
+    def grows(self, spec: ItemsSpec) -> bool:
+        """往下捲會不會再多出幾筆。看完捲回最上面。"""
+        scope = self._target_frame(self.page, spec.frame)
+        before = {self._row_key(r, spec) for r in self.rows_now(spec)}
+        if not _eval_json(scope, "sel => window.__webrelayCollect.scrollEnd(sel)", spec.row or "").get("can"):
+            return False
+        more, deadline = False, time.monotonic() + 1.5
+        while not more and time.monotonic() < deadline:
+            self._check_stop()
+            self._list_page.wait_for_timeout(120)
+            more = bool({self._row_key(r, spec) for r in self.rows_now(spec)} - before)
+        _eval_json(scope, "sel => window.__webrelayCollect.scrollEnd(sel, true)", spec.row or "")
+        self._list_page.wait_for_timeout(120)
+        return more
+
+    def rows_now(self, spec: ItemsSpec) -> list[dict[str, str]]:
+        """網頁上現在看得到的列，照順序。"""
+        return [row for batch in self._collect_page_batches(self._target_frame(self.page, spec.frame), spec, 1) for row in batch.rows]
+
+    def show_row(self, item: Item) -> None:
+        """清單有好幾頁：翻到這一筆所在的那一頁。"""
+        self._row_identity(self._target_frame(self._active_page(False), self._last_frame_sel), item)
+
+    def position(self) -> dict[str, Any]:
+        """剛收集好的清單：每一筆在哪一頁。執行別的流程之後用 reposition 放回來，不用整份重讀。"""
+        return {k: getattr(self, k) for k in ("_spec", "_keys", "_locations", "_first_url", "_last_row_sel", "_last_frame_sel")}
+
+    def reposition(self, saved: dict[str, Any]) -> None:
+        for name, value in saved.items():
+            setattr(self, name, value)
 
     def choices(self, wanted: list[str], unwanted: list[str] | None = None) -> list[ItemSet]:
         """點到的元素（ref）可能是哪幾種清單，最可能的在前面。"""
@@ -983,12 +1027,20 @@ class WebCollectDriver:
         # more.next 分頁模式
         max_pages = more.max_pages
         seen_pages = set()
+        shown: list[dict[str, str]] = []
         for page_no in count(1):
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
             signature = tuple(tuple(row.items()) for batch in batches for row in batch.rows)
             if signature in seen_pages:
                 return
             seen_pages.add(signature)
+            # 「載入更多」是接在後面：前面那些已經給過了，只留多出來的
+            now = [row for batch in batches for row in batch.rows]
+            again = len(shown) if shown and now[:len(shown)] == shown else 0
+            shown = now
+            for batch in batches:
+                gone = min(again, len(batch.rows))
+                batch.rows, again = batch.rows[gone:], again - gone
             if page_no == max_pages and batches:
                 batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
             yield from batches
@@ -1000,11 +1052,11 @@ class WebCollectDriver:
             return [r for batch in self._collect_page_batches(scope, spec, page_no) for r in batch.rows]
 
         before = rows()
-        result = _eval_json(scope, "sel => window.__webrelayCollect.clickNextControl(sel)", spec.more.next)
+        result = _eval_json(scope, "args => window.__webrelayCollect.clickNextControl(...args)", [spec.more.next, spec.more.text, spec.row])
         if result.get("status") != "clicked":
             return False
         deadline = time.monotonic() + PAGE_TIMEOUT
-        last = None
+        last = same = None
         while True:
             if time.monotonic() >= deadline:
                 reason = f"第 {page_no} 頁沒有載入完成"
@@ -1022,6 +1074,10 @@ class WebCollectDriver:
             except Exception:  # 換頁期間，不能把舊的穩定時間算進來
                 last = None
                 continue
+            if current and current == before and self._reloaded(scope):      # 最後一頁的「下一頁」連回自己
+                same = same or time.monotonic()
+                if time.monotonic() - same >= 1:
+                    return False
             if not current or current == before:
                 last = None
             elif current != last:

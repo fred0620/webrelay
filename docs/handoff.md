@@ -2,6 +2,14 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
+## 0.5.0 6b1 好幾頁的清單、貼上的清單（`feat/collect-pages-ui`）
+
+- 規格在 §3.1「As built in 6b1」。原本的 6b 太大，拆成 6b1～6b4，內容見規格 §7；下一個是 6b2（先操作幾步、在網頁上輸入代碼、示範一筆）。
+- 「下一頁」認字不認位置：`more` 多了 `text`，程式在 `_web_collect.js` 的「下一頁」那一段。發現認不出或按錯的寫法，加在 `tests/test_collect_pages.py` 的 `site`。
+- 好幾頁的清單：驅動記得每一筆在哪一頁（`position`／`reposition`），試做之後不用整份重讀。在清單那一列示範按鈕時，比的是現在網頁上的列（`rows_now`），不是全部的項目。
+- 貼上的清單：分欄位、找網址樣板在 `rules/pasted.py`（純文字，不碰網頁）。清單內容目前不會跟流程一起存，執行畫面（6c）要再請使用者貼。
+- 測試：`tests/test_pasted.py`、`tests/test_collect_pages.py`、`tests/ui/test_collect_real.py`。
+
 ## 0.5.0 6a 真的引擎：一個網頁上的清單（`feat/collect-ui`）
 
 - PR 6 分成 6a、6b、6c，內容見規格 §7。6a 走得完：開網頁或選分頁 → 點一筆 → 確認清單 → 條件 → 點進去／下載／抓值 → 試做 → 全部執行或存起來。首頁還沒有入口。
@@ -10,7 +18,7 @@
 - 自己試：啟動工具後，在側邊欄的主控台執行下面 5d 那段 `fetch(…{"kind":"collect"}…)`。測試場網址是 `http://127.0.0.1:<埠>/demo/02-list.html`。
 - 測試：`tests/test_collect_session.py`（引擎＋真的瀏覽器）、`tests/ui/test_collect_real.py`（再加上真的側邊欄與服務）。截圖 `tests/ui/screens/real-*.png`。
 - 按哪個按鈕、抓哪個值都不靠位置：流程檔的 `find`、`label`、`tag`、`line`、`section`、`title`、`frame`、`shape`，見規格「As built in 6a」。做錯的案例都在 `tests/test_collect_session.py` 的 `site`，發現新的就加在那裡。
-- 還沒做：清單有好幾頁（看到「下一頁」會先說明）、規則編輯、樣板、草稿、執行中的完整畫面。停止時已經設定的內容不會保留。
+- 還沒做：規則編輯、樣板、草稿、執行中的完整畫面。停止時已經設定的內容不會保留。
 
 ## 0.5.0 5d 對話裡的卡片（`feat/collect-conversation`，[PR #43](https://github.com/fred0620/webrelay/pull/43) 已合併）
 

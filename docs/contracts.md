@@ -223,18 +223,18 @@
 
 | `card` | 欄位 |
 |---|---|
-| `where` | `from`（`page`／`list`）；網頁：`tabs: [{id, title, host}]`、`tab`（分頁的 id，或 `url`＝自己貼）、`url`；清單：`text`、`count`、`first: [文字]`、`whole`（貼的就是完整網址，不用再問怎麼到）、`how`（`url`／`type`）、`examples: [網址, 網址]`、`template`、`previews: [網址]` |
+| `where` | `from`（`page`／`list`）；網頁：`tabs: [{id, title, host}]`、`tab`（分頁的 id，或 `url`＝自己貼）、`url`；清單：`text`、`count`、`first: [文字]`、`whole`（貼的就是完整網址，不用再問怎麼到）、`how`（`url`／`type`）、`examples: [網址, 網址]`、`template`、`previews: [網址]`、`hosts: [網站]`（貼的是完整網址時，會打開哪些網站；按「下一步」就是同意）、`note`（例如有幾筆重複） |
 | `before` | `choice`（`no`／`record`，還沒答是 null） |
 | `steps` | `recording`、`hint?`（操作時的說明）、`note?`（例如已換成另一筆示範）、`dropped`、`columns: [欄位名稱]`、`steps: [{id, text, where: once／each, value?, source?: fixed／ask／column, column?, optional?}]`。先操作一次與示範一筆都用這張 |
-| `list` | `label`、`choices`（各有 `sample: [文字]`）、`chosen` |
+| `list` | `label`、`choices`（各有 `sample: [文字]`）、`chosen`、`pages?: {value: one／next／scroll, options}`（清單有幾頁；`next` 只有知道下一頁按鈕時才列出來） |
 | `adjust` | `taken`、`choices`、`chosen`、`rules: [{id, label, value, options}]`、`items: [{id, text, state: same／added／removed}]`、`count` |
-| `pick` | `mode`（`all`／`where`／`ask`）、`fields: [{name, ops: options}]`、`where: [{id, field, op, value}]`、`counts: {in, out, unknown}`、`items: [{id, text, meta?, state: in／out／unknown, checked?}]`；能記住做過哪些時才有 `only_new`，以及 `note`、`retry_failed`、`identify: {value, options, note}`、`history`（做過幾筆） |
+| `pick` | `mode`（`all`／`where`／`ask`）、`fields: [{name, ops: options}]`、`where: [{id, field, op, value}]`、`counts: {in, out, unknown}`、`items: [{id, text, meta?, state: in／out／unknown, checked?}]`；能記住做過哪些時才有 `only_new`，以及 `note`、`retry_failed`、`identify: {value, options, note}`、`history`（做過幾筆）；清單只先讀了前幾頁時有 `partial: 文字` |
 | `actions` | `item`、`actions: [{id, kind, title, detail?, when?, optional?, inner?}]`、`add: choices`、`more: choices`、`suggest?: {id, text, yes?}` |
 | `value` | `name`、`clean: [{id, op, label, arg?}]`、`ops: [{value, label, arg?}]`（有 `arg` 的要填字，值是預設）、`preview: [[項目, 原本, 結果]]` |
 | `output` | `filename`（沒有下載時是 null）、`filename_preview`、`vars: ["{公司}"]`、`sheets: [{id, name, on, columns: [{id, name, on, from?}]}]`、`template` |
 | `trial` | `rows: [{text, depth, status: ok／partial／failed／skipped／running, detail?}]`、`notes: [文字]`、`estimate` |
 
-引擎還做不到的選項不要列出來，前端就不會顯示：`where` 的 `sources?: ["page"]`、`pick` 的 `modes?: ["all", "where"]`（沒給就是全部都有）；`output` 的 `template` 是 null 時沒有樣板欄；`actions` 裡 `always: true` 的動作不能設成「有些筆沒有」。`before` 這張也可以整張跳過，`n`、`total` 只算會出現的。`pick.items` 最多列 200 筆，數量看 `counts`。
+引擎還做不到的選項不要列出來，前端就不會顯示：`where` 的 `sources?: ["page"]`、`hows?: ["url"]`、`pick` 的 `modes?: ["all", "where"]`（沒給就是全部都有）；`output` 的 `template` 是 null 時沒有樣板欄；`actions` 裡 `always: true` 的動作不能設成「有些筆沒有」。`before` 這張也可以整張跳過，`n`、`total` 只算會出現的。`pick.items` 最多列 200 筆，數量看 `counts`。
 
 卡片內容裡的按鈕（不在 `options`）：
 
@@ -296,7 +296,7 @@
 - 流程模型：`BatchFlow`（`webrelay`、`id`、`description`、`system`、`start`、`items`、`pick`、`each`、`output`、`run`）。顯示名稱取自資料夾名稱，`flow.yaml` 不含 `name`。
 - `items`：`ItemsSpec`（`from` → Python 屬性 `from_kind`: `page`｜`list`、`row`、`frame`、`fields: dict[str, FieldSpec]`、`more: MoreSpec | None`、`source: ListSource | None`、`url`、`key: list[str]`）。
 - `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。只用在 `read`：`label`（旁邊寫的名稱，對不上時改找同名的）、`tag`、`line`（同一欄有好幾列時，第一格寫著什麼的那一列）、`section`（同名的有好幾個時，在哪個標題底下）、`title`（那個標題上面的標題；`＃` 是每一筆不同的數字、`＊` 是每一筆不同的一個詞、`{欄位}` 是那一筆在清單上的字）、`frame`、`shape`（沒有名稱時，周圍固定的字的順序與位置結構）。對不上就算找不到。
-- `MoreSpec`：`next`＋`max_pages`，或 `scroll: true`＋`max_items`。
+- `MoreSpec`：`next`（`text?`：按鈕寫什麼，有它就認字，`next` 只說是哪一種標籤）＋`max_pages`，或 `scroll: true`＋`max_items`。
 - `ListSource`：`kind`（`paste`｜`excel`）、`path`（相對流程資料夾）、`sheet`。
 - `pick`：`PickSpec`（`mode`: `all`｜`rules`｜`ask`、`match`: `all`｜`any`、`where: list[Condition]`、`order: OrderSpec | None`、`limit: int | None`、`only_new: OnlyNewSpec | None`）。
 - `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。`open`、`download` 的 `find` 是示範的按鈕長什麼樣（`{want, choose, near?, strip?, self?, direct?}`；`near` 是欄名、列名、前後緊鄰的字、小標題、第幾格，由 `driver.find_like` 產生）；有它就只照它找，不看 `css` 的位置，找不到就是找不到。

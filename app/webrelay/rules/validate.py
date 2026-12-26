@@ -30,7 +30,7 @@ GROUP_KEYS = frozenset({"css", "name", "before"})
 EXAMPLES_KEYS = frozenset({"wanted", "unwanted", "chosen"})
 FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "tag", "line", "section", "title", "frame", "shape"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
-MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
+MORE_KEYS = frozenset({"next", "text", "max_pages", "scroll", "max_items"})
 SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
 PICK_KEYS = frozenset({"mode", "match", "where", "order", "limit", "only_new"})
 COND_KEYS = frozenset({"field", "op", "value"})
@@ -217,6 +217,8 @@ class _Validator:
                     self.add(path, "more 不能同時設定 next 和 scroll", "請只選一種：換頁或捲動")
                 elif not has_next and not has_scroll:
                     self.add(path, "more 需要設定 next 選擇器或 scroll: true")
+                if "text" in more and (not has_next or not isinstance(more["text"], str) or not more["text"].strip()):
+                    self.add(path + ".text", "more.text 是「下一頁」按鈕上的字，要和 next 一起用")
                 if "max_pages" in more and (not isinstance(more["max_pages"], int) or isinstance(more["max_pages"], bool) or more["max_pages"] < 1):
                     self.add(path + ".max_pages", "max_pages 必須是大於 0 的整數")
                 if "max_items" in more and (not isinstance(more["max_items"], int) or isinstance(more["max_items"], bool) or more["max_items"] < 1):

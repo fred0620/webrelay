@@ -1,0 +1,256 @@
+"""0.5.0 6b1：清單有好幾頁、貼上的代碼或網址清單（真的瀏覽器）。"""
+from __future__ import annotations
+
+import json
+import threading
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright")
+
+from test_collect_session import User  # noqa: E402
+
+from webrelay.drivers.browser import BrowserHost  # noqa: E402
+
+TOTAL, SIZE = 23, 10
+NAMES = {i: f"案件{'甲乙丙丁戊己庚辛壬癸'[i % 10]}{'一二三'[i // 10]}" for i in range(TOTAL)}
+
+
+@pytest.fixture(scope="module")
+def site():
+    from flask import Flask, request
+    from werkzeug.serving import make_server
+
+    app = Flask("pages")
+    app.hits = []
+
+    def page(body):
+        return f"<!doctype html><meta charset=utf-8><title>假網站</title><body>{body}"
+
+    def row(i, same=""):
+        return f"<tr><td><a href='/d/{i}{same}'>{NAMES[i]}</a></td><td>{'結案' if i % 2 else '處理中'}</td><td><a href='/f/{i}.txt' download>下載</a></td></tr>"
+
+    def table(rows, tid="t"):
+        return f"<table id={tid}><thead><tr><th>名稱</th><th>狀態</th><th>檔案</th></tr></thead><tbody>{rows}</tbody></table>"
+
+    pagers = {
+        # 上下各一個，還有頁碼；最後一頁的「下一頁」變成純文字
+        "link": lambda p, last: f"<nav>{'<a href=?p=%d>上一頁</a>' % (p - 1) if p > 1 else ''} {' '.join(f'<a href=?p={n}>{n}</a>' for n in range(1, 4))} " + (
+            "<span class=off>下一頁</span>" if last else f"<a href=?p={p + 1}>下一頁 ›</a>") + "</nav>",
+        "self": lambda p, last: f"<nav><a href=?p={p if last else p + 1}>下一頁</a></nav>",                  # 最後一頁連回自己
+        "chevron": lambda p, last: f"<nav><a href=?p=1>«</a> <a href=?p={max(1, p - 1)}>‹</a> <a href=?p={min(3, p + 1)} {'class=disabled' if last else ''}>›</a> <a href=?p=3>»</a></nav>",
+        "bootstrap": lambda p, last: f"<ul><li class='page-item'><a href=?p=1>1</a></li><li class='page-item {'disabled' if last else ''}'><a href=?p={min(3, p + 1)}>Next</a></li></ul>",
+        "word": lambda p, last: "" if last else f"<nav><a href=?p={p + 1}>往後翻</a></nav>",                      # 不常見的寫法：使用者自己指
+    }
+
+    @app.get("/s/<kind>")
+    def server_side(kind):
+        p = int(request.args.get("p", 1))
+        rows = "".join(row(i) for i in range(TOTAL)[(p - 1) * SIZE:p * SIZE])
+        nav = pagers[kind](p, p == 3)
+        return page((nav if kind == "link" else "") + table(rows) + nav)
+
+    scripts = {
+        "ajax": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>setTimeout(()=>{p++;show(p*10-10,p*10);n.disabled=p==3},300)</script>",
+        "ant": "<ul><li title='上一頁'><button><i></i></button></li><li title='下一頁' id=n><button><i></i></button></li></ul><script>let p=1;n.onclick=()=>{if(p==3)return;p++;show(p*10-10,p*10);if(p==3)n.setAttribute('aria-disabled','true')}</script>",
+        "more": "<button id=n>載入更多</button><script>let p=1;n.onclick=()=>setTimeout(()=>{p++;show(0,p*10);if(p==3)n.remove()},300)</script>",
+        "lazy": "<div style='height:900px'></div><script>let p=1;onscroll=()=>{if(p<3&&innerHeight+scrollY>=document.body.scrollHeight-5){p++;setTimeout(()=>show(0,p*10),200)}}</script>",
+        "two": "<button id=n>下一頁</button><hr>" + table(row(0), "other") + "<button onclick='other.dataset.bad=1'>下一頁</button><script>let p=1;n.onclick=()=>{p++;show(p*10-10,p*10);n.disabled=p==3}</script>",
+        "tall": "<div style='height:3000px'></div>",                                                  # 很長但沒有更多
+    }
+
+    @app.get("/j/<kind>")
+    def script_side(kind):
+        rows = json.dumps([row(i) for i in range(TOTAL)])
+        return page(f"{table('')}<script>const R={rows},B=document.querySelector('#t tbody');function show(a,b){{B.innerHTML=R.slice(a,b).join('')}};show(0,10)</script>{scripts[kind]}")
+
+    @app.get("/d/<i>")
+    def detail(i):
+        app.hits.append(i)
+        return page(f"<h1>{NAMES[int(i)]}</h1><dl><dt>金額</dt><dd>{1000 + int(i)}</dd></dl>")
+
+    @app.get("/f/<name>")
+    def file(name):
+        return name.encode(), 200, {"Content-Type": "application/octet-stream", "Content-Disposition": f"attachment; filename={name}"}
+
+    @app.get("/fund/<code>/info")
+    def fund(code):
+        app.hits.append(code)
+        if code == "0099":
+            return page("<p>查無資料</p>"), 404
+        return page(f"<h1>基金 {code}</h1><dl><dt>淨值</dt><dd>{int(code) + 0.5}</dd></dl><a href='/f/{code}.txt' download>說明書</a>")
+
+    httpd = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    app.url = f"http://127.0.0.1:{httpd.server_port}"
+    yield app
+    httpd.shutdown()
+
+
+@pytest.fixture
+def user(tmp_path):
+    host = BrowserHost(root=tmp_path / "browser", headless=True)
+    person = User(tmp_path, host)
+    yield person
+    person.session._close_driver()
+    host.close()
+
+
+def results(user):
+    return user.session.cards.summary.results
+
+
+def lists(user, site, path):
+    user.open(f"{site.url}{path}").click("#t tbody td a")
+    if not user.data["chosen"]:
+        user.edit(chosen=user.data["choices"][0]["id"])
+    return user
+
+
+@pytest.mark.parametrize("path, value", [
+    ("/s/link", "next"), ("/s/self", "next"), ("/s/chevron", "next"), ("/s/bootstrap", "next"),
+    ("/j/ajax", "next"), ("/j/ant", "next"), ("/j/more", "next"), ("/j/two", "next")])
+def test_every_page_is_read_once(user, site, path, value):
+    lists(user, site, path)
+    assert user.data["pages"]["value"] == value, user.data["pages"]
+    assert "這一頁有 10 筆" in user.now["text"]
+    user.do("yes")
+    assert user.card == "pick" and user.data["counts"]["in"] == TOTAL, user.now
+    assert [i.raw["名稱"] for i in user.session.cards.items] == list(NAMES.values())
+    assert not user.asked, user.asked
+
+
+def test_all_pages_open_and_download(user, site):
+    """條件挑出來的在後面幾頁也做得到；試做只讀需要的頁數，全部執行讀完全部。"""
+    lists(user, site, "/s/link").do("yes")
+    user.edit(mode="where", where=[{"id": "w", "field": "狀態", "op": "is", "value": "結案"}])
+    user.do("next").do("add", kind="download").click("#t tbody a[download]", 1).do("add", kind="open").click("#t tbody td a", 2)
+    user.do("add", kind="read").click("dd")
+    assert [p[2] for p in user.data["preview"]] == ["1001", "1003", "1005"]
+    user.do("next", "next", "next")
+    assert user.card == "trial" and not user.data["notes"], user.data
+    assert "全部是 11 筆" in user.data["estimate"]
+    user.do("run")
+    assert [r.values["金額"] for r in results(user)] == [str(1000 + i) for i in range(1, TOTAL, 2)]
+    assert [f for r in results(user) for f in r.files] == [f"{i}.txt" for i in range(1, TOTAL, 2)]
+
+
+@pytest.mark.parametrize("path", ["/j/ajax", "/j/more", "/j/two"])
+def test_items_on_later_pages_without_an_address(user, site, path):
+    lists(user, site, path).do("yes")
+    user.edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "ends_with", "value": "三"}]).do("next")
+    user.do("add", kind="open").click("#t tbody td a", 20 if path == "/j/more" else 0).do("add", kind="read").click("dd").do("next", "next", "next", "run")
+    assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
+
+
+def test_the_user_points_at_an_unusual_next_button(user, site):
+    lists(user, site, "/s/word")
+    assert user.data["pages"]["value"] == "one"
+    user.do("paged").click("nav a")
+    assert user.card == "list" and user.data["pages"]["value"] == "next" and "往後翻" in str(user.data["pages"]), user.now
+    user.do("yes")
+    assert user.data["counts"]["in"] == TOTAL
+
+
+def test_a_page_number_is_not_the_next_button(user, site):
+    lists(user, site, "/s/link").session.cards.next = None
+    user.do("paged").click("nav a:text-is('2')")
+    assert user.now["kind"] == "point" and "不要點頁碼" in user.now["text"]
+
+
+def test_a_list_that_grows_is_not_cut_short(user, site):
+    """沒有下一頁、往下捲才出現：不會只做前 10 筆又說成功。使用者堅持只要這一頁也可以。"""
+    lists(user, site, "/j/lazy").do("yes")
+    assert user.card == "list" and "往下捲還會出現更多" in user.now["payload"]["error"] and user.data["pages"]["value"] == "scroll"
+    user.do("yes")
+    assert user.data["counts"]["in"] == TOTAL
+    user.reopen("list").edit(pages={"value": "one"}).do("yes")
+    assert user.card == "pick" and user.data["counts"]["in"] == SIZE
+
+
+def test_a_long_page_without_more_items_asks_nothing(user, site):
+    lists(user, site, "/j/tall").do("yes")
+    assert user.card == "pick" and user.data["counts"]["in"] == SIZE
+
+
+def test_a_very_long_list_can_be_set_up_with_the_first_pages(user, site, monkeypatch):
+    monkeypatch.setattr("webrelay.engine.collect.READ_FIRST", (1, 1000))
+    lists(user, site, "/s/link").do("yes")
+    assert len(user.asked) == 1 and user.data["counts"]["in"] == SIZE and "執行時會做全部" in user.data["partial"]
+    user.do("next").do("add", kind="open").click("#t tbody td a").do("add", kind="read").click("dd").do("next", "next", "next")
+    assert "超過 10 筆" in user.data["estimate"]
+    user.do("run")
+    assert len(results(user)) == TOTAL
+
+
+def test_saved_flow_keeps_the_next_page(user, site):
+    lists(user, site, "/s/link").do("yes", "next").do("add", kind="open").click("#t tbody td a").do("add", kind="read").click("dd").do("next", "next", "next", "save")
+    user.send(values={"name": "好幾頁"})
+    saved = user.folders.scan()[0].flow.items.more.to_dict()
+    assert saved == {"next": "a[href]", "text": "下一頁"}
+
+
+# ---------- 貼上的清單 ----------
+
+def paste(user, site, codes, **more):
+    return user.edit(**{"from": "list", "text": codes, "examples": [f"{site.url}/fund/0050/info", f"{site.url}/fund/0056/info"], **more})
+
+
+def test_pasted_codes(user, site):
+    paste(user, site, "代碼\t名稱\n0050\t甲\n0056\t乙\n0099\t丙\n0061\t丁\n0050\t甲")
+    where = user.now["payload"]
+    assert (where["total"], where["data"]["count"], where["data"]["template"]) == (4, 5, f"{site.url}/fund/{{代碼}}/info")
+    assert where["data"]["previews"][1] == f"{site.url}/fund/0056/info" and "1 筆重複" in where["data"]["note"]
+    user.do("next")
+    assert user.card == "actions" and user.data["more"] == [] and user.now["payload"]["n"] == 2, user.now
+    user.do("add", kind="read").click("dd")
+    assert [p[2] for p in user.data["preview"]] == ["50.5", "56.5", ""]
+    user.do("next").do("add", kind="download").click("a[download]").do("next")
+    assert [c["name"] for c in user.data["sheets"][0]["columns"]] == ["代碼", "名稱", "淨值"]
+    user.edit(filename="{代碼}_{名稱}_{原檔名}").do("next", "run")
+    assert [(r.values["代碼"], r.status) for r in results(user)] == [("0050", "ok"), ("0056", "ok"), ("0099", "failed"), ("0061", "ok")]
+    assert results(user)[3].files == ["0061_丁_0061.txt"]
+    assert user.now["kind"] == "choices"
+    user.do("save").send(values={"name": "基金"})
+    assert user.folders.scan()[0].flow.to_dict()["items"] == {
+        "from": "list", "source": {"kind": "paste"}, "url": f"{site.url}/fund/{{代碼}}/info", "fields": {"代碼": {"css": ""}, "名稱": {"css": ""}}, "key": ["代碼"]}
+
+
+def test_examples_that_do_not_match_are_explained(user, site):
+    paste(user, site, "0050\n0056", examples=[f"{site.url}/fund/0050/info", ""])
+    assert "兩筆的網址" in user.now["payload"]["blocked"]
+    user.edit(examples=[f"{site.url}/fund/0050/info", f"{site.url}/etf/0056/info"])
+    assert "其他地方都一樣" in user.now["payload"]["blocked"]
+    user.do("next")
+    assert user.card == "where"
+
+
+def test_pasted_addresses_list_their_hosts(user, site):
+    other = site.url.replace("127.0.0.1", "localhost")
+    paste(user, site, f"{site.url}/fund/0050/info\n{other}/fund/0056/info")
+    assert user.data["whole"] and user.data["hosts"] == ["127.0.0.1", "localhost"]
+    user.do("next").do("add", kind="read").click("dd").do("next", "next", "next")
+    assert [r.values["淨值"] for r in results(user)] == ["50.5", "56.5"]
+    flow = user.session.cards.flow().items
+    assert flow.url == "{網址}" and flow.hosts == ["127.0.0.1", "localhost"]
+
+
+def test_an_address_that_does_not_open_stays_on_the_card(user, site):
+    user.edit(**{"from": "list", "text": "http://127.0.0.1:9/a\nhttp://127.0.0.1:9/b"}).do("next")
+    assert user.card == "where" and "打不開" in user.now["payload"]["error"]
+
+
+def test_switching_between_a_page_and_a_list(user, site):
+    """換來源：打開之後才做的留著；在清單那一列做的拿掉，並說明。"""
+    lists(user, site, "/s/link").do("yes", "next").do("add", kind="download").click("#t tbody a[download]").do("next", "next")
+    assert user.card == "trial"
+    user.reopen("where")
+    paste(user, site, "0050\n0056").do("next")
+    assert user.card == "actions" and user.data["actions"] == [], user.now
+    assert any("已經拿掉" in m["text"] for m in user.session.shown.values())
+    user.do("add", kind="read").click("dd").do("next", "next", "next")
+    assert user.card == "trial" and [r.values["淨值"] for r in results(user)] == ["50.5", "56.5"]
+    user.reopen("where").edit(text="0061\n0056\n0050").do("next")
+    assert user.card == "trial" and [r.values["淨值"] for r in results(user)] == ["61.5", "56.5", "50.5"], user.now
+    user.reopen("where").edit(**{"from": "page"}).do("next").click("#t tbody td a").do("yes", "next")
+    assert user.card == "actions" and "要打開之後才做得到" in user.now["payload"]["blocked"]

@@ -950,14 +950,70 @@
     return JSON.stringify({ keys, textHash: hashText(parts.join("\n")) });
   }
 
-  function clickNextControl(selector) {
-    const el = queryAllDeep(selector)[0];
-    if (!el) return JSON.stringify({ status: "missing" });
-    if (el.disabled || el.getAttribute("aria-disabled") === "true" || (el.classList && el.classList.contains("disabled"))) {
-      return JSON.stringify({ status: "disabled" });
+  // ---------- 下一頁 ----------
+
+  // 越前面越確定。「»」有的網站是最後一頁，所以有「›」時不選它
+  const NEXT_WORDS = [/^(下一?頁|下一页|后一页|next|(go to )?next page)$/i, /^(載入|顯示|加载|load|show) ?(更多|more)( ?\S{1,6})?$/i, /^[›>→❯]$/, /^(»|>>)$/];
+  const PRESS = "a,button,[role=button],[role=link],input[type=button],input[type=submit]";
+  /** 按鈕寫什麼：字、標籤、title 或圖示的說明。去掉後面的箭頭與數字（「下一頁（3）›」→「下一頁」）。 */
+  function controlName(el) {
+    const only = el.parentElement && el.parentElement.children.length === 1 ? el.parentElement : null;      // <li title="下一頁"><button/></li>
+    const icon = el.querySelector("img[alt],svg title,[aria-label],[title]");
+    const said = [el.innerText || "", el.value, el.getAttribute("aria-label"), el.title, icon && (icon.getAttribute("alt") || icon.getAttribute("aria-label") || icon.getAttribute("title") || icon.textContent),
+      only && (only.getAttribute("aria-label") || only.title)].map((t) => flatName(t || "")).find(Boolean) || "";
+    return said.replace(/(?<=\S)\s*[›»>→❯]+$/, "").replace(/\s*[(（]?\s*\d[\d,/ ]*[)）]?\s*$/, "").trim();
+  }
+  const isOff = (el) => {
+    const only = el.parentElement && el.parentElement.children.length === 1 ? [el.parentElement] : [];
+    return [el, ...only].some((x) => x.disabled || x.getAttribute("aria-disabled") === "true" || [...x.classList].some((c) => /(^|[-_])disabled$/i.test(c)))
+      || getComputedStyle(el).pointerEvents === "none";
+  };
+  const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+  /** 離清單最近的先：共同的外框越裡面越近。 */
+  function nearestTo(row, found) {
+    const depth = (el) => { let box = row; while (box && !box.contains(el)) box = box.parentElement; let n = 0; for (; box; box = box.parentElement) n++; return n; };
+    return row ? found.map((el, i) => [depth(el), -i, el]).sort((a, b) => b[0] - a[0] || b[1] - a[1]).map((x) => x[2]) : found;
+  }
+  const kindOf = (el) => (el.tagName === "A" ? (el.hasAttribute("href") ? "a[href]" : "a") : el.getAttribute("role") && !/^(BUTTON|INPUT)$/.test(el.tagName) ? `[role=${el.getAttribute("role")}]` : el.tagName.toLowerCase());
+
+  /** 清單的「下一頁」在哪裡。ref 是使用者指的那一個；沒有就自己找常見的寫法。 */
+  function findNextControl([rowSelector, ref]) {
+    const row = queryAllDeep(rowSelector)[0];
+    if (ref) {
+      const hit = queryAllDeep(`[data-webrelay-ref="${ref}"]`)[0];
+      const el = hit && (hit.closest(PRESS) || hit);
+      const name = el ? controlName(el) : "";
+      if (!el || !name || name.length > 20) return JSON.stringify({ problem: "請點「下一頁」這種按鈕，不要點頁碼。" });
+      return JSON.stringify({ next: kindOf(el), text: name, off: isOff(el) });
     }
+    const all = queryAllDeep(PRESS).filter((el) => visible(el) && !(row && row.contains(el)));
+    for (const word of NEXT_WORDS) {
+      const el = nearestTo(row, all.filter((x) => word.test(controlName(x)) && !isOff(x)))[0];
+      if (el) return JSON.stringify({ next: kindOf(el), text: controlName(el), off: false });
+    }
+    return JSON.stringify({});
+  }
+
+  function clickNextControl(selector, text, rowSelector) {
+    let found = queryAllDeep(selector);
+    if (text) {
+      const row = rowSelector ? queryAllDeep(rowSelector)[0] : null;
+      found = nearestTo(row, found.filter((el) => visible(el) && !(row && row.contains(el)) && controlName(el) === text));
+    }
+    const el = found[0];
+    if (!el) return JSON.stringify({ status: "missing" });
+    if (isOff(el)) return JSON.stringify({ status: "disabled" });
+    window.__webrelayBeforeNext = true;
     el.click();
     return JSON.stringify({ status: "clicked" });
+  }
+
+  /** 捲到最底，看會不會再多出來。 */
+  function scrollEnd(rowSelector, top) {
+    const el = findScrollContainer(rowSelector);
+    const can = el.scrollHeight > (el.clientHeight || window.innerHeight) + 4;
+    el.scrollTop = top ? 0 : el.scrollHeight;
+    return JSON.stringify({ can });
   }
 
   window.__webrelayCollect = {
@@ -971,6 +1027,8 @@
     listFingerprint,
     querySnapshot,
     clickNextControl,
+    findNextControl,
+    scrollEnd,
     queryAllDeep,
     // 給 _web_items.js 共用，兩邊的「哪些算資料列」才會一致
     isDataRow, semanticClasses, buildRowSelector, cssEscapeIdent, stableContainerSelector,
