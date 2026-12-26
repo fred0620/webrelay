@@ -18,6 +18,7 @@ import os
 import re
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -55,9 +56,12 @@ _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
 _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
 
 
+STEADY = 0.5             # 列幾秒沒有再變，才算這一頁到齊
+LATE_ROWS = 3.0          # 按了下一頁，舊的都在只是多幾列：等這麼久還沒換頁，才當成接在後面的清單
 LAST_PAGE = 2.0          # 「下一頁」不見或不能按，持續幾秒才算最後一頁
 SCROLL_WAIT = 4.0        # 捲到底之後，幾秒沒有再多才算沒有了
-LOADING = re.compile(r"(資料)?(載入|讀取|加載|加载|查詢|處理)中.{0,6}|請稍[候後].{0,3}|loading.{0,4}|please wait.{0,3}|[.…·\-—_\s]+", re.I)
+LOADING = re.compile(r"(資料|更多)?(正在)?(載入|讀取|加載|加载|查詢)中?.{0,3}|請稍[候後].{0,3}|loading.{0,4}|please wait.{0,3}", re.I)
+BLANK = re.compile(r"[.…·\-—_\s]*")
 
 
 def _guess_field_type(values: list[str]) -> str:
@@ -342,9 +346,12 @@ class WebCollectDriver:
             n = 2
             while n <= page_no and (moved := self._advance(scope, spec, n)):
                 n += moved != "same"
-        identity = find()
-        if not identity:
-            raise DriverError("清單上找不到這一筆")
+        until = time.monotonic() + (LATE_ROWS if spec.more and spec.more.next else 0)
+        while not (identity := find()):                    # 這一頁可能分好幾批才到齊
+            if time.monotonic() >= until:
+                raise DriverError("清單上找不到這一筆")
+            self._check_stop()
+            self._list_page.wait_for_timeout(120)
         return identity
 
     def _scroll_to(self, scope, spec, find):
@@ -877,7 +884,7 @@ class WebCollectDriver:
 
     def rows_now(self, spec: ItemsSpec) -> list[dict[str, str]]:
         """網頁上現在看得到的列，照順序。"""
-        return [row for batch in self._collect_page_batches(self._target_frame(self.page, spec.frame), spec, 1) for row in batch.rows]
+        return [row for batch in self._collect_page_batches(self._target_frame(self.page, spec.frame), spec, 1, everything=True) for row in batch.rows]
 
     def show_row(self, item: Item) -> None:
         """清單有好幾頁：翻到這一筆所在的那一頁。"""
@@ -906,8 +913,10 @@ class WebCollectDriver:
         fields = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()} if spec else {}
         return _eval_json(frame, "args => window.__webrelayCollect.describeTarget(args)", [ref, spec.row if spec else None, fields, work, own or []])
 
-    def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
+    def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int, *, everything=False) -> Iterator[CollectedBatch]:
+        """網頁上現在的列。「載入中…」那種列不是資料，不算進來（everything 時照網頁的順序全部給）。"""
         self._inject(scope)
+        self._waiting_row = False
         fields_payload = spec.reads()
         offset = 0
         while True:
@@ -925,7 +934,10 @@ class WebCollectDriver:
                 return
             if not rows:
                 return
-            yield CollectedBatch(rows=rows, page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
+            waiting = set(data.get("waiting") or [])
+            real = [r for n, r in enumerate(rows) if n not in waiting and not LOADING.fullmatch(self._key_words(r, spec))]
+            self._waiting_row |= len(real) < len(rows)
+            yield CollectedBatch(rows=rows if everything else real, page=page_no, page_url=data.get("pageUrl"), title=data.get("title"))
             offset += len(rows)
             if offset >= total:
                 return
@@ -958,6 +970,7 @@ class WebCollectDriver:
 
     def collect(self, spec: ItemsSpec, *, on_timeout=None) -> Iterator[CollectedBatch]:
         self.lost_position = False
+        self._late: list[dict[str, str]] = []
         self._spec = spec
         self._keys = []
         self._locations = {}
@@ -1072,22 +1085,30 @@ class WebCollectDriver:
         # more.next 分頁模式
         max_pages = more.max_pages
         seen_pages = set()
-        shown: list[dict[str, str]] = []
+        shown: list[str] = []
+        moved: bool | str = True
         page_no = 1
         self._wait_loaded(scope, spec)
         while True:
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
-            signature = tuple(tuple(row.items()) for batch in batches for row in batch.rows)
+            now = [row for batch in batches for row in batch.rows]
+            signature = tuple(tuple(row.items()) for row in now)
             if signature in seen_pages:
                 return
             seen_pages.add(signature)
-            # 「載入更多」是接在後面：前面那些已經給過了，只留多出來的
-            now = [row for batch in batches for row in batch.rows]
-            again = len(shown) if shown and now[:len(shown)] == shown else 0
-            shown = now
+            keys = [self._row_key(row, spec) for row in now]
+            if moved == "same":                            # 同一頁又多出來的：只留還沒給過的，不管插在哪裡
+                left = Counter(shown)
+                fresh = []
+                for key in keys:
+                    fresh.append(left[key] <= 0)
+                    left[key] -= 1
+            else:                                          # 「載入更多」是接在後面：前面那些已經給過了
+                again = len(shown) if shown and keys[:len(shown)] == shown else 0
+                fresh = [n >= again for n in range(len(keys))]
+            shown, marks = keys, iter(fresh)
             for batch in batches:
-                gone = min(again, len(batch.rows))
-                batch.rows, again = batch.rows[gone:], again - gone
+                batch.rows = [row for row in batch.rows if next(marks)]
             if page_no == max_pages and batches:
                 batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
             yield from batches
@@ -1096,13 +1117,17 @@ class WebCollectDriver:
             moved = self._advance(scope, spec, page_no + 1, on_timeout=on_timeout)
             if not moved:
                 return
+            if self._late:                                 # 按下一頁之後，原來那一頁才冒出來的
+                yield CollectedBatch(rows=self._late, page=page_no, page_url=batches[-1].page_url, title=batches[-1].title)
             page_no += moved != "same"
 
+    @staticmethod
+    def _key_words(row, spec) -> str:
+        return "".join(str(row.get(k, "")) for k in (spec.key or row)).strip()
+
     def _loading(self, rows, spec) -> bool:
-        """網頁先放的空白列或「載入中…」：不是資料，還要等。"""
-        def text(row):
-            return "".join(str(row.get(k, "")) for k in (spec.key or row)).strip()
-        return bool(rows) and all(not (t := text(r)) or LOADING.fullmatch(t) for r in rows)
+        """還有「載入中…」的列，或整頁都是空白的列：資料還沒到。"""
+        return self._waiting_row or bool(rows) and all(BLANK.fullmatch(self._key_words(r, spec)) for r in rows)
 
     def _wait_loaded(self, scope, spec) -> None:
         deadline = time.monotonic() + PAGE_TIMEOUT
@@ -1110,34 +1135,70 @@ class WebCollectDriver:
             self._check_stop()
             self._list_page.wait_for_timeout(100)
 
-    def _press_next(self, scope, spec, rows, before) -> str:
-        """按下一頁。找不到或不能按，要持續一陣子才算最後一頁：很多網站的按鈕比資料晚出現。"""
+    def _press_next(self, scope, spec, keys, before) -> str:
+        """按下一頁。按之前這一頁要到齊：列又多了就回傳 "more"，先收那幾筆。
+
+        找不到或不能按，要持續一陣子才算最後一頁：很多網站的按鈕比資料晚出現。"""
         since = time.monotonic()
         while True:
             self._check_stop()
-            done = False
+            done, status, waited = False, "", time.monotonic() - since
             try:
-                result = _eval_json(scope, "args => window.__webrelayCollect.clickNextControl(...args)", [spec.more.next, spec.more.text, spec.row])
-                if result.get("status") == "clicked":
+                # 先記下列的樣子再讀：讀完到按下去之間有任何改變，網頁裡會擋下來
+                stamp = _eval_json(scope, "sel => window.__webrelayCollect.rowsStamp(sel)", spec.row)
+                if keys() != before:
+                    return "more"
+                patient = waited < PAGE_TIMEOUT / 3        # 一直說自己在忙、或每一刻都在變的網頁，等夠久就按
+                if not (self._waiting_row and patient):
+                    status = _eval_json(scope, "args => window.__webrelayCollect.clickNextControl(...args)",
+                                        [spec.more.next, spec.more.text, spec.row, stamp if patient else None]).get("status")
+                if status == "clicked":
                     return "clicked"
-                done = scope.evaluate("document.readyState === 'complete'")
-                if rows() != before:
-                    return "more"                          # 這一頁的資料還在增加
+                done = scope.evaluate("document.readyState === 'complete'") and status in ("missing", "disabled")
             except Exception:  # noqa: BLE001 網頁正在換
                 self._check_stop()
-            if time.monotonic() - since >= (LAST_PAGE if done else PAGE_TIMEOUT):
+            if waited >= (LAST_PAGE if done else PAGE_TIMEOUT):
                 return "end"
             self._list_page.wait_for_timeout(120)
 
     def _advance(self, scope, spec, page_no, *, on_timeout=None):
-        """翻到下一頁。False 是沒有了；"same" 是還在這一頁，但又多出幾筆。"""
+        """翻到下一頁。False 是沒有了；"same" 是還在這一頁，但又多出幾筆。
+
+        按下去之後原來那一頁才冒出來的列放在 _late，不能跟著換頁不見。"""
+        self._late = []
+        page = self._list_page
+        asking: set[Any] = set()                           # 按下去之後，網頁還在跟伺服器要的資料
+
+        def asked(request: Any) -> None:
+            if request.resource_type in ("xhr", "fetch"):
+                asking.add(request)
+
+        def answered(request: Any) -> None:
+            asking.discard(request)
+
+        page.on("request", asked)
+        for name in ("requestfinished", "requestfailed"):
+            page.on(name, answered)
+        try:
+            return self._turn(scope, spec, page_no, asking, on_timeout)
+        finally:
+            page.remove_listener("request", asked)
+            for name in ("requestfinished", "requestfailed"):
+                page.remove_listener(name, answered)
+
+    def _turn(self, scope, spec, page_no, asking, on_timeout):
         def rows():
             return [r for batch in self._collect_page_batches(scope, spec, page_no) for r in batch.rows]
 
+        def keys():
+            return [self._row_key(r, spec) for r in rows()]
+
         before = rows()
-        pressed = self._press_next(scope, spec, rows, before)
+        old = [self._row_key(r, spec) for r in before]
+        pressed = self._press_next(scope, spec, keys, old)
         if pressed != "clicked":
             return "same" if pressed == "more" else False
+        appends = bool(re.search(r"更多|more", spec.more.text or spec.more.next or "", re.I))
         deadline = time.monotonic() + PAGE_TIMEOUT
         last = same = None
         while True:
@@ -1157,15 +1218,23 @@ class WebCollectDriver:
             except Exception:  # 換頁期間，不能把舊的穩定時間算進來
                 last = None
                 continue
-            if current and current == before and self._reloaded(scope):      # 最後一頁的「下一頁」連回自己
+            now = [self._row_key(r, spec) for r in current]
+            if current and now == old and self._reloaded(scope):      # 最後一頁的「下一頁」連回自己
                 same = same or time.monotonic()
                 if time.monotonic() - same >= 1:
                     return False
             if not current or current == before or self._loading(current, spec):
                 last = None
-            elif current != last:
+                continue
+            extra = Counter(now) - Counter(old)
+            added = not appends and bool(extra) and not Counter(old) - Counter(now)      # 舊的都在，只是多了幾列
+            if current != last:
                 last, since = current, time.monotonic()
-            elif time.monotonic() - since >= .3:
+                if added:
+                    self._late = [r for r, k in zip(current, now, strict=True) if k in extra]
+            elif time.monotonic() - since >= (LATE_ROWS if added else STEADY) and (not asking or time.monotonic() - since >= PAGE_TIMEOUT / 6):
+                if added or appends:                       # 真的是接在後面的清單：由呼叫的人留下多出來的
+                    self._late = []
                 return True
 
     def open_item(self, item: Item, action: OpenAction, *, direct_url: str | None = None,

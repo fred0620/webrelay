@@ -156,7 +156,7 @@ function WhereCard({ id, data, set }) {
     data.from === "list" ? h("div", { className: "c-body" },
       h(TextArea, { id: `${id}-text`, label: "從 Excel 複製後貼在這裡", rows: 4, value: data.text, onChange: (text) => set({ text }),
         hint: data.count ? `讀到 ${data.count} 筆：${data.first.join("、")}${data.count > data.first.length ? "…" : ""}` : "第一列可以是欄位名稱" }),
-      data.note ? h("p", { className: "c-note" }, data.note) : null,
+      (data.note || "").split("\n").filter(Boolean).map((line) => h("p", { key: line, className: "c-note" }, line)),
       data.whole ? h("p", { className: "c-note" }, "貼的就是網址，會直接打開每一個。") : null,
       data.whole && (data.hosts || []).length ? h("div", { className: "c-soft" },
         h(Label, null, `會打開這 ${data.hosts.length} 個網站，請確認都是你要的`),

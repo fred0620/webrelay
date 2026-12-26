@@ -277,15 +277,21 @@ class Builder(CardFlow):
         elif not tab:
             payload["blocked"] = "這個分頁已經關掉了，請選別的。"
 
-    @staticmethod
-    def pasted_rows(data: dict) -> tuple[list[str], list[dict[str, str]]]:
-        """和檔名的 {日期}（執行當天）、{序號} 同名的欄位改叫「項目日期」。"""
-        names, rows = pasted.parse(str(data["text"]))
-        again = {n: f"項目{n}" if n in FILE_VARS or n == GROUP_FIELD else n for n in names}
-        return [again[n] for n in names], [{again[k]: v for k, v in r.items()} for r in rows]
+    def taken(self) -> set[str]:
+        """清單的欄位不能用的名稱：檔名的 {日期}（執行當天）、{序號}，以及已經抓的值。"""
+        return {*FILE_VARS, GROUP_FIELD, *(s["data"]["name"].strip() for s in self.specs.values() if isinstance(s, dict) and s.get("data"))}
+
+    def pasted_rows(self, data: dict) -> tuple[list[str], list[dict[str, str]], list[str]]:
+        """欄名、每一筆、改過名稱的說明。每一欄都要留著，不能因為同名而少一欄。"""
+        old, rows = pasted.parse(str(data["text"]))
+        names = pasted.unique(old, self.taken())
+        told = [f"「{a}」這一欄改叫「{b}」，才不會和別的欄位混在一起。" for a, b in zip(old, names, strict=True) if a != b]
+        return names, [dict(zip(names, r.values(), strict=True)) for r in rows], told
 
     def compute_pasted(self, payload, data) -> None:
-        names, rows = self.pasted_rows(data)
+        names, rows, notes = self.pasted_rows(data)
+        if title := pasted.header(str(data["text"])):
+            notes.insert(0, f"第一列「{title[:40]}」是欄名，沒有算進去。")
         column = pasted.web_column(names, rows)
         data.update(count=len(rows), first=[r[names[0]] for r in rows[:3]], whole=bool(column), template="", previews=[], hosts=[], note="")
         payload["summary"] = f"貼上的清單，{len(rows)} 筆" if rows else "貼上清單"
@@ -310,13 +316,14 @@ class Builder(CardFlow):
             else:
                 payload["blocked"] = "兩個網址不一樣的地方，要是清單裡的代碼，而且其他地方都一樣。請檢查貼的網址。" if one and two else "請貼清單裡其中兩筆的網址，我會找出哪一段是代碼。"
         key = [n for n in names if f"{{{n}}}" in data["template"]]
-        same = len(rows) - len({tuple(r[k] for k in key) for r in rows}) if key else 0
+        same = len(rows) - len({build_key_text([r[k] for k in key]) for r in rows}) if key else 0
         if same:
-            data["note"] = f"有 {same} 筆重複，只會做第一筆。"
+            notes.append(f"有 {same} 筆重複，只會做第一筆。")
+        data["note"] = "\n".join(notes)
 
     def open_list(self, data: dict) -> None:
         """貼上的清單：每一筆用自己的網址打開。先開第一筆，確定打得開。"""
-        names, rows = self.pasted_rows(data)
+        names, rows, _ = self.pasted_rows(data)
         url = data["template"]
         key = [n for n in names if f"{{{n}}}" in url]
         self.leave_detail()
@@ -521,7 +528,7 @@ class Builder(CardFlow):
         kind = pages["value"]
         spec = chosen.items([text for _, text in self.wanted])
         # 清單的「日期」和檔名的 {日期}（執行當天）會混在一起，所以改叫「項目日期」
-        names = {k: k if k not in FILE_VARS else next(n for n in (f"項目{k}", f"項目{k}2") if n not in spec.fields) for k in spec.fields}
+        names = dict(zip(spec.fields, pasted.unique(list(spec.fields), self.taken()), strict=True))
         spec.fields = {names[k]: v for k, v in spec.fields.items()}
         spec.key = [names.get(k, k) for k in spec.key]
         if kind == "next":

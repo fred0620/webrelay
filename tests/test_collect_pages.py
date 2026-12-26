@@ -6,6 +6,7 @@ import threading
 import time
 
 import pytest
+from openpyxl import load_workbook
 
 sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright")
 
@@ -65,6 +66,12 @@ def site():
         "count": "<button id=n>載入更多（13 筆）</button><script>let p=1;n.onclick=()=>{p++;show(0,p*10);n.textContent=`載入更多（${23-p*10} 筆）`;if(p==3)n.remove()}</script>",
         "nested": "<div id=o><span><span onclick='go()'>下一頁</span></span></div><script>let p=1;function go(){p++;show(p*10-10,p*10);if(p==3)o.remove()}</script>",
         "redraw": "<script>let k=0;if(sessionStorage.k){const id=setInterval(()=>{show(0,10);if(++k>25)clearInterval(id)},60)}sessionStorage.k=1</script>",
+        # 第 2 頁分兩批到：後 5 筆和按鈕同時好（halves）、只標 aria-busy（busy）、什麼都沒標，按了下一頁才到（after）；向伺服器分兩次要（fetches）
+        "halves": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;n.disabled=true;show(p*10-10,p*10-5);setTimeout(()=>{show(p*10-10,p*10);n.disabled=p==3},950)}</script>",
+        "busy": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;t.setAttribute('aria-busy','true');show(p*10-10,p*10-5);setTimeout(()=>{show(p*10-10,p*10);t.removeAttribute('aria-busy');if(p==3)n.remove()},950)}</script>",
+        "after": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;if(p==2){show(10,15);setTimeout(()=>show(10,20),950)}else setTimeout(()=>{show(20,30);n.remove()},1500)}</script>",
+        "fetches": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;show(p*10-10,p*10-5);const q=p;fetch('/slow').then(()=>show(q*10-10,q*10));if(p==3)n.remove()}</script>",
+        "tail": "<button id=n>載入更多</button><script>let p=1;n.onclick=()=>{B.insertAdjacentHTML('beforeend','<tr><td>載入中…</td><td></td><td></td></tr>');setTimeout(()=>{p++;show(0,p*10);if(p==3)n.remove()},900)}</script>",
         "tall": "<div style='height:3000px'></div>",                                                  # 很長但沒有更多
     }
 
@@ -72,6 +79,16 @@ def site():
     def script_side(kind):
         rows = json.dumps([row(i) for i in range(TOTAL)])
         return page(f"{table('')}<script>const R={rows},B=document.querySelector('#t tbody');function show(a,b){{B.innerHTML=R.slice(a,b).join('')}};show(0,10)</script>{scripts[kind]}")
+
+    @app.get("/slow")
+    def slow():
+        time.sleep(1.2)
+        return "ok"
+
+    @app.get("/case")
+    def case():
+        app.hits.append(request.args["code"])
+        return page(f"<dl><dt>摘要</dt><dd>回傳{request.args['code']}</dd></dl>")
 
     @app.get("/framed")
     def framed():
@@ -123,7 +140,8 @@ def lists(user, site, path):
 @pytest.mark.parametrize("path, value", [
     ("/s/link", "next"), ("/s/self", "next"), ("/s/chevron", "next"), ("/s/bootstrap", "next"),
     ("/j/ajax", "next"), ("/j/ant", "next"), ("/j/more", "next"), ("/j/two", "next"),
-    ("/j/late", "next"), ("/j/skeleton", "next"), ("/j/count", "next")])
+    ("/j/late", "next"), ("/j/skeleton", "next"), ("/j/count", "next"),
+    ("/j/halves", "next"), ("/j/busy", "next"), ("/j/after", "next"), ("/j/fetches", "next"), ("/j/tail", "next")])
 def test_every_page_is_read_once(user, site, path, value):
     lists(user, site, path)
     assert user.data["pages"]["value"] == value, user.data["pages"]
@@ -155,6 +173,12 @@ def test_items_on_later_pages_without_an_address(user, site, path):
     user.edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "ends_with", "value": "三"}]).do("next")
     user.do("add", kind="open").click("#t tbody td a", 20 if path == "/j/more" else 0).do("add", kind="read").click("dd").do("next", "next", "next", "run")
     assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
+
+
+def test_a_page_that_comes_in_two_parts_is_downloaded_whole(user, site):
+    """Antigravity 驗收 PR #45 找到的：第二頁後半和按鈕同時好，全部執行少做、卻顯示成功。"""
+    lists(user, site, "/j/halves").do("yes", "next").do("add", kind="download").click("#t tbody a[download]").do("next", "next", "run")
+    assert [f for r in results(user) for f in r.files] == [f"{i}.txt" for i in range(TOTAL)]
 
 
 def test_items_further_down_a_growing_list_open(user, site):
@@ -356,3 +380,23 @@ def test_later_cards_wait_until_the_new_list_is_chosen(user, site):
     assert any("請先選好清單" in str(m["payload"].get("error")) for m in user.session.shown.values() if m["kind"] == "card")
     user.click("#t tbody td a").do("yes")
     assert user.card == "pick"
+
+
+def test_every_pasted_column_reaches_excel(user, site, tmp_path):
+    """「日期」要改名時，不能蓋掉原本就叫「項目日期」的那一欄；和抓的值同名的也一樣。"""
+    text = "代碼\t日期\t項目日期\n001\t2026-01-01\t2026-02-01\n002\t2026-01-02\t2026-02-02"
+    paste(user, site, text, examples=[f"{site.url}/case?code=001", f"{site.url}/case?code=002"])
+    assert "「日期」這一欄改叫「項目日期2」" in user.data["note"] and "是欄名" in user.data["note"]
+    user.do("next").do("add", kind="read").click("dd").do("next", "next", "next", "run")
+    rows = list(load_workbook(next(tmp_path.rglob("*.xlsx"))).active.values)
+    assert rows[0][:4] == ("代碼", "項目日期2", "項目日期", "摘要") and [r[3] for r in rows[1:]] == ["回傳001", "回傳002"]
+    assert [str(r[1])[:10] for r in rows[1:]] == ["2026-01-01", "2026-01-02"] and str(rows[1][2])[:10] == "2026-02-01"
+    user.reopen("where").edit(text="代碼\t摘要\n001\t原來的\n002\t另一個").do("next")
+    assert list(user.session.cards.spec.fields) == ["代碼", "項目摘要"]
+
+
+def test_upper_and_lower_case_are_different_items(user, site):
+    paste(user, site, "\n".join(f"{site.url}/case?code={c}" for c in ("A01", "B02", "a01", "A01")))
+    assert user.data["count"] == 4 and "1 筆重複" in user.data["note"]
+    user.do("next").do("add", kind="read").click("dd").do("next", "next", "next", "run")
+    assert [r.values["摘要"] for r in results(user)] == ["回傳A01", "回傳B02", "回傳a01"]

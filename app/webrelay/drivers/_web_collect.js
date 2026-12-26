@@ -392,6 +392,7 @@
     return target ? resolveAttr(target, group.name.attr || null).replace(/\s+/g, " ").trim() : "";
   }
 
+  const WAITING = /^(資料|更多)?(正在)?(載入|讀取|加載|加载|查詢)中?.{0,3}$|^請稍[候後].{0,3}$|^loading.{0,4}$|^please wait.{0,3}$/i;
   function collectBatch(rowSelector, fieldsSpec, offset, limit) {
     const allDom = queryAllDeep(rowSelector);
     const dataRows = allDom.filter(isDataRow);
@@ -402,12 +403,14 @@
     const matrix = useMatrix ? expandTableRowsWithRowspan(dataRows.slice(0, end)) : null;
     const fieldEntries = Object.entries(fieldsSpec || {});
     const rows = [];
+    const waiting = [];               // 整列只寫著「載入中…」的，不是資料
     const headings = new Map();
     let unheaded = 0;                 // 開頭有幾列在網頁上找不到標題；有標題但沒有字的不算
 
     for (let i = start; i < end; i++) {
       const row = dataRows[i];
       const rec = {};
+      if (WAITING.test(flatName(row.textContent))) waiting.push(i - start);
       for (const [name, spec] of fieldEntries) {
         if (spec.group) {
           rec[name] = groupName(row, spec.group, headings);
@@ -454,7 +457,7 @@
     return JSON.stringify({
       rows,
       total,
-      unheaded,
+      waiting, unheaded,
       offset: start,
       pageUrl: location.href,
       title: document.title || "",
@@ -1000,7 +1003,18 @@
     return JSON.stringify({});
   }
 
-  function clickNextControl(selector, text, rowSelector) {
+  /** 清單現在的樣子。和 clickNextControl 一起用：按的那一刻列有變，就先不按。 */
+  function rowsStamp(rowSelector) {
+    return JSON.stringify(rowSelector ? queryAllDeep(rowSelector).map((r) => [r.textContent, ...[...r.querySelectorAll("a[href]")].map((a) => a.href)].join("|")).join("\n") : "");
+  }
+
+  function clickNextControl(selector, text, rowSelector, stamp) {
+    if (stamp != null) {
+      const first = rowSelector ? queryAllDeep(rowSelector)[0] : null;
+      const box = first && (first.closest("table") || first.parentElement);
+      if (box && (box.closest("[aria-busy=true]") || box.querySelector("[aria-busy=true]"))) return JSON.stringify({ status: "busy" });
+      if (JSON.parse(rowsStamp(rowSelector)) !== stamp) return JSON.stringify({ status: "changed" });
+    }
     let found = queryAllDeep(selector);
     if (text) {
       const row = rowSelector ? queryAllDeep(rowSelector)[0] : null;
@@ -1036,6 +1050,7 @@
     listFingerprint,
     querySnapshot,
     clickNextControl,
+    rowsStamp,
     findNextControl,
     scrollEnd,
     queryAllDeep,

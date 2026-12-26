@@ -10,8 +10,20 @@ HEADERS = re.compile(r"\S{0,6}(代碼|代號|編號|編碼|號碼|名稱|網址|
 WEB = re.compile(r"https?://[^\s/]+", re.I)
 
 
-def parse(text: str) -> tuple[list[str], list[dict[str, str]]]:
-    """貼上的文字 → (欄位名稱, 每一筆)。第一列看起來是欄位名稱時才當成名稱；值一律是文字，00123 不會變成 123。"""
+def unique(names: list[str], taken: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """每一欄的名稱都不一樣，也不和 taken 相同：「日期」→「項目日期」，還是重複就「項目日期2」。原本就能用的名稱優先保留。"""
+    keep = {n for n in names if n not in taken}
+    out: list[str] = []
+    for name in names:
+        base = f"項目{name}" if name in taken else name
+        new, n = base, 2
+        while new in out or new in taken or (new != name and new in keep):
+            new, n = f"{base}{n}", n + 1
+        out.append(new)
+    return out
+
+
+def _split(text: str) -> list[list[str]]:
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     try:
         cells = list(csv.reader(io.StringIO(text), delimiter="\t"))
@@ -21,17 +33,36 @@ def parse(text: str) -> tuple[list[str], list[dict[str, str]]]:
     rows = [r for r in rows if any(r)]
     if len(rows) == 1 and len(rows[0]) == 1 and not WEB.match(rows[0][0]):       # 一行寫完的：0050、0056, 2330
         rows = [[c] for c in re.split(r"[,，、;；\s]+", rows[0][0]) if c]
+    width = max(map(len, rows), default=0)
+    return [r + [""] * (width - len(r)) for r in rows]
+
+
+def titled(rows: list[list[str]]) -> bool:
+    """第一列是不是欄名。只認常見的欄名：用「第一列沒有數字」去猜，會把 AAPL 或第一個網址吃掉。"""
+    if len(rows) < 2 or not any(HEADERS.fullmatch(c) for c in rows[0]):
+        return False
+    first = rows[0][0]
+    # ID、JP、US、TW：每一筆都長得和第一列一樣，那 ID 是印尼，不是欄名
+    alike = len(rows[0]) == 1 and first.isascii() and all(len(r[0]) == len(first) and r[0].isalpha() and r[0].isupper() == first.isupper() for r in rows[1:])
+    return not alike
+
+
+def header(text: str) -> str | None:
+    """被當成欄名的第一列，給使用者確認。"""
+    rows = _split(text)
+    return "、".join(c for c in rows[0] if c) if titled(rows) else None
+
+
+def parse(text: str) -> tuple[list[str], list[dict[str, str]]]:
+    """貼上的文字 → (欄位名稱, 每一筆)。第一列看起來是欄位名稱時才當成名稱；值一律是文字，00123 不會變成 123。"""
+    rows = _split(text)
     if not rows:
         return [], []
-    width = max(map(len, rows))
-    rows = [r + [""] * (width - len(r)) for r in rows]
-    first, rest = rows[0], rows[1:]
-    # 只認常見的欄名。用「第一列沒有數字」去猜，會把 AAPL 或第一個網址吃掉
-    titled = bool(rest) and all(first) and len(set(first)) == width and any(HEADERS.fullmatch(c) for c in first)
-    if titled:
-        names, rows = [re.sub(r"[{}:]", "", c).strip() or f"欄{i}" for i, c in enumerate(first, 1)], rest
+    if titled(rows):
+        names, rows = [re.sub(r"[{}:]", "", c).strip() or f"欄{i}" for i, c in enumerate(rows[0], 1)], rows[1:]
     else:
-        names = ["網址" if all(WEB.match(r[0]) for r in rows) else "代碼", *(f"欄{i}" for i in range(2, width + 1))]
+        names = ["網址" if all(WEB.match(r[0]) for r in rows) else "代碼", *(f"欄{i}" for i in range(2, len(rows[0]) + 1))]
+    names = unique(names)
     return names, [dict(zip(names, r, strict=True)) for r in rows]
 
 
