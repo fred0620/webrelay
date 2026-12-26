@@ -379,7 +379,7 @@ class WebCollectDriver:
         deadline = time.monotonic() + timeout
         token = f"wr-{uuid.uuid4().hex[:12]}"
         strip = [item.raw.get(name, "") for name in find.get("strip", [])] if item else []
-        before = None
+        before, again = None, 0
         self._inject(scope)
         while True:
             self._check_stop()
@@ -393,10 +393,11 @@ class WebCollectDriver:
             if found["count"] == 1 and (not on_detail or before == found or timeout == 0):      # 明細頁要連兩次一樣，內容才算到齊
                 return scope.locator(f'[data-webrelay-target="{token}"]').first, token, found["url"] if find.get("direct") else ""
             before = found
-            if time.monotonic() >= deadline or (not on_detail and found["count"] != 1):
+                        again += 1                                     # 清單上沒有：可能剛好在重畫，再看兩次
+            if time.monotonic() >= deadline or (not on_detail and (found["count"] > 1 or again > 2)):
                 self._clear_mark(scope, token)
                 raise DriverError(f"這一筆有 {found['count']} 個一樣的，分不出要哪一個" if found["count"] > 1 else "這一筆裡沒有示範的那個按鈕")
-            scope.wait_for_timeout(100)
+            scope.wait_for_timeout(100 if on_detail else 250)
 
     def has_target(self, find: dict[str, Any], *, item: Item | None, on_detail: bool, timeout: float = 2) -> bool:
         scope = self._target_frame(self._active_page(on_detail), self._result_frame if on_detail else self._last_frame_sel)
@@ -407,6 +408,30 @@ class WebCollectDriver:
             return False
         self._clear_mark(scope, token)
         return True
+
+    def _click(self, scope, find, timeout: float, **how) -> str | None:
+        """找到元素再按，回傳標記。清單還在載入時會重畫，剛標記的就不見了：重新找，不要一直等舊的。
+
+        只有 Playwright 說還沒按下去時才重來，不會按兩次。"""
+        deadline, missed = time.monotonic() + timeout, 0
+        while True:
+            self._check_stop()
+            left = deadline - time.monotonic()
+            try:
+                el, tok = find()
+            except DriverError:
+                missed += 1
+                if missed > 2 or left <= 3:
+                    raise
+                self._list_page.wait_for_timeout(300)
+                continue
+            try:
+                el.click(timeout=max(500, min(3, left) * 1000), **how)
+                return tok
+            except Exception as exc:
+                self._clear_mark(scope, tok)
+                if "performing click" in str(exc) or left <= 3:
+                    raise
 
     def _clear_mark(self, scope: Any, token: str | None) -> None:
         if not token:
@@ -1187,15 +1212,23 @@ class WebCollectDriver:
             def _on_page(new_page: Any) -> None:
                 opened_tabs.append(new_page)
 
-            el, tok = found[:2] if found else self._locate_in_row(scope, action.css, item)
+            def target():
+                nonlocal found
+                ready, found = found, None
+                return ready[:2] if ready else self._mark_target(scope, action.find, item, on_detail=False)[:2] if action.find \
+                    else self._locate_in_row(scope, action.css, item)
+
+            tok = None
             list_page.context.on("page", _on_page)
             try:
-                el.click(timeout=timeout * 1000)
+                tok = self._click(scope, target, timeout)
                 deadline = time.monotonic() + 1.5
                 while not opened_tabs and time.monotonic() < deadline:
                     if list_page.url != before_url:
                         break
                     list_page.wait_for_timeout(50)
+            except DriverError:
+                raise                                      # 已經說明是哪裡找不到
             except Exception as exc:
                 raise DriverError("無法點開這一筆的明細頁") from exc
             finally:
@@ -1402,13 +1435,11 @@ class WebCollectDriver:
                             raise DriverError("附件連結已改變")
                         link.click(timeout=timeout * 1000, no_wait_after=True)
                     elif action.find:
-                        el, tok, _ = self._mark_target(scope, action.find, item, on_detail=on_detail)
-                        el.click(timeout=timeout * 1000, no_wait_after=True)
+                        tok = self._click(scope, lambda: self._mark_target(scope, action.find, item, on_detail=on_detail)[:2], timeout, no_wait_after=True)
                     elif on_detail:
                         (scope.locator(action.css).first if action.css else scope.locator("body").first).click(timeout=timeout * 1000, no_wait_after=True)
                     else:
-                        el, tok = self._locate_in_row(scope, action.css, item)
-                        el.click(timeout=timeout * 1000, no_wait_after=True)
+                        tok = self._click(scope, lambda: self._locate_in_row(scope, action.css, item), timeout, no_wait_after=True)
                 elif action.field and item is not None:
                     url = item.raw.get(action.field, "")
                     if url:

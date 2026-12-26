@@ -64,6 +64,7 @@ def site():
                     "setTimeout(()=>{show(p*10-10,p*10);n.disabled=p==3},900)}</script>",
         "count": "<button id=n>載入更多（13 筆）</button><script>let p=1;n.onclick=()=>{p++;show(0,p*10);n.textContent=`載入更多（${23-p*10} 筆）`;if(p==3)n.remove()}</script>",
         "nested": "<div id=o><span><span onclick='go()'>下一頁</span></span></div><script>let p=1;function go(){p++;show(p*10-10,p*10);if(p==3)o.remove()}</script>",
+        "redraw": "<script>let k=0;if(sessionStorage.k){const id=setInterval(()=>{show(0,10);if(++k>25)clearInterval(id)},60)}sessionStorage.k=1</script>",
         "tall": "<div style='height:3000px'></div>",                                                  # 很長但沒有更多
     }
 
@@ -162,6 +163,12 @@ def test_items_further_down_a_growing_list_open(user, site):
     user.edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "ends_with", "value": "三"}]).do("next")
     user.do("add", kind="open").click("#t tbody td a", 20).do("add", kind="read").click("dd").do("next", "next", "next", "run")
     assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
+
+
+def test_a_list_that_redraws_while_loading_still_opens(user, site):
+    """清單載入後又重畫好幾次：標記好的列不見了，要重新找，不是等到逾時。"""
+    lists(user, site, "/j/redraw").do("yes", "next").do("add", kind="open").click("#t tbody td a").do("add", kind="read").click("dd").do("next", "next", "next")
+    assert [r.values.get("金額") for r in results(user)] == ["1000", "1001", "1002"], [r.reason for r in results(user)]
 
 
 def test_the_action_inside_the_button_is_pressed(user, site):
