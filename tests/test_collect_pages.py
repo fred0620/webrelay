@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 import pytest
 
@@ -11,6 +12,7 @@ sync_api = pytest.importorskip("playwright.sync_api", reason="需要 playwright"
 from test_collect_session import User  # noqa: E402
 
 from webrelay.drivers.browser import BrowserHost  # noqa: E402
+from webrelay.engine.util import Stopped  # noqa: E402
 
 TOTAL, SIZE = 23, 10
 NAMES = {i: f"案件{'甲乙丙丁戊己庚辛壬癸'[i % 10]}{'一二三'[i // 10]}" for i in range(TOTAL)}
@@ -56,6 +58,12 @@ def site():
         "more": "<button id=n>載入更多</button><script>let p=1;n.onclick=()=>setTimeout(()=>{p++;show(0,p*10);if(p==3)n.remove()},300)</script>",
         "lazy": "<div style='height:900px'></div><script>let p=1;onscroll=()=>{if(p<3&&innerHeight+scrollY>=document.body.scrollHeight-5){p++;setTimeout(()=>show(0,p*10),200)}}</script>",
         "two": "<button id=n>下一頁</button><hr>" + table(row(0), "other") + "<button onclick='other.dataset.bad=1'>下一頁</button><script>let p=1;n.onclick=()=>{p++;show(p*10-10,p*10);n.disabled=p==3}</script>",
+        # 資料先到，按鈕 0.8 秒後才能按；換頁時先放「載入中…」；按鈕上的筆數每次不同；動作寫在按鈕裡面那一層
+        "late": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{n.disabled=true;setTimeout(()=>{p++;show(p*10-10,p*10);setTimeout(()=>n.disabled=p==3,800)},300)}</script>",
+        "skeleton": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;n.disabled=true;document.querySelector('#t tbody').innerHTML='<tr><td>載入中…</td><td></td><td></td></tr>'.repeat(10);"
+                    "setTimeout(()=>{show(p*10-10,p*10);n.disabled=p==3},900)}</script>",
+        "count": "<button id=n>載入更多（13 筆）</button><script>let p=1;n.onclick=()=>{p++;show(0,p*10);n.textContent=`載入更多（${23-p*10} 筆）`;if(p==3)n.remove()}</script>",
+        "nested": "<div id=o><span><span onclick='go()'>下一頁</span></span></div><script>let p=1;function go(){p++;show(p*10-10,p*10);if(p==3)o.remove()}</script>",
         "tall": "<div style='height:3000px'></div>",                                                  # 很長但沒有更多
     }
 
@@ -109,7 +117,8 @@ def lists(user, site, path):
 
 @pytest.mark.parametrize("path, value", [
     ("/s/link", "next"), ("/s/self", "next"), ("/s/chevron", "next"), ("/s/bootstrap", "next"),
-    ("/j/ajax", "next"), ("/j/ant", "next"), ("/j/more", "next"), ("/j/two", "next")])
+    ("/j/ajax", "next"), ("/j/ant", "next"), ("/j/more", "next"), ("/j/two", "next"),
+    ("/j/late", "next"), ("/j/skeleton", "next"), ("/j/count", "next")])
 def test_every_page_is_read_once(user, site, path, value):
     lists(user, site, path)
     assert user.data["pages"]["value"] == value, user.data["pages"]
@@ -141,6 +150,28 @@ def test_items_on_later_pages_without_an_address(user, site, path):
     user.edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "ends_with", "value": "三"}]).do("next")
     user.do("add", kind="open").click("#t tbody td a", 20 if path == "/j/more" else 0).do("add", kind="read").click("dd").do("next", "next", "next", "run")
     assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
+
+
+def test_items_further_down_a_growing_list_open(user, site):
+    """打開後回來，清單重新載入、只剩前 10 筆：要捲到那一筆出現為止。"""
+    lists(user, site, "/j/lazy").do("yes", "yes")
+    user.edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "ends_with", "value": "三"}]).do("next")
+    user.do("add", kind="open").click("#t tbody td a", 20).do("add", kind="read").click("dd").do("next", "next", "next", "run")
+    assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
+
+
+def test_the_action_inside_the_button_is_pressed(user, site):
+    lists(user, site, "/j/nested").do("paged").click("#o span span").do("yes")
+    assert user.data["counts"]["in"] == TOTAL
+
+
+def test_stop_while_reading_pages(user, site):
+    lists(user, site, "/j/skeleton")
+    threading.Timer(0.5, user.session._stop.set).start()
+    began = time.monotonic()
+    with pytest.raises(Stopped):
+        user.do("yes")
+    assert time.monotonic() - began < 2
 
 
 def test_the_user_points_at_an_unusual_next_button(user, site):
@@ -180,6 +211,20 @@ def test_a_very_long_list_can_be_set_up_with_the_first_pages(user, site, monkeyp
     assert "超過 10 筆" in user.data["estimate"]
     user.do("run")
     assert len(results(user)) == TOTAL
+
+
+def test_first_pages_can_still_become_all_pages(user, site, monkeypatch):
+    """先用前幾頁設定，條件要的卻在後面：回清單按「對」，再問一次，改成全部讀完。"""
+    monkeypatch.setattr("webrelay.engine.collect.READ_FIRST", (1, 1000))
+    lists(user, site, "/s/link").do("yes")
+    user.session.ask_now = lambda text, choices: "all"
+    user.reopen("list").do("yes")
+    assert user.data["counts"]["in"] == TOTAL and "partial" not in user.data
+
+
+def test_one_more_example_after_reading_all_pages(user, site):
+    lists(user, site, "/s/link").do("yes").reopen("list").do("more").click("#t tbody td a")
+    assert user.card == "list" and user.data["pages"]["value"] == "next"
 
 
 def test_saved_flow_keeps_the_next_page(user, site):
@@ -253,3 +298,31 @@ def test_switching_between_a_page_and_a_list(user, site):
     assert user.card == "trial" and [r.values["淨值"] for r in results(user)] == ["61.5", "56.5", "50.5"], user.now
     user.reopen("where").edit(**{"from": "page"}).do("next").click("#t tbody td a").do("yes", "next")
     assert user.card == "actions" and "要打開之後才做得到" in user.now["payload"]["blocked"]
+
+
+def test_a_failed_switch_keeps_what_was_there(user, site):
+    """換地方打不開：原來設定好的都還在，後面的卡片照樣能打開，換回去也能繼續。"""
+    lists(user, site, "/s/link").do("yes", "next").do("add", kind="open").click("#t tbody td a").do("add", kind="read").click("dd").do("next", "next", "next")
+    user.reopen("where").edit(**{"from": "list", "text": "http://127.0.0.1:9/a\nhttp://127.0.0.1:9/b"}).do("next")
+    assert "打不開" in user.now["payload"]["error"]
+    user.reopen("output")
+    assert user.card == "output" and [c["name"] for c in user.data["sheets"][0]["columns"]][-1] == "金額"
+    user.do("next")
+    assert user.card == "where"
+    user.edit(**{"from": "page"}).do("next")
+    for _ in range(4):
+        if user.card == "trial":
+            break
+        user.do("yes" if user.card == "list" else "next")
+    assert user.card == "trial" and [r.values["金額"] for r in results(user)] == ["1000", "1001", "1002"], user.now
+
+
+def test_later_cards_wait_until_the_new_list_is_chosen(user, site):
+    paste(user, site, "0050\n0056").do("next").do("add", kind="read").click("dd").do("next", "next", "next")
+    assert user.card == "trial"
+    user.reopen("where").edit(**{"from": "page", "tab": "url", "url": f"{site.url}/s/link"}).do("next")
+    user.reopen("output")
+    assert user.now["kind"] == "point"
+    assert any("請先選好清單" in str(m["payload"].get("error")) for m in user.session.shown.values() if m["kind"] == "card")
+    user.click("#t tbody td a").do("yes")
+    assert user.card == "pick"

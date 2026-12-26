@@ -101,6 +101,7 @@ class Builder(CardFlow):
         self.set_count = 0
         self.spec: ItemsSpec | None = None
         self.items: list[Item] = []
+        self.base: list[dict] = []                         # 選清單時就有的條件（只要這一組）
         self.specs: dict[str, Any] = {}                    # 動作 id → OpenAction／DownloadAction／抓值的來源
         self.inside: set[str] = set()                      # 哪些動作要打開之後才做得到
         self.picked = None                                 # 使用者剛點的元素
@@ -152,8 +153,13 @@ class Builder(CardFlow):
     def leave(self, card: dict, option: str) -> str | None:
         name, data = card["name"], card["data"]
         if name == "where" and option == "next":
-            with self.session.busy(self):
-                self.open_list(data) if data["from"] == "list" else self.open_page(data)
+            before = {k: getattr(self, k) for k in self.PLACE}
+            try:
+                with self.session.busy(self):
+                    self.open_list(data) if data["from"] == "list" else self.open_page(data)
+            except (DriverError, UserError):               # 打不開：原來設定好的都還在，下次要用時再重新打開
+                vars(self).update(before, opened=None, stale_page=True)
+                raise
         if name == "list" and option == "yes":
             with self.session.busy(self):
                 return self.use_set(self.sets[data["chosen"]], data["pages"])
@@ -170,6 +176,8 @@ class Builder(CardFlow):
         elif name == "list" and option == "paged":
             self.point("next", "請點清單的「下一頁」或「載入更多」。", card)
         elif name == "list" and option == "more":
+            if self.position:                              # 讀過後面幾頁了，要從第一頁重新點
+                self.wanted = []
             self.point("list", "請再點一個也要的。" if self.wanted else "網頁重新打開過了，請重新點一筆。", "more")
         elif name == "list":
             self.ask_pick()
@@ -269,14 +277,18 @@ class Builder(CardFlow):
         elif not tab:
             payload["blocked"] = "這個分頁已經關掉了，請選別的。"
 
-    def compute_pasted(self, payload, data) -> None:
+    @staticmethod
+    def pasted_rows(data: dict) -> tuple[list[str], list[dict[str, str]]]:
+        """和檔名的 {日期}（執行當天）、{序號} 同名的欄位改叫「項目日期」。"""
         names, rows = pasted.parse(str(data["text"]))
+        again = {n: f"項目{n}" if n in FILE_VARS or n == GROUP_FIELD else n for n in names}
+        return [again[n] for n in names], [{again[k]: v for k, v in r.items()} for r in rows]
+
+    def compute_pasted(self, payload, data) -> None:
+        names, rows = self.pasted_rows(data)
         column = pasted.web_column(names, rows)
         data.update(count=len(rows), first=[r[names[0]] for r in rows[:3]], whole=bool(column), template="", previews=[], hosts=[], note="")
         payload["summary"] = f"貼上的清單，{len(rows)} 筆" if rows else "貼上清單"
-        same = len(rows) - len({r[column or names[0]] for r in rows}) if rows else 0
-        if same:
-            data["note"] = f"有 {same} 筆重複，只會做第一筆。"
         if not rows:
             payload["blocked"] = "請先貼上清單。"
         elif column:
@@ -291,36 +303,35 @@ class Builder(CardFlow):
             if found:
                 data["template"] = found
                 try:
+                    checked_host(found)
                     data["previews"] = [expand_url(found, r) for r in rows[:3]]
                 except UserError as exc:
                     payload["blocked"] = str(exc)
             else:
                 payload["blocked"] = "兩個網址不一樣的地方，要是清單裡的代碼，而且其他地方都一樣。請檢查貼的網址。" if one and two else "請貼清單裡其中兩筆的網址，我會找出哪一段是代碼。"
+        key = [n for n in names if f"{{{n}}}" in data["template"]]
+        same = len(rows) - len({tuple(r[k] for k in key) for r in rows}) if key else 0
+        if same:
+            data["note"] = f"有 {same} 筆重複，只會做第一筆。"
 
     def open_list(self, data: dict) -> None:
         """貼上的清單：每一筆用自己的網址打開。先開第一筆，確定打得開。"""
-        names, rows = pasted.parse(data["text"])
-        # 和檔名的 {日期}（執行當天）、{序號} 同名的欄位改叫「項目日期」
-        again = {n: n if n not in FILE_VARS and n != GROUP_FIELD else f"項目{n}" for n in names}
-        rows = [{again[k]: v for k, v in r.items()} for r in rows]
-        names = [again[n] for n in names]
+        names, rows = self.pasted_rows(data)
         url = data["template"]
-        for old, new in again.items():
-            url = url.replace(f"{{{old}}}", f"{{{new}}}")
         key = [n for n in names if f"{{{n}}}" in url]
         self.leave_detail()
-        moved = not self.spec or self.spec.from_kind != "list"
+        moved = self.spec is None or self.spec.from_kind != "list"
         self.spec = ItemsSpec(from_kind="list", source=ListSource("paste"), url=url, key=key, fields={n: FieldSpec() for n in names},
                               hosts=list(data["hosts"]) if data["whole"] else [])
         self.rows, self.base, self.partial, self.pages_read = rows, [], False, 1
         self.items = [Item(n, dict(r), build_key_text(keys := [r[k] for k in key]), keys, row_ref=n) for n, r in enumerate(rows)]
         self.numbers, self.total = STEPS["list"]
         self.opened, self.url, self.position = None, "", None
-        if moved:
-            self.keep_actions()
         self.open_item(self.items[0])
         self.title_text = self.web.title()
         self.leave_detail()
+        if moved:
+            self.keep_actions()
         self.columns_changed()
 
     def keep_actions(self) -> None:
@@ -374,6 +385,20 @@ class Builder(CardFlow):
                     data = card["data"]
                     data["choices"] = [dict(c, count=len(self.items), sample=self.names(3)) for c in data["choices"] if c["id"] == data["chosen"]]
 
+    def compute(self, card: dict) -> None:
+        if self.spec is None and card["name"] in ("pick", "actions", "value", "output"):      # 剛換地方，清單還沒選好：後面的先照原樣放著
+            card["payload"]["data"] = card["data"]
+            return
+        super().compute(card)
+
+    PLACE = ("spec", "items", "rows", "base", "numbers", "total", "url", "at", "title_text", "partial", "pages_read", "position", "places", "next", "scroll_told")
+
+    def answer(self, body: dict) -> str | None:
+        card = self.cards.get(body.get("message", ""))
+        if body.get("reopen") and card and card["name"] != "where" and not self.spec:
+            return "換了地方，請先選好清單，再改後面的。"
+        return super().answer(body)
+
     def lost_list(self) -> bool:
         """清單頁要重新打開：試做過、分頁關了，或使用者自己逛到別頁。"""
         return self.stale_page or self.web.list_url() not in {self.at, *self.places}
@@ -412,7 +437,7 @@ class Builder(CardFlow):
         tag, extra = self.pointing[mid][:2]
         with self.session.busy(self):
             if tag in ("list", "next"):
-                if tag == "next" and self.position:        # 翻到後面去了，從第一頁開始看
+                if self.position:        # 翻到後面去了，從第一頁開始看
                     self.stale_page = True
                 self.ensure_list()
             else:
@@ -477,7 +502,7 @@ class Builder(CardFlow):
         payload["summary"] = f"{now['label']}，{now['count']} 筆" if now else "還沒選"
         payload["blocked"] = "請選一種。" if not now else None if now["count"] else "這個網頁上找不到這份清單，請按「再點一個也要的」重新點。"
         pages = data["pages"]
-        pages["options"] = options([("one", "只有這一頁"), *([("next", f"後面每一頁都要（按「{self.next['text']}」）")] if self.next else []), ("scroll", "往下捲還有，全部都要")])
+        pages["options"] = options([("one", "只有這一頁"), *([("next", f"後面每一頁都要（按「{self.next['text'] or '下一頁'}」）")] if self.next else []), ("scroll", "往下捲還有，全部都要")])
         if pages["value"] not in {o["value"] for o in pages["options"]}:
             pages["value"] = "one"
         if now and pages["value"] != "one":
@@ -500,11 +525,11 @@ class Builder(CardFlow):
         spec.fields = {names[k]: v for k, v in spec.fields.items()}
         spec.key = [names.get(k, k) for k in spec.key]
         if kind == "next":
-            spec.more = MoreSpec(next=self.next["next"], text=self.next["text"])
+            spec.more = MoreSpec(next=self.next["next"], text=self.next["text"] or None)
         elif kind == "scroll":
             spec.more = MoreSpec(scroll=True)
         same = self.spec and self.position and spec.to_dict() == self.spec.to_dict()
-        if same and not self.stale_page:                   # 沒有改：好幾頁的不用重讀
+        if same and not self.stale_page and not self.partial:                   # 沒有改：好幾頁的不用重讀
             return None
         old, self.spec = self.spec, None                   # 要從第一頁開始，不要先讀舊的
         try:
@@ -1412,6 +1437,7 @@ class CollectSession(SessionBase):
     def _main(self) -> None:
         self.driver = self.make_driver("web")
         self.collector = self.engine.collector(self.driver)
+        self.collector.set_stop_event(self._stop)
         self.cards.start()
         while not self.cards.finished:
             self.check_stop()

@@ -6,14 +6,18 @@ import io
 import re
 from urllib.parse import quote, urlsplit
 
-HEADERS = re.compile(r"\S{0,6}(代碼|代號|編號|編碼|號碼|名稱|網址|連結|日期|年度)|公司|code|id|no\.?|name|url|link|date", re.I)
+HEADERS = re.compile(r"\S{0,6}(代碼|代號|編號|編碼|號碼|名稱|網址|連結|日期|年度)|公司|基金|股票|客戶|廠商|料號|單號|統編|品名|項目|code|id|no\.?|name|url|link|date", re.I)
 WEB = re.compile(r"https?://[^\s/]+", re.I)
 
 
 def parse(text: str) -> tuple[list[str], list[dict[str, str]]]:
     """貼上的文字 → (欄位名稱, 每一筆)。第一列看起來是欄位名稱時才當成名稱；值一律是文字，00123 不會變成 123。"""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-    rows = [[" ".join(c.split()) for c in row] for row in csv.reader(io.StringIO(text), delimiter="\t")]
+    try:
+        cells = list(csv.reader(io.StringIO(text), delimiter="\t"))
+    except csv.Error:                                      # 引號沒有關好：照一列一筆
+        cells = [line.split("\t") for line in text.split("\n")]
+    rows = [[" ".join(c.split()) for c in row] for row in cells]
     rows = [r for r in rows if any(r)]
     if len(rows) == 1 and len(rows[0]) == 1 and not WEB.match(rows[0][0]):       # 一行寫完的：0050、0056, 2330
         rows = [[c] for c in re.split(r"[,，、;；\s]+", rows[0][0]) if c]
@@ -22,8 +26,8 @@ def parse(text: str) -> tuple[list[str], list[dict[str, str]]]:
     width = max(map(len, rows))
     rows = [r + [""] * (width - len(r)) for r in rows]
     first, rest = rows[0], rows[1:]
-    titled = bool(rest) and all(first) and len(set(first)) == width and not any(re.search(r"\d", c) for c in first) and (
-        any(HEADERS.fullmatch(c) for c in first) or all(re.search(r"\d", r[0]) for r in rest))
+    # 只認常見的欄名。用「第一列沒有數字」去猜，會把 AAPL 或第一個網址吃掉
+    titled = bool(rest) and all(first) and len(set(first)) == width and any(HEADERS.fullmatch(c) for c in first)
     if titled:
         names, rows = [re.sub(r"[{}:]", "", c).strip() or f"欄{i}" for i, c in enumerate(first, 1)], rest
     else:

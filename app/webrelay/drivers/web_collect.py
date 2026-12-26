@@ -19,7 +19,6 @@ import re
 import time
 import uuid
 from contextlib import contextmanager
-from itertools import count
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -54,6 +53,11 @@ BATCH_LIMIT = 500
 PAGE_TIMEOUT = 30.0
 _LEADING_ZERO_CODE = re.compile(r"^0\d+$")
 _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\"?([^\";]+)\"?", re.IGNORECASE)
+
+
+LAST_PAGE = 2.0          # 「下一頁」不見或不能按，持續幾秒才算最後一頁
+SCROLL_WAIT = 4.0        # 捲到底之後，幾秒沒有再多才算沒有了
+LOADING = re.compile(r"(資料)?(載入|讀取|加載|加载|查詢|處理)中.{0,6}|請稍[候後].{0,3}|loading.{0,4}|please wait.{0,3}|[.…·\-—_\s]+", re.I)
 
 
 def _guess_field_type(values: list[str]) -> str:
@@ -322,6 +326,9 @@ class WebCollectDriver:
             scope.evaluate("([sel,y]) => window.__webrelayCollect.findScrollContainer(sel).scrollTop = y",
                            [spec.row, scroll])
             self._list_page.wait_for_timeout(120)
+            identity = find() or self._scroll_to(scope, spec, find)
+            if identity:
+                return identity
         elif spec.more and spec.more.next:
             if url and url != self._first_url and scope.url != url:
                 with self._navigation(self._list_page):
@@ -331,13 +338,30 @@ class WebCollectDriver:
                     return identity
             with self._navigation(self._list_page):
                 scope.goto(self._first_url, wait_until="domcontentloaded")
-            for n in range(2, page_no + 1):
-                if not self._advance(scope, spec, n):
-                    break
+            self._wait_loaded(scope, spec)
+            n = 2
+            while n <= page_no and (moved := self._advance(scope, spec, n)):
+                n += moved != "same"
         identity = find()
         if not identity:
             raise DriverError("清單上找不到這一筆")
         return identity
+
+    def _scroll_to(self, scope, spec, find):
+        """往下捲才載入的清單重新打開後，從頭一段一段捲，直到看到這一筆。"""
+        _eval_json(scope, "sel => window.__webrelayCollect.scrollEnd(sel, true)", spec.row)
+        quiet = time.monotonic()
+        height = None
+        while time.monotonic() - quiet < SCROLL_WAIT:
+            self._check_stop()
+            step = _eval_json(scope, "sel => window.__webrelayCollect.scrollStep(sel)", spec.row)
+            self._list_page.wait_for_timeout(120)
+            identity = find()
+            if identity:
+                return identity
+            if step.get("moved") or step.get("scrollHeight") != height:
+                quiet, height = time.monotonic(), step.get("scrollHeight")
+        return None
 
     def _locate_in_row(self, scope: Any, css: str, item: Item | None):
         if not self._last_row_sel or item is None:
@@ -809,7 +833,7 @@ class WebCollectDriver:
         found = _eval_json(scope, "args => window.__webrelayCollect.findNextControl(args)", [spec.row or "", ref])
         if found.get("problem"):
             raise DriverError(found["problem"])
-        return found if found.get("text") else None
+        return found if found.get("next") else None
 
     def grows(self, spec: ItemsSpec) -> bool:
         """往下捲會不會再多出幾筆。看完捲回最上面。"""
@@ -817,7 +841,7 @@ class WebCollectDriver:
         before = {self._row_key(r, spec) for r in self.rows_now(spec)}
         if not _eval_json(scope, "sel => window.__webrelayCollect.scrollEnd(sel)", spec.row or "").get("can"):
             return False
-        more, deadline = False, time.monotonic() + 1.5
+        more, deadline = False, time.monotonic() + 3
         while not more and time.monotonic() < deadline:
             self._check_stop()
             self._list_page.wait_for_timeout(120)
@@ -979,7 +1003,7 @@ class WebCollectDriver:
                 # 捲動清單本身的可捲動容器，最多等 3 秒看有沒有新 key 出現（掃描所有批次，超過 500 列也能偵測）
                 scroll_info = _eval_json(scope, "sel => window.__webrelayCollect.scrollStep(sel)", spec.row or "")
                 still_scrolling = bool(scroll_info.get("moved") and not scroll_info.get("atBottom"))
-                deadline = time.monotonic() + (0.15 if still_scrolling else 3.0)
+                deadline = time.monotonic() + (0.15 if still_scrolling else SCROLL_WAIT)
                 got_more = False
                 while time.monotonic() < deadline:
                     self._check_stop()
@@ -1008,10 +1032,6 @@ class WebCollectDriver:
                             break
                     if got_more:
                         break
-                    if not scroll_info.get("moved") and scroll_info.get("atBottom"):
-                        # 到底後仍給短暫 lazy-load 緩衝
-                        if time.monotonic() > deadline - 2.2:
-                            break
                 if got_more:
                     stagnant = 0
                     moved_without_new = 0
@@ -1020,7 +1040,7 @@ class WebCollectDriver:
                     continue
                 else:
                     stagnant += 1
-                    if stagnant >= 2:
+                    if stagnant >= (1 if not scroll_info.get("moved") else 2):      # 到底了，也等過了
                         return
             return
 
@@ -1028,7 +1048,9 @@ class WebCollectDriver:
         max_pages = more.max_pages
         seen_pages = set()
         shown: list[dict[str, str]] = []
-        for page_no in count(1):
+        page_no = 1
+        self._wait_loaded(scope, spec)
+        while True:
             batches = list(self._collect_page_batches(scope, spec, page_no=page_no))
             signature = tuple(tuple(row.items()) for batch in batches for row in batch.rows)
             if signature in seen_pages:
@@ -1044,17 +1066,53 @@ class WebCollectDriver:
             if page_no == max_pages and batches:
                 batches[-1].limit_reached = f"已達 {max_pages} 頁上限"
             yield from batches
-            if page_no == max_pages or not self._advance(scope, spec, page_no + 1, on_timeout=on_timeout):
+            if page_no == max_pages:
                 return
+            moved = self._advance(scope, spec, page_no + 1, on_timeout=on_timeout)
+            if not moved:
+                return
+            page_no += moved != "same"
+
+    def _loading(self, rows, spec) -> bool:
+        """網頁先放的空白列或「載入中…」：不是資料，還要等。"""
+        def text(row):
+            return "".join(str(row.get(k, "")) for k in (spec.key or row)).strip()
+        return bool(rows) and all(not (t := text(r)) or LOADING.fullmatch(t) for r in rows)
+
+    def _wait_loaded(self, scope, spec) -> None:
+        deadline = time.monotonic() + PAGE_TIMEOUT
+        while time.monotonic() < deadline and self._loading([r for b in self._collect_page_batches(scope, spec, 1) for r in b.rows], spec):
+            self._check_stop()
+            self._list_page.wait_for_timeout(100)
+
+    def _press_next(self, scope, spec, rows, before) -> str:
+        """按下一頁。找不到或不能按，要持續一陣子才算最後一頁：很多網站的按鈕比資料晚出現。"""
+        since = time.monotonic()
+        while True:
+            self._check_stop()
+            done = False
+            try:
+                result = _eval_json(scope, "args => window.__webrelayCollect.clickNextControl(...args)", [spec.more.next, spec.more.text, spec.row])
+                if result.get("status") == "clicked":
+                    return "clicked"
+                done = scope.evaluate("document.readyState === 'complete'")
+                if rows() != before:
+                    return "more"                          # 這一頁的資料還在增加
+            except Exception:  # noqa: BLE001 網頁正在換
+                self._check_stop()
+            if time.monotonic() - since >= (LAST_PAGE if done else PAGE_TIMEOUT):
+                return "end"
+            self._list_page.wait_for_timeout(120)
 
     def _advance(self, scope, spec, page_no, *, on_timeout=None):
+        """翻到下一頁。False 是沒有了；"same" 是還在這一頁，但又多出幾筆。"""
         def rows():
             return [r for batch in self._collect_page_batches(scope, spec, page_no) for r in batch.rows]
 
         before = rows()
-        result = _eval_json(scope, "args => window.__webrelayCollect.clickNextControl(...args)", [spec.more.next, spec.more.text, spec.row])
-        if result.get("status") != "clicked":
-            return False
+        pressed = self._press_next(scope, spec, rows, before)
+        if pressed != "clicked":
+            return "same" if pressed == "more" else False
         deadline = time.monotonic() + PAGE_TIMEOUT
         last = same = None
         while True:
@@ -1078,7 +1136,7 @@ class WebCollectDriver:
                 same = same or time.monotonic()
                 if time.monotonic() - same >= 1:
                     return False
-            if not current or current == before:
+            if not current or current == before or self._loading(current, spec):
                 last = None
             elif current != last:
                 last, since = current, time.monotonic()

@@ -961,7 +961,9 @@
     const icon = el.querySelector("img[alt],svg title,[aria-label],[title]");
     const said = [el.innerText || "", el.value, el.getAttribute("aria-label"), el.title, icon && (icon.getAttribute("alt") || icon.getAttribute("aria-label") || icon.getAttribute("title") || icon.textContent),
       only && (only.getAttribute("aria-label") || only.title)].map((t) => flatName(t || "")).find(Boolean) || "";
-    return said.replace(/(?<=\S)\s*[›»>→❯]+$/, "").replace(/\s*[(（]?\s*\d[\d,/ ]*[)）]?\s*$/, "").trim();
+    // 「載入更多（13 筆）」的數字每次都不同
+    return said.replace(/[(（]?\s*(還有|剩下?|共)?\s*\d[\d,/ ]*\s*(筆|項|個|則|件|頁|條|items?\b|results?\b)?(資料)?\s*[)）]?/gi, " ")
+      .replace(/(?<=\S)\s*[›»>→❯]+\s*$/, "").replace(/\s+/g, " ").trim();
   }
   const isOff = (el) => {
     const only = el.parentElement && el.parentElement.children.length === 1 ? [el.parentElement] : [];
@@ -983,7 +985,11 @@
       const hit = queryAllDeep(`[data-webrelay-ref="${ref}"]`)[0];
       const el = hit && (hit.closest(PRESS) || hit);
       const name = el ? controlName(el) : "";
-      if (!el || !name || name.length > 20) return JSON.stringify({ problem: "請點「下一頁」這種按鈕，不要點頁碼。" });
+      if (el && !/\d/.test(el.innerText || "") && !name) {      // 只有圖示：看 class 或 id 有沒有寫是「下一頁」
+        const css = [...el.classList].filter((c) => /next|right/i.test(c)).map((c) => `${el.tagName.toLowerCase()}.${CSS.escape(c)}`).find((c) => queryAllDeep(c).length === 1);
+        return JSON.stringify(css ? { next: css, text: "", off: isOff(el) } : { problem: "這個按鈕只有圖示，沒有辦法記住。請改選「往下捲還有」，或只做這一頁。" });
+      }
+      if (!el || !/\p{L}{2}|^[›»>→❯]+$/u.test(name) || name.length > 20) return JSON.stringify({ problem: "請點「下一頁」這種按鈕，不要點頁碼。" });
       return JSON.stringify({ next: kindOf(el), text: name, off: isOff(el) });
     }
     const all = queryAllDeep(PRESS).filter((el) => visible(el) && !(row && row.contains(el)));
@@ -999,12 +1005,15 @@
     if (text) {
       const row = rowSelector ? queryAllDeep(rowSelector)[0] : null;
       found = nearestTo(row, found.filter((el) => visible(el) && !(row && row.contains(el)) && controlName(el) === text));
+      found = found.filter((el) => !found.some((x) => x !== el && el.contains(x)));      // 外框和按鈕是同一種標籤時，按裡面的
     }
     const el = found[0];
     if (!el) return JSON.stringify({ status: "missing" });
     if (isOff(el)) return JSON.stringify({ status: "disabled" });
     window.__webrelayBeforeNext = true;
-    el.click();
+    let hit = el;                                          // 和真的點一樣，從最裡面那個開始：有的網站把動作寫在裡面
+    while (hit.children.length === 1 && hit.children[0] instanceof HTMLElement && flatName(hit.children[0].textContent) === flatName(hit.textContent)) hit = hit.children[0];
+    hit.click();
     return JSON.stringify({ status: "clicked" });
   }
 
