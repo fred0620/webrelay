@@ -388,7 +388,8 @@ def test_every_pasted_column_reaches_excel(user, site, tmp_path):
     paste(user, site, text, examples=[f"{site.url}/case?code=001", f"{site.url}/case?code=002"])
     assert "「日期」這一欄改叫「項目日期2」" in user.data["note"] and "是欄名" in user.data["note"]
     user.do("next").do("add", kind="read").click("dd").do("next", "next", "next", "run")
-    rows = list(load_workbook(next(tmp_path.rglob("*.xlsx"))).active.values)
+    books = [list(load_workbook(p).active.values) for p in tmp_path.rglob("*.xlsx")]      # 另一個是執行結果（狀態、原因）
+    rows = next(b for b in books if "摘要" in b[0] and len(b) == 3)
     assert rows[0][:4] == ("代碼", "項目日期2", "項目日期", "摘要") and [r[3] for r in rows[1:]] == ["回傳001", "回傳002"]
     assert [str(r[1])[:10] for r in rows[1:]] == ["2026-01-01", "2026-01-02"] and str(rows[1][2])[:10] == "2026-02-01"
     user.reopen("where").edit(text="代碼\t摘要\n001\t原來的\n002\t另一個").do("next")
