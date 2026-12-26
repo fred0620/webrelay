@@ -393,7 +393,7 @@ class WebCollectDriver:
             if found["count"] == 1 and (not on_detail or before == found or timeout == 0):      # 明細頁要連兩次一樣，內容才算到齊
                 return scope.locator(f'[data-webrelay-target="{token}"]').first, token, found["url"] if find.get("direct") else ""
             before = found
-                        again += 1                                     # 清單上沒有：可能剛好在重畫，再看兩次
+            again += 1                                     # 清單上沒有：可能剛好在重畫，再看兩次
             if time.monotonic() >= deadline or (not on_detail and (found["count"] > 1 or again > 2)):
                 self._clear_mark(scope, token)
                 raise DriverError(f"這一筆有 {found['count']} 個一樣的，分不出要哪一個" if found["count"] > 1 else "這一筆裡沒有示範的那個按鈕")
