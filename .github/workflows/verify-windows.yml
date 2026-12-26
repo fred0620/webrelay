@@ -1,0 +1,75 @@
+name: Verify PR45 on Windows
+on:
+  push:
+    branches: [verify/pr45]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      max-parallel: 8
+      fail-fast: false
+      matrix:
+        executable: [chrome.exe, msedge.exe]
+        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, tests/test_pasted.py, tests/test_collect_pages.py]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a5ff9c1ad3c72a2d2e2937409202a232db02f328
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv
+      - run: uv sync --frozen --project app --group ui
+      - name: Run serially and verify browser launches
+        if: startsWith(matrix.suite, 'tests/')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $name = '${{ matrix.executable }}'
+          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
+          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
+          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
+          git rev-parse HEAD
+          $env:PYTHONPATH = $env:RUNNER_TEMP
+          @'
+          import os
+          import pytest
+          from playwright.sync_api import BrowserType
+          launches = []
+          def watch(original):
+              def launch(self, *args, **kwargs):
+                  result = original(self, *args, **kwargs)
+                  launches.append(str(kwargs.get("executable_path")))
+                  return result
+              return launch
+          BrowserType.launch = watch(BrowserType.launch)
+          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
+          def pytest_sessionfinish(session, exitstatus):
+              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
+              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
+              if set(launches) != (set() if "${{ matrix.suite }}" == "tests/test_pasted.py" else {os.environ["WEBRELAY_BROWSER"]}) or stats.get("skipped"):
+                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify45.py"
+          app/.venv/Scripts/python.exe -m pytest -p verify45 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
+            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
+            Write-Host "::notice::Observed $browsers"
+          }
+          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
+            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
+            $suite = $report.testsuites.testsuite
+            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
+            foreach ($case in $suite.testcase) {
+              if ($case.failure -or $case.error -or $case.skipped) {
+                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
+                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
+              }
+            }
+          }
+          exit $code
