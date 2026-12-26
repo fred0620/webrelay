@@ -40,7 +40,7 @@ def site():
         "self": lambda p, last: f"<nav><a href=?p={p if last else p + 1}>下一頁</a></nav>",                  # 最後一頁連回自己
         "chevron": lambda p, last: f"<nav><a href=?p=1>«</a> <a href=?p={max(1, p - 1)}>‹</a> <a href=?p={min(3, p + 1)} {'class=disabled' if last else ''}>›</a> <a href=?p=3>»</a></nav>",
         "bootstrap": lambda p, last: f"<ul><li class='page-item'><a href=?p=1>1</a></li><li class='page-item {'disabled' if last else ''}'><a href=?p={min(3, p + 1)}>Next</a></li></ul>",
-        "word": lambda p, last: "" if last else f"<nav><a href=?p={p + 1}>往後翻</a></nav>",                      # 不常見的寫法：使用者自己指
+        "word": lambda p, last: "" if last else f"<nav><a href=?p={p + 1}>往後翻</a> <a href=?p=2>2</a></nav>",                      # 不常見的寫法：使用者自己指
     }
 
     @app.get("/s/<kind>")
@@ -153,8 +153,7 @@ def test_the_user_points_at_an_unusual_next_button(user, site):
 
 
 def test_a_page_number_is_not_the_next_button(user, site):
-    lists(user, site, "/s/link").session.cards.next = None
-    user.do("paged").click("nav a:text-is('2')")
+    lists(user, site, "/s/word").do("paged").click("nav a", 1)
     assert user.now["kind"] == "point" and "不要點頁碼" in user.now["text"]
 
 
