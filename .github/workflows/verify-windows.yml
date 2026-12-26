@@ -65,21 +65,26 @@ jobs:
              if kind=='split':code="n.remove();body.insertAdjacentHTML('beforeend',parts[0]);setTimeout(()=>body.insertAdjacentHTML('beforeend',parts[1]),850)"
              if kind=='async':code="n.disabled=true;setTimeout(()=>{"+code+";n.disabled=false},450)"
              if kind=='appendBusy':code="n.disabled=true;body.insertAdjacentHTML('beforeend','<tr><td>載入中…</td><td></td><td></td></tr>');setTimeout(()=>{body.deleteRow(-1);"+code+";n.disabled=false},850)"
-             nav=f'<button id=n>載入更多</button><script>let k=0,body=document.querySelector("tbody"),parts={json.dumps(batches)};n.onclick=()=>{{{code}}}</script>'
-            return '<meta charset=utf-8><h1>文件清單</h1><table><thead><tr><th>名稱</th><th>狀態</th><th>檔案</th></tr></thead><tbody>'+rows(ids)+'</tbody></table>'+nav
+             if kind in ['staged','safe','busy']:
+              batches=[rows([4,5]),rows([6]),rows([7,8,9])]
+              code="if(k++==0){body.innerHTML=parts[0];"+("n.disabled=true;" if kind=="safe" else "")+"setTimeout(()=>{if(k==1)body.insertAdjacentHTML('beforeend',parts[1]);n.disabled=false},950)}else{body.innerHTML=parts[2];n.remove()}"
+              if kind=='busy':
+               code=code.replace('body.innerHTML=parts[0];', "body.innerHTML=parts[0];body.setAttribute('aria-busy','true');document.querySelector('h1').textContent='共9筆，載入中…';").replace('n.disabled=false','body.removeAttribute("aria-busy");document.querySelector("h1").textContent="共9筆";n.disabled=false')
+             nav=f'<button id=n>{"下一頁" if kind in ("staged","safe","busy") else "載入更多"}</button><script>let k=0,body=document.querySelector("tbody"),parts={json.dumps(batches)};n.onclick=()=>{{{code}}}</script>'
+            return '<meta charset=utf-8><h1>共9筆</h1><table><thead><tr><th>名稱</th><th>狀態</th><th>檔案</th></tr></thead><tbody>'+rows(ids)+'</tbody></table>'+nav
            s=make_server("127.0.0.1",0,a,threaded=True)
            threading.Thread(target=s.serve_forever,daemon=True).start()
            a.url='http://127.0.0.1:'+str(s.server_port)
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','${{ matrix.suite == 'pages' && 'links overlap pinned async split update appendBusy' || 'excel urls special header urlcase codecase blank' }}'.split())
+          @pytest.mark.parametrize('kind','${{ matrix.suite == 'pages' && 'staged safe busy' || 'urlcase codecase collision' }}'.split())
           def test_run(user,local,kind):
            u=user
            base=local.url
            def report(*args):
             print()
             print('::notice::',kind,*args,u.asked)
-           if kind in ['excel','urls','special','header','urlcase','codecase','blank']:
+           if kind in ['excel','urls','special','header','urlcase','codecase','blank','collision']:
             codes=['001','002','003','004','001']
             url=base+'/d?code='
             text='代碼\t名稱\n'+'\n'.join(k+'\t分店'+k for k in codes)
@@ -89,6 +94,7 @@ jobs:
              codes=['A01','B02','C03','a01','D04']
              text='\n'.join((url if kind=='urlcase' else '')+k for k in codes)
             if kind=='blank':text='代碼\t名稱\n001\t甲\n002\t乙\n003\t丙\n\t丁\n005\t戊'
+            if kind=='collision':text='代碼\t日期\t項目日期\n001\t2026-01-01\t2026-02-01\n002\t2026-01-02\t2026-02-02\n003\t2026-01-03\t2026-02-03'
             if kind=='header':text='ID\nJP\nUS\nTW'; codes=['JP','US']
             u.edit(**{'from':'list','text':text,'examples':[url+k for k in codes[:2]]})
             seen=(u.data['count'],u.data['note'])
@@ -108,9 +114,16 @@ jobs:
            u.do('next','next')
            if u.card!='trial':report(seen,u.card,u.now['text']);return
            trial=[r.status for r in results(u)]
+           print()
+           print("::notice::Trial",kind,u.data['estimate'],u.data['notes'])
            local.hits.clear()
            u.do('run')
            report(seen,trial,local.hits,[(r.status,r.values.get('摘要')) for r in results(u)],[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[m['text'] for m in u.session.shown.values() if m['kind']=='say' and ('重複' in m['text'] or '略過' in m['text'])])
+          
+           if kind in ('urlcase','codecase','collision'):
+            from openpyxl import load_workbook
+            for file in u.folders.output_dir.glob('output/網頁抓資料/*/*.xlsx'.removeprefix('output/')):
+             if file.name!='結果.xlsx':print("::notice::export",kind,list(load_workbook(file).active.values))
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom45.py"
           app/.venv/Scripts/python.exe -m pytest -q -s --tb=short --junitxml="$env:RUNNER_TEMP/results.xml" "$env:RUNNER_TEMP/custom45.py"
           $code = $LASTEXITCODE
