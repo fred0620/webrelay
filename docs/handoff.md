@@ -8,6 +8,7 @@
 - 「下一頁」認字不認位置：`more` 多了 `text`，程式在 `_web_collect.js` 的「下一頁」那一段。發現認不出或按錯的寫法，加在 `tests/test_collect_pages.py` 的 `site`。
 - 好幾頁的清單：驅動記得每一筆在哪一頁（`position`／`reposition`），試做之後不用整份重讀。在清單那一列示範按鈕時，比的是現在網頁上的列（`rows_now`），不是全部的項目。
 - 貼上的清單：分欄位、找網址樣板在 `rules/pasted.py`（純文字，不碰網頁）。清單內容目前不會跟流程一起存，執行畫面（6c）要再請使用者貼。
+- 辨認欄分大小寫（`build_key_text`），但「做過的紀錄」（`key_hash`）仍不分，舊紀錄才認得。所以勾「只做沒做過的」時，只差大小寫的兩筆會被當成同一筆。
 - 已知限制：只有頁碼、沒有「下一頁」的清單不支援；往下捲之後超過 4 秒才出現的項目會漏；最後一頁的「下一頁」還能按但沒有反應時，會多問一次；清單在 iframe 裡時，每一筆約多等 10 秒。
 - 測試：`tests/test_pasted.py`、`tests/test_collect_pages.py`、`tests/ui/test_collect_real.py`。
 
