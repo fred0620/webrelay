@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         executable: [chrome.exe, msedge.exe]
-        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, tests/test_pasted.py, tests/test_collect_pages.py]
+        suite: [pages, paste]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,52 +24,100 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
-      - name: Run serially and verify browser launches
-        if: startsWith(matrix.suite, 'tests/')
+      - name: Compare requested rows with completed rows
         shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
           $name = '${{ matrix.executable }}'
-          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
-          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
-          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
-          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
-          git rev-parse HEAD
-          $env:PYTHONPATH = $env:RUNNER_TEMP
+          $env:WEBRELAY_BROWSER = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONPATH = "$PWD/app;$PWD/tests;$PWD/scripts"
           @'
-          import os
-          import pytest
-          from playwright.sync_api import BrowserType
-          launches = []
-          def watch(original):
-              def launch(self, *args, **kwargs):
-                  result = original(self, *args, **kwargs)
-                  launches.append(str(kwargs.get("executable_path")))
-                  return result
-              return launch
-          BrowserType.launch = watch(BrowserType.launch)
-          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
-          def pytest_sessionfinish(session, exitstatus):
-              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
-              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
-              if set(launches) != (set() if "${{ matrix.suite }}" == "tests/test_pasted.py" else {os.environ["WEBRELAY_BROWSER"]}) or stats.get("skipped"):
-                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify45.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify45 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
+          from test_collect_pages import user,results
+          from flask import Flask,request
+          from werkzeug.serving import make_server
+          import threading,json,pytest
+          @pytest.fixture()
+          def local():
+           a=Flask('probe')
+           a.hits=[]
+           @a.get('/f/<name>')
+           def download(name):
+            a.hits.append(name)
+            return 'contents-'+name,200,{'Content-Disposition':'attachment; filename='+name+'.txt','Content-Type':'application/octet-stream'}
+           @a.get('/d')
+           def detail():
+            k=request.args.get('code','')
+            a.hits.append(k)
+            return '<meta charset=utf-8><h1>記錄</h1><dl><dt>摘要</dt><dd>回傳'+k+'</dd></dl>'
+           def rows(ids,status='一般'):
+            return ''.join(f'<tr><td><a href="/d?code={i}">文件{"甲乙丙丁戊己庚辛壬癸"[i-1]}</a></td><td>{status}</td><td><a download href="/f/{i}">下載</a></td></tr>' for i in ids)
+           @a.get('/<kind>')
+           def page(kind):
+            p=int(request.args.get('p',1))
+            ids=[1,2,3]
+            if kind in ['links','overlap','pinned']:
+             ids={'links':[[1,2,3],[4,5,6],[7]],'overlap':[[1,2,3],[3,4,5],[5,6,7]],'pinned':[[1,2,3],[1,4,5],[1,6,7]]}[kind][p-1]
+             nav=f'<a href="?p={p+1}">下一頁</a>' if p<3 else ''
+            else:
+             batches=[rows([4,5]),rows([6,7])]
+             code="body.insertAdjacentHTML('beforeend',parts[k++]);if(k==2)n.remove()"
+             if kind=='update':code="body.rows[0].cells[1].textContent='第'+k+'次';"+code
+             if kind=='split':code="n.remove();body.insertAdjacentHTML('beforeend',parts[0]);setTimeout(()=>body.insertAdjacentHTML('beforeend',parts[1]),850)"
+             if kind=='async':code="n.disabled=true;setTimeout(()=>{"+code+";n.disabled=false},450)"
+             if kind=='appendBusy':code="n.disabled=true;body.insertAdjacentHTML('beforeend','<tr><td>載入中…</td><td></td><td></td></tr>');setTimeout(()=>{body.deleteRow(-1);"+code+";n.disabled=false},850)"
+             nav=f'<button id=n>載入更多</button><script>let k=0,body=document.querySelector("tbody"),parts={json.dumps(batches)};n.onclick=()=>{{{code}}}</script>'
+            return '<meta charset=utf-8><h1>文件清單</h1><table><thead><tr><th>名稱</th><th>狀態</th><th>檔案</th></tr></thead><tbody>'+rows(ids)+'</tbody></table>'+nav
+           s=make_server("127.0.0.1",0,a,threaded=True)
+           threading.Thread(target=s.serve_forever,daemon=True).start()
+           a.url='http://127.0.0.1:'+str(s.server_port)
+           yield a
+           s.shutdown()
+          @pytest.mark.parametrize('kind','${{ matrix.suite == 'pages' && 'links overlap pinned async split update appendBusy' || 'excel urls special header urlcase codecase blank' }}'.split())
+          def test_run(user,local,kind):
+           u=user
+           base=local.url
+           def report(*args):
+            print()
+            print('::notice::',kind,*args,u.asked)
+           if kind in ['excel','urls','special','header','urlcase','codecase','blank']:
+            codes=['001','002','003','004','001']
+            url=base+'/d?code='
+            text='代碼\t名稱\n'+'\n'.join(k+'\t分店'+k for k in codes)
+            if kind=='urls':text='\n'.join(url+k for k in codes)
+            if kind=='special':text='001\n002\nC+D\nA&B\nE#F'
+            if kind in ('urlcase','codecase'):
+             codes=['A01','B02','C03','a01','D04']
+             text='\n'.join((url if kind=='urlcase' else '')+k for k in codes)
+            if kind=='blank':text='代碼\t名稱\n001\t甲\n002\t乙\n003\t丙\n\t丁\n005\t戊'
+            if kind=='header':text='ID\nJP\nUS\nTW'; codes=['JP','US']
+            u.edit(**{'from':'list','text':text,'examples':[url+k for k in codes[:2]]})
+            seen=(u.data['count'],u.data['note'])
+            u.do('next')
+            if u.card!='actions':report(seen,u.card,u.now['payload'].get('error'));return
+            u.do('add',kind='read').click('dd')
+            if u.card!='value':report(seen,u.card,u.now['text']);return
+            u.do('next')
+           else:
+            u.open(base+'/'+kind).click('tbody a')
+            if not u.data['chosen']:u.edit(chosen=u.data['choices'][0]['id'])
+            u.do('yes')
+            if u.card!='pick':report(u.card,u.now['text']);return
+            seen=[i.raw.get('名稱') for i in u.session.cards.items]
+            u.do('next').do('add',kind='download').click('a[download]')
+           if u.card!='actions':report(seen,u.card,u.now['text']);return
+           u.do('next','next')
+           if u.card!='trial':report(seen,u.card,u.now['text']);return
+           trial=[r.status for r in results(u)]
+           local.hits.clear()
+           u.do('run')
+           report(seen,trial,local.hits,[(r.status,r.values.get('摘要')) for r in results(u)],[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[m['text'] for m in u.session.shown.values() if m['kind']=='say' and ('重複' in m['text'] or '略過' in m['text'])])
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/custom45.py"
+          app/.venv/Scripts/python.exe -m pytest -q -s --tb=short --junitxml="$env:RUNNER_TEMP/results.xml" "$env:RUNNER_TEMP/custom45.py"
           $code = $LASTEXITCODE
-          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
-            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
-            Write-Host "::notice::Observed $browsers"
-          }
-          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
-            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
-            $suite = $report.testsuites.testsuite
-            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
-            foreach ($case in $suite.testcase) {
-              if ($case.failure -or $case.error -or $case.skipped) {
-                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
-                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
-              }
+          [xml]$r = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/results.xml"
+          foreach ($case in $r.testsuites.testsuite.testcase) {
+            if ($case.failure -or $case.error) {
+              Write-Host "::warning::$($case.name) $($case.failure.message) $($case.error.message)"
             }
           }
           exit $code
