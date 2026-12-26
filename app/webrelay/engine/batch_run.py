@@ -1003,7 +1003,11 @@ class BatchRunner:
                 if getattr(action, "optional", False) and not isinstance(action, PageStep):
                     css = action.items.row if isinstance(action, Level) else action.css
                     frame = action.items.frame if isinstance(action, Level) else None
-                    if css and not self.driver.exists(css, item=row, frame=frame, timeout=2):
+                    if getattr(action, "find", None):
+                        if not self.driver.has_target(action.find, item=item, on_detail=on_detail):
+                            res.notes.append("沒有示範的那個按鈕，已略過")
+                            continue
+                    elif css and not self.driver.exists(css, item=row, frame=frame, timeout=2):
                         res.notes.append(f"找不到「{css}」，已略過")
                         continue
                     if not css and getattr(action, "field", None) and not res.values.get(action.field):

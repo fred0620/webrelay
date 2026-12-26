@@ -38,10 +38,13 @@ from ..contracts.batch import (
 )
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
+from ..logs import log
 from ..rules.clean import parse_typed_number
 from ..rules.conditions import build_key_text, evaluate_pick
 from ..rules.dates import parse_date
+from ..rules.headings import plain
 from ..rules.steps import needs_query_confirmation
+from .web import SCAN_JS
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 SNAPSHOT_JS = (Path(__file__).with_name("_web_snapshot.js")).read_text(encoding="utf-8")
@@ -338,6 +341,40 @@ class WebCollectDriver:
         if not ok:
             raise DriverError("找不到這一筆對應的網頁元素")
         return scope.locator(f'[data-webrelay-target="{token}"]').first, token
+
+    def _mark_target(self, scope, find: dict[str, Any], item: Item | None, *, on_detail: bool, timeout: float = 10):
+        """照 find 找示範的那個按鈕。文字、標籤、圖示都要一樣；找不到就說找不到，不改按同位置的。回傳 (元素, 標記, 可直接打開的網址)。"""
+        deadline = time.monotonic() + timeout
+        token = f"wr-{uuid.uuid4().hex[:12]}"
+        strip = [item.raw.get(name, "") for name in find.get("strip", [])] if item else []
+        before = None
+        self._inject(scope)
+        while True:
+            self._check_stop()
+            row = None
+            if not on_detail:
+                _, row = self._locate_in_row(scope, "", item)
+            try:
+                found = scope.evaluate(SCAN_JS, {"mode": "targetMark", "find": find, "strip": strip, "token": token, "in": row})
+            finally:
+                self._clear_mark(scope, row)
+            if found["count"] == 1 and (not on_detail or before == found or timeout == 0):      # 明細頁要連兩次一樣，內容才算到齊
+                return scope.locator(f'[data-webrelay-target="{token}"]').first, token, found["url"] if find.get("direct") else ""
+            before = found
+            if time.monotonic() >= deadline or (not on_detail and found["count"] != 1):
+                self._clear_mark(scope, token)
+                raise DriverError(f"這一筆有 {found['count']} 個一樣的，分不出要哪一個" if found["count"] > 1 else "這一筆裡沒有示範的那個按鈕")
+            scope.wait_for_timeout(100)
+
+    def has_target(self, find: dict[str, Any], *, item: Item | None, on_detail: bool, timeout: float = 2) -> bool:
+        scope = self._target_frame(self._active_page(on_detail), self._result_frame if on_detail else self._last_frame_sel)
+        try:
+            token = self._mark_target(scope, find, item, on_detail=on_detail, timeout=timeout)[1]
+        except DriverError:
+            self._check_stop()
+            return False
+        self._clear_mark(scope, token)
+        return True
 
     def _clear_mark(self, scope: Any, token: str | None) -> None:
         if not token:
@@ -710,6 +747,72 @@ class WebCollectDriver:
         """§2.1：點選的項目可能是哪幾種組合，最可能的在前面。計分在 _web_items.js。"""
         return rank_items_in(self._target_frame(self._active_page(False), frame), yes, no, frame)
 
+    # ---------- 建立流程時用（engine/collect.py） ----------
+
+    def adopt(self) -> None:
+        """從使用者已經開著的分頁開始：把它當成清單頁。"""
+        self._list_page = self._web.page
+        self._detail_page = None
+
+    def on_list(self) -> None:
+        """使用者接下來要點的是清單頁。"""
+        if self._list_page is not None and not self._list_page.is_closed():
+            self._web._page = self._list_page
+
+    def on_detail(self) -> None:
+        """使用者接下來要點的是打開的那一頁。"""
+        if self._detail_page is not None and not self._detail_page.is_closed():
+            self._web._page = self._detail_page
+
+    def find_like(self, ref: str, row: str | None, strips: list[list[str]]) -> dict[str, Any] | None:
+        """要按的東西怎麼認（open／download 的 find）。choices 是有好幾個一樣時可以怎麼分。
+
+        row 是清單列的選擇器，strips 是每一列專屬的字；在打開的那一頁時 row 是 None，只有一份。"""
+        frame, _ = self._web._frame_for_ref(ref)
+        self._inject(frame)
+        return frame.evaluate(SCAN_JS, {"mode": "targetPath", "ref": ref, "row": row, "strip": strips[0] if strips else [], "strips": strips})
+
+    def survey(self, field: FieldSpec) -> dict[str, Any]:
+        """打開的這一頁上，同名的值各在哪一列、哪個小標題底下（places），以及周圍固定的字（frame）。"""
+        scope = self._target_frame(self._active_page(True), self._result_frame)
+        self._inject(scope)
+        return _eval_json(scope, "spec => window.__webrelayCollect.surveyValue(spec, document)", {"css": field.css, "label": field.label, "tag": field.tag})
+
+    def places_like(self, find: dict[str, Any], item: Item) -> list[dict[str, str]]:
+        """打開的這一頁上，和示範同一種的按鈕各在哪裡。"""
+        scope = self._target_frame(self._active_page(True), self._result_frame)
+        self._inject(scope)
+        return scope.evaluate(SCAN_JS, {"mode": "targetPlaces", "want": find["want"], "strip": [item.raw.get(k, "") for k in find.get("strip", [])]})
+
+    def list_url(self) -> str | None:
+        """清單頁現在的網址；分頁關掉了就是 None。"""
+        page = self._list_page
+        return None if page is None or page.is_closed() else page.url
+
+    def title(self) -> str:
+        return self._web.page.title()[:120]
+
+    def has_next_page(self) -> bool:
+        """清單頁上有沒有還能按的「下一頁」。"""
+        return bool(self._web.page.evaluate("""() => [...document.querySelectorAll("a,button")].some((el) =>
+            /^(下一頁|下頁|next|next page|›|»|>)$/i.test((el.innerText || el.getAttribute("aria-label") || "").trim())
+            && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getClientRects().length)"""))
+
+    def choices(self, wanted: list[str], unwanted: list[str] | None = None) -> list[ItemSet]:
+        """點到的元素（ref）可能是哪幾種清單，最可能的在前面。"""
+        frame, selector = self._web._frame_for_ref(wanted[0])
+        if any(self._web._ref_frames.get(ref) != selector for ref in [*wanted, *(unwanted or [])]):
+            raise DriverError("這幾個在不同的框架裡，不能算同一份清單")
+        css = [[f'[data-webrelay-ref="{ref}"]' for ref in refs] for refs in (wanted, unwanted or [])]
+        return rank_items_in(frame, *css, selector)
+
+    def describe(self, ref: str, spec: ItemsSpec | None = None, *, work: bool = False, own: list[str] | None = None) -> dict[str, Any] | None:
+        """使用者點的元素怎麼記。給 spec 時找它在清單的哪一列、列裡的路徑；沒在列裡時 row 是 None、css 從整頁算。"""
+        frame, _ = self._web._frame_for_ref(ref)
+        self._inject(frame)
+        fields = {k: {"css": v.css, "attr": v.attr} for k, v in spec.fields.items()} if spec else {}
+        return _eval_json(frame, "args => window.__webrelayCollect.describeTarget(args)", [ref, spec.row if spec else None, fields, work, own or []])
+
     def _collect_page_batches(self, scope: Any, spec: ItemsSpec, page_no: int) -> Iterator[CollectedBatch]:
         self._inject(scope)
         fields_payload = spec.reads()
@@ -933,10 +1036,21 @@ class WebCollectDriver:
         target_url = direct_url or (item.raw.get(action.field, "") if action.field else "")
         self._return_item = item
         self._return_url = list_page.url
+        found = None
+        if action.find and not target_url:
+            scope = self._target_frame(list_page, self._last_frame_sel)
+            found = self._mark_target(scope, action.find, item, on_detail=False)
+            target_url = found[2]
+            if target_url:
+                self._clear_mark(scope, found[1])
         self._item_url = target_url or None
         if target_url and target_url.startswith(("http://", "https://")):
             if action.then in ("same", "none"):
-                self._goto(list_page, target_url, timeout)
+                try:
+                    self._goto(list_page, target_url, timeout)
+                except Exception:
+                    self._leave_failed_page(list_page)     # 不回到清單的話，後面每一筆都會找不到
+                    raise
                 self._web.wait_ready(timeout)
                 self._detail_page = list_page
                 return action.then
@@ -959,7 +1073,7 @@ class WebCollectDriver:
             def _on_page(new_page: Any) -> None:
                 opened_tabs.append(new_page)
 
-            el, tok = self._locate_in_row(scope, action.css, item)
+            el, tok = found[:2] if found else self._locate_in_row(scope, action.css, item)
             list_page.context.on("page", _on_page)
             try:
                 el.click(timeout=timeout * 1000)
@@ -987,6 +1101,19 @@ class WebCollectDriver:
             self._detail_page = list_page
             return "none" if action.then == "none" else "same"
         return "none"
+
+    def _leave_failed_page(self, page: Any) -> None:
+        """網址打不開時，分頁會停在瀏覽器的錯誤頁（晚一點才換過去）。回到清單。"""
+        try:
+            for _ in range(10):
+                self._check_stop()
+                if not page.url.startswith("http"):
+                    break
+                page.wait_for_timeout(100)
+            self.close_item("same")
+        except Exception as exc:  # noqa: BLE001
+            self._check_stop()
+            log.info("打不開之後回不到清單 err=%s", type(exc).__name__)
 
     def opened_address(self) -> str | None:
         page = self._detail_page or self._web.page       # 用網址樣板逐筆開啟時沒有明細分頁
@@ -1123,7 +1250,11 @@ class WebCollectDriver:
         page = self._active_page(on_detail)
         scope = self._target_frame(page, self._result_frame if on_detail else self._last_frame_sel)
         self._inject(scope)
-        payload = {k: {"css": v.css, "attr": v.attr} for k, v in fields.items()}
+        if item is not None:                               # 標題裡這一筆自己的名稱：存的是 {欄位}
+            def fill(text: str | None) -> str | None:
+                return text and re.sub(r"\{([^{}]+)\}", lambda m: plain(" ".join(item.raw[m[1]].split())) if item.raw.get(m[1]) else m[0], text)
+            fields = {k: replace(v, line=fill(v.line), section=fill(v.section), title=fill(v.title)) for k, v in fields.items()}
+        payload = {k: {"css": v.css, "attr": v.attr, "label": v.label, "tag": v.tag, "line": v.line, "section": v.section, "title": v.title, "frame": v.frame, "shape": v.shape} for k, v in fields.items()}
         identity = None
         if not on_detail and self._last_row_sel and item is not None:
             identity = self._row_identity(scope, item)
@@ -1154,6 +1285,9 @@ class WebCollectDriver:
                         if item.raw.get("href") and link.evaluate("a => a.href") != item.raw["href"]:
                             raise DriverError("附件連結已改變")
                         link.click(timeout=timeout * 1000, no_wait_after=True)
+                    elif action.find:
+                        el, tok, _ = self._mark_target(scope, action.find, item, on_detail=on_detail)
+                        el.click(timeout=timeout * 1000, no_wait_after=True)
                     elif on_detail:
                         (scope.locator(action.css).first if action.css else scope.locator("body").first).click(timeout=timeout * 1000, no_wait_after=True)
                     else:

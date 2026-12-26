@@ -274,7 +274,8 @@ def test_answer_right_after_typing_keeps_the_text(guide):
     g.press("對")                                              # 還沒等 0.25 秒就送出
     g.card("每一家公司要做什麼？")
     expect(g.page.get_by_role("list", name="會做的事")).to_contain_text("抓「實收資本」")
-    wait_until(lambda: g.mock.answers[-1].get("option") == "next")
+    # 編輯和回答同時在路上時，編輯可能比較晚到（合約 5.1 允許），所以不看順序
+    wait_until(lambda: any(a.get("option") == "next" and a.get("message") == g.mock.answers[-1].get("message") for a in g.mock.answers))
 
 
 @pytest.mark.parametrize("width", [400, 720])

@@ -56,6 +56,8 @@ class Hub:
                     self._call_shell("set_compact", True)      # 下一次執行從一條開始
             elif name == "toast":
                 self._call_shell("show_toast")
+            elif name == "state" and isinstance(data, dict) and data.get("guide") == "collect":
+                self._call_shell("set_compact", not data.get("waiting"))       # 卡片：誰在等回答只看 waiting
             elif name == "message" and isinstance(data, dict) and data.get("kind") in NEEDS_ANSWER:
                 self._call_shell("set_compact", bool(data.get("answered")))
         except Exception:  # noqa: BLE001 外觀失敗不影響流程

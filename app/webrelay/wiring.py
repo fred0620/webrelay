@@ -72,11 +72,21 @@ class PlacedDriver:
         self._arrange()
 
 
-def build_engine(store, base_url: str = "", shell=None):
+def make_collector(driver):
+    """0.5.0 的收集驅動要直接用網頁驅動，先拆掉計時與排視窗的外包。"""
+    from .drivers.web_collect import WebCollectDriver
+
+    while "_driver" in vars(driver):
+        driver = vars(driver)["_driver"]
+    return WebCollectDriver(driver)
+
+
+def build_engine(store, base_url: str = "", shell=None, folders=None, history=None):
     from .drivers import make_driver
     from .drivers.browser import BrowserHost
     from .engine import Engine
     from .outputs import make_output
+    from .outputs.batch import write_batch_table, write_result_workbook
 
     host = BrowserHost().load(paths.SETTINGS)
 
@@ -88,7 +98,8 @@ def build_engine(store, base_url: str = "", shell=None):
     def read_rows(source):
         return model.read_excel_rows(paths.WORKSPACE, source.path, source.sheet, source.header_row or 1)
 
-    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows, host=host)
+    return Engine(store, drivers, make_output(), paths.RUNS, paths.OUTPUT, user=_user(), read_rows=read_rows, host=host,
+                  collector=make_collector, folders=folders, history=history, table_writer=write_batch_table, result_writer=write_result_workbook)
 
 
 def build_folders():
@@ -106,7 +117,7 @@ def wire(shell=None, base_url: str = ""):
 
     store = build_store()
     folders, history = build_folders()
-    engine = build_engine(store, base_url, shell)
+    engine = build_engine(store, base_url, shell, folders, history)
     hub = Hub(engine, shell)
     server.configure(store, engine, hub, model, folders=folders, history=history)
     return hub

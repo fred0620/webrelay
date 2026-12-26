@@ -287,7 +287,7 @@ class WebDriver:
         self._ref_frames: dict[str, str] = {}   # ref → 所在 iframe 的選擇器
         self._events: list[tuple[Any, dict]] = []
         self._watching = False
-        self._intercept = False
+        self._intercept = self._exact = False
         self._record_installed = set()
         self._item_set: dict | None = None
         self.items_left: dict[str, int] = {}      # 沒列進清單的個數：讀不到組別、分不出要按哪一個、目前看不見
@@ -319,7 +319,7 @@ class WebDriver:
         self._context = self._page = None
         self._ref_frames.clear()
         self._events.clear()
-        self._watching = self._intercept = False
+        self._watching = self._intercept = self._exact = False
         self._record_installed = set()
         self._item_set: dict | None = None
         self.items_left = {}
@@ -1053,6 +1053,8 @@ class WebDriver:
 
     def _ensure_record(self) -> None:
         pages = [self._host.selected] if self._host.selected else list(self._host.pages)
+        if self._page is not None and self._page not in pages:
+            pages.append(self._page)                       # 工具從選定的分頁打開的那一頁，現在請使用者點的就是它
         for page in pages:
             if page.is_closed():
                 continue
@@ -1080,16 +1082,18 @@ class WebDriver:
                     if recording and frame != self._frame_for_ref(recording[0])[0]:
                         recording = None
                     frame.evaluate(
-                        "([w, i, r]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i;"
+                        "([w, i, r, e]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i; window.__webrelayExact = e;"
                         " window.__webrelayList = r; }",
-                        [bool(watching), bool(intercept), recording],
+                        [bool(watching), bool(intercept), recording, bool(watching) and self._exact],
                     )
                 except PlaywrightError:
                     pass   # 框架正在換頁
 
     @_guarded("無法開始錄製")
-    def start_watch(self, intercept: bool = False) -> None:
-        """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。"""
+    def start_watch(self, intercept: bool = False, exact: bool = False) -> None:
+        """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。
+        exact=True 回報點到的那個元素本身（清單的一格、要抓的字），不往上找可以操作的。"""
+        self._exact = bool(exact)
         self._click_opener = None
         self._events.clear()
         self._intercept = bool(intercept)
@@ -1104,7 +1108,7 @@ class WebDriver:
         self._watching = False
         self._events.clear()
         had_intercept = self._intercept
-        self._intercept = False
+        self._intercept = self._exact = False
         if self._record_installed and (was or had_intercept):
             try:
                 self._check_thread()

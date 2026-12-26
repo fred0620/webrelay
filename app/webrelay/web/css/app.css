@@ -155,6 +155,8 @@ label.ss-field__label { font-size: 11.5px; font-weight: 500; line-height: 16px; 
 .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .mini-table th { text-align: left; font-weight: 500; font-size: 11px; color: var(--ss-text); background: var(--ss-ink-1); padding: 5px 10px; white-space: nowrap; }
 .mini-table td { padding: 5px 10px; border-top: 1px solid var(--ss-line); white-space: nowrap; }
+.c-card[data-card="value"] .mini-table { table-layout: fixed; }          /* 三欄都看得到，長的字換行 */
+.c-card[data-card="value"] .mini-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 
 .shot-thumb {
   all: unset; position: relative; display: block; cursor: zoom-in; border-radius: var(--ss-radius-md); overflow: hidden;

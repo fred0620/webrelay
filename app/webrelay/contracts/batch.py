@@ -68,6 +68,13 @@ class FieldSpec:
     type: FieldType = "text"
     format: str | None = None
     clean: list[Any] = field(default_factory=list)
+    label: str | None = None           # 旁邊寫的名稱（「金額」）。對不上時改找同名的，找不到就是找不到
+    tag: str | None = None             # 有 label 時，要的是哪一種標籤
+    line: str | None = None            # 同一欄有好幾列時，是第一格寫著什麼的那一列
+    section: str | None = None         # 同一頁有好幾個同名的：在哪個小標題底下
+    title: str | None = None           # 小標題上面的標題（整頁的標題）
+    frame: list[str] | None = None     # 沒有名稱時，周圍固定的字的順序
+    shape: str | None = None           # 沒有名稱時，路徑上的結構；多一欄少一欄時不拿同位置的
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"css": self.css}
@@ -79,6 +86,20 @@ class FieldSpec:
             out["format"] = self.format
         if self.clean:
             out["clean"] = list(self.clean)
+        if self.label:
+            out["label"] = self.label
+        if self.tag:
+            out["tag"] = self.tag
+        if self.line is not None:
+            out["line"] = self.line
+        if self.section is not None:
+            out["section"] = self.section
+        if self.title is not None:
+            out["title"] = self.title
+        if self.frame:
+            out["frame"] = list(self.frame)
+        if self.shape:
+            out["shape"] = self.shape
         return out
 
     @classmethod
@@ -89,6 +110,7 @@ class FieldSpec:
             type=data.get("type") or "text",
             format=data.get("format"),
             clean=list(data.get("clean") or []),
+            label=data.get("label"), tag=data.get("tag"), line=data.get("line"), section=data.get("section"), title=data.get("title"), frame=data.get("frame"), shape=data.get("shape"),
         )
 
 
@@ -328,13 +350,14 @@ class OpenAction:
     field: str | None = None
     css: str | None = None
     then: Literal["same", "tab", "none"] = "tab"
+    find: dict[str, Any] | None = None      # 工具產生：示範的按鈕長什麼樣。有它就照它找，不看 css 的位置
 
     def to_dict(self) -> dict[str, Any]:
-        return {"open": _clean_dict({"field": self.field, "css": self.css, "then": self.then})}
+        return {"open": _clean_dict({"field": self.field, "css": self.css, "then": self.then, "find": self.find})}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "OpenAction":
-        return cls(field=data.get("field"), css=data.get("css"), then=data.get("then") or "tab")
+        return cls(field=data.get("field"), css=data.get("css"), then=data.get("then") or "tab", find=data.get("find"))
 
 
 @dataclass
@@ -359,9 +382,11 @@ class DownloadAction:
     empty: str = "fail"
     folder: str | None = None
     optional: bool = False
+    find: dict[str, Any] | None = None      # 同 OpenAction.find
 
     def to_dict(self) -> dict[str, Any]:
         return {"download": _clean_dict({
+            "find": self.find,
             "css": self.css,
             "field": self.field,
             "filename": self.filename,
@@ -378,7 +403,7 @@ class DownloadAction:
             css=data.get("css"),
             field=data.get("field"),
             filename=data.get("filename"),
-            folder=data.get("folder"), optional=data.get("optional", False),
+            folder=data.get("folder"), optional=data.get("optional", False), find=data.get("find"),
             all=data.get("all", False),
             empty=data.get("empty", "fail"),
             then=data.get("then") or "download",

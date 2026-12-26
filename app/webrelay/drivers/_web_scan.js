@@ -544,7 +544,7 @@
     let el = arg.target;
     if (el && el.nodeType !== 1) el = el.parentElement;
     if (!el) return null;
-    el = el.closest(SELECTOR) || el;
+    if (!arg.exact) el = el.closest(SELECTOR) || el;
     if (arg.token) el.setAttribute("data-webrelay-pick", arg.token);   // 錄製時標記，之後用 pick 找回
     return { item: describe(el), metrics: metrics() };
   }
@@ -996,6 +996,8 @@
     return hits.filter((el) => !hits.some((o) => o !== el && (o.contains(el) || el.contains(o)) &&
       ((tagOf(o) === want.tag) !== (tagOf(el) === want.tag) ? tagOf(o) === want.tag : o.contains(el))));
   };
+  // 按鈕上的字，數字留著：「第1季」和「第2季」不是同一個
+  const exactText = (el, strip) => flat(cut(rawText(el).replace(FILE_NAME, beforeName).replace(/[\d.,]+\s*(bytes?|[kmgt]i?b)\b/gi, " "), strip).replace(/\u0001/g, " "));
   // 名稱中只有它有的字：去掉和其他候選相同的開頭與結尾。沒有可用的字就回空字串。
   const keyword = (el, others, strip) => {
     const words = (x) => nameOf(x, strip).replace(/\.[a-z][a-z0-9]{1,4}(?=$|[^a-z0-9])/gi, " ")
@@ -1028,7 +1030,7 @@
   const chosen = (root, hits, choose, strip) => {
     if (!choose || !choose.length) return hits;
     for (const rule of choose) {                 // 後面的是試做時補示範的，前面的找不到才用
-      const out = rule.by === "all" ? hits : rule.by === "nth" ? hits.slice(rule.index, rule.index + 1)
+      const out = rule.by === "all" || rule.by === "any" ? hits : rule.by === "exact" ? hits.filter((x) => exactText(x, strip) === rule.text) : rule.by === "nth" ? hits.slice(rule.index, rule.index + 1)
         : rule.by === "heading" ? hits.filter((x) => headingOf(x, root, strip) === rule.text)
         : hits.filter((x) => nameOf(x, strip).includes(squash(rule.text)));
       if (out.length) return out;
@@ -1437,16 +1439,114 @@
     return target && pathFor(document.body, target, false, stripList(arg.strip));
   }
   // 回 {el} 或 {count}：0 個是找不到，2 個以上是分不出要哪一個。絕不改用同位置的另一個。
+  // 按鈕在哪裡（欄名、列名、緊鄰的字、小標題）。專屬的字與數字先去掉，才比得出是同一種地方
+  const steady = (text, strip) => squash(cut(squash(window.__webrelayCollect.settled(text)), strip).replace(/[\u0001\s:：()（）|｜,，、.。·_-]+/g, " "));
+  const placeText = (el, row, strip) => {
+    const place = { ...window.__webrelayCollect.placeOf(el, row) };
+    // 檔名就是連結：「甲公司_正本.pdf」和「丁公司_草稿.pdf」不同
+    const said = rawText(el);
+    place.file = new RegExp(FILE_NAME.source, "i").test(said) ? said.replace(/\.[a-z0-9]{2,5}(?=\s|$)/gi, " ") : "";
+    return Object.fromEntries(Object.entries(place).map(([k, v]) => [k, k === "slot" ? v : steady(v, strip)]));
+  };
+  const samePlace = (k, a, b) => (k === "section" || k === "title" ? window.__webrelayCollect.sameHeading(a, b) : a === b);
+  const inPlace = (place, near) => Object.entries(near).every(([k, v]) => samePlace(k, place[k] || "", v));
   const resolvePath = (root, path, strip) => {
     const { want } = path;
     if (!want) return { el: follow(root, path.parts) };
     const all = candidatesOf(root, want, strip);
-    const hits = chosen(root, all, path.choose, strip);
+    let hits = chosen(root, all, path.choose, strip);
+    if (path.near && hits.length) {                // 選好之後再核對在哪裡，「第 2 個」才不會因為先去掉別的而變成另一個
+      window.__webrelayCollect.freshTables();
+      hits = hits.filter((x) => inPlace(placeText(x, root === document.body ? null : root, strip), path.near));
+    }
     if (hits.length && (path.choose || []).some((c) => c.by === "all")) return { all: hits };
     if (hits.length === 1) return { el: hits[0] };
     if (hits.length) return { count: hits.length };
     return { count: 0 };
   };
+  // 0.5 起的流程（web_collect.py）：找法存在流程檔的 find，元素用 data-webrelay-target 標出來
+  // 每一筆專屬的字（項目名稱）由清單的欄位提供。看起來是動作的字不去掉，不然「下載」和「刪除」會變成一樣
+  const ownWords = (list) => stripList(list).filter((x) => !DOING.test(sayOf(x)));
+  // 只差在數字的按鈕：照寫的字認。別筆只是數字不同時，問要不要算同一種
+  const byNumber = (root, target, path, strip, peers) => {
+    const text = exactText(target, strip);
+    if (!path.want.text || !/\d/.test(text)) return path;
+    const exact = { by: "exact", text };
+    const texts = (box, own) => candidatesOf(box, path.want, own).map((x) => exactText(x, own));
+    const mine = texts(root, strip), others = peers.map(([box, own]) => texts(box, own));
+    const twice = [mine, ...others].some((list) => list.length > 1 && new Set(list).size === list.length);
+    if (twice) return { ...path, choose: [exact], choices: [exact, ...path.choices.filter((c) => c.by === "heading")], count: 1 };
+    // 打開的那一頁看不到別筆，所以有數字就問
+    if (mine.length > 1 || (peers.length && !others.some((list) => list.length && !list.includes(text)))) return path;
+    return { ...path, choose: [exact], choices: [{ by: "any" }, exact], count: 2 };
+  };
+  // 示範的在哪裡，別筆的是不是也在同樣的地方。near 是每一筆都一樣的，differs 是不一樣的（正本、草稿）
+  const byPlace = (row, target, path, strip, peers) => {
+    window.__webrelayCollect.freshTables();
+    const mine = placeText(target, row, strip);
+    const others = peers.map(([box, own]) => candidatesOf(box, path.want, own).map((x) => placeText(x, row && box, own))).filter((x) => x.length);
+    // 四筆以上、每一筆都不同：是上傳的人、承辦人這種各筆自己的字，不是「正本、草稿」
+    const single = others.filter((list) => list.length === 1).map((list) => list[0]);
+    const personal = (k) => k !== "column" && k !== "slot" && mine[k] && single.length >= 3 && new Set([mine[k], ...single.map((x) => x[k])]).size === single.length + 1;
+    const keys = Object.keys(mine).filter((k) => (mine[k] || (!row && (k === "section" || k === "title")) || others.some((list) => list.some((x) => x[k]))) && !personal(k));
+    const all = Object.fromEntries(keys.map((k) => [k, mine[k]]));
+    const near = Object.fromEntries(keys.filter((k) => others.every((list) => list.some((x) => samePlace(k, x[k], mine[k])))).map((k) => [k, mine[k]]));
+    const hits = candidatesOf(row || document.body, path.want, strip);
+    const here = hits.filter((x) => inPlace(placeText(x, row, strip), all));
+    const known = !others.length || others.some((list) => list.some((x) => inPlace(x, all)));
+    const out = { ...path, near, mine: all, places: [mine, ...others.flat()].slice(0, 30) };
+    // 同一筆裡有好幾個，在哪裡就分得出來（正本欄、草稿欄）：照示範的那個，不用問
+    return hits.length > 1 && here.length === 1 && known && keys.length ? { ...out, near: all, choose: [], choices: [], count: 1 } : out;
+  };
+  if (mode === "targetPlaces") {
+    window.__webrelayCollect.freshTables();
+    const strip = ownWords(arg.strip);
+    return candidatesOf(document.body, arg.want, strip).map((x) => placeText(x, null, strip));
+  }
+  if (mode === "targetPath") {
+    const target = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`)?.closest(SELECTOR);
+    if (!target) return null;
+    let path;
+    if (arg.row) {
+      const { items } = setEntries({ row: arg.row }, metrics());
+      const index = items.findIndex((x) => x.rowNode.contains(target));
+      if (index < 0) return null;
+      const own = (x) => ownWords((arg.strips || [])[x.at]);
+      const peers = items.filter((_, i) => i !== index).slice(0, 200).map((x) => [x.rowNode, own(x)]);
+      const row = items[index].rowNode;
+      // 整張卡片就是連結：按的就是這一筆自己
+      if (row === target) return { want: features(target, own(items[index])), choose: [], choices: [], count: 1, self: true };
+      path = byPlace(row, target, byNumber(row, target, pathFor(row, target, false, own(items[index]), peers), own(items[index]), peers), own(items[index]), peers);
+      path.alone = peers.length > 0 && !peers.some(([box, words]) => candidatesOf(box, path.want, words).length);
+      // 去掉這一筆專屬的字就沒有字了：可能是名稱，也可能每一筆是不同的動作（會簽、催辦）。列出來給人看
+      const said = flat(rawText(target));
+      if (!path.want.text && said && !path.want.file) {
+        const alike = [target, ...peers.map(([box, words]) => candidatesOf(box, path.want, words)).filter((x) => x.length === 1).map((x) => x[0])].slice(0, 200);
+        path.named = alike.map((x) => flat(rawText(x)));
+        // 網址只差編號（/news/1、/news/2）：連到同一種頁面，是名稱。/sign/1、/remind/2 不一樣，是不同的動作
+        const shapes = new Set(alike.map((x) => {
+          const link = x.closest("a[href]");
+          return link && /^https?:/.test(link.href) && !link.hasAttribute("onclick") && !link.getAttribute("href").startsWith("#")
+            ? decoded(link.href).split("#")[0].replace(/\d+/g, "#") : null;
+        }));
+        path.sameLink = shapes.size === 1 && !shapes.has(null) && alike.length > 1;
+      }
+    } else {
+      const strip = ownWords(arg.strip);
+      path = byPlace(null, target, byNumber(document.body, target, pathFor(document.body, target, false, strip), strip, []), strip, []);
+    }
+    return { near: path.near, mine: path.mine, places: path.places, want: path.want, choose: path.choose, choices: path.choices, count: path.count, named: path.named || null, alone: !!path.alone, sameLink: !!path.sameLink };
+  }
+  if (mode === "targetMark") {
+    const root = arg.in ? window.__webrelayCollect.queryAllDeep(`[data-webrelay-target="${CSS.escape(arg.in)}"]`)[0] : document.body;
+    if (!root) return { count: 0 };
+    const self = arg.find.self && arg.in;
+    const found = self ? { el: root.matches(ACTIONS) ? root : null } : resolvePath(root, arg.find, ownWords(arg.strip));
+    if (!found.el) return { count: found.count || 0 };
+    found.el.setAttribute("data-webrelay-target", arg.token);
+    const link = found.el.closest("a[href]");
+    return { count: 1, url: link && /^https?:/.test(link.href) ? link.href : "" };
+  }
   if (mode === "recordPath") {
     const anchor = document.querySelector(`[data-webrelay-ref="${CSS.escape(arg.ref)}"]`);
     if (!anchor && !arg.set) return null;

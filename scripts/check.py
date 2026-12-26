@@ -30,12 +30,14 @@ ROOT = Path(__file__).resolve().parent.parent
 STAMP = ROOT / ".pytest_cache" / "check-passed.json"   # 已在 .gitignore
 
 COLLECT = {"tests/test_web_collect.py", "tests/test_collect_levels.py", "tests/test_batch_run.py",
-           "tests/test_item_sets.py", "tests/test_snapshots.py"}   # 0.5 起的批次流程
+           "tests/test_item_sets.py", "tests/test_snapshots.py",
+           "tests/test_collect_session.py", "tests/ui/test_collect_real.py"}   # 0.5 起的批次流程
 GUIDE = {"tests/test_item_steps.py", "tests/test_item_choices.py", "tests/test_item_buttons.py",
          "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}   # 一步一步的流程
 DRIVER = {"tests/test_web_driver_browser.py"}
 BENCH = {"tests/test_bench.py"}
-SCREEN = {"tests/ui/test_collect_cards.py", "tests/ui/test_card_contract.py", "tests/ui/test_frontend.py", "tests/ui/test_downloads.py", "tests/ui/test_smoke.py"}
+SCREEN = {"tests/ui/test_collect_cards.py", "tests/ui/test_card_contract.py", "tests/ui/test_collect_real.py",
+          "tests/ui/test_frontend.py", "tests/ui/test_downloads.py", "tests/ui/test_smoke.py"}
 SLOW = COLLECT | GUIDE | DRIVER | BENCH | SCREEN
 
 # 由上往下，第一個符合的算數（* 也包含子資料夾）。依據是 2026-12-22 實測每個測試檔執行到哪些程式。
@@ -54,6 +56,8 @@ RULES: list[tuple[str, set[str]]] = [
     ("app/webrelay/engine/batch_run.py", COLLECT),
     ("app/webrelay/engine/level_log.py", COLLECT),
     ("app/webrelay/engine/repeats.py", COLLECT),
+    ("app/webrelay/engine/cards.py", {"tests/test_collect_session.py", "tests/ui/test_collect_real.py", "tests/ui/test_collect_cards.py"}),
+    ("app/webrelay/engine/collect.py", {"tests/test_collect_session.py", "tests/ui/test_collect_real.py"}),
     ("app/webrelay/engine/actions.py", GUIDE | DRIVER | BENCH),
     ("app/webrelay/engine/*", GUIDE | BENCH),
     ("app/webrelay/rules/*", COLLECT | BENCH),
@@ -63,14 +67,14 @@ RULES: list[tuple[str, set[str]]] = [
     ("app/webrelay/outputs/batch.py", COLLECT),
     ("app/webrelay/outputs/_values.py", COLLECT | GUIDE | BENCH),
     ("app/webrelay/outputs/*", GUIDE | BENCH),
-    ("app/webrelay/hub.py", GUIDE),
+    ("app/webrelay/hub.py", GUIDE | {"tests/ui/test_collect_real.py"}),
     ("app/webrelay/logs.py", GUIDE),
     ("app/webrelay/server.py", GUIDE | SCREEN | {"tests/test_batch_run.py"}),
     ("app/webrelay/web/*", SCREEN | {"tests/ui/test_e2e_ui.py"}),
     ("app/webrelay/demo/*", COLLECT | GUIDE | DRIVER | BENCH),
     ("app/webrelay/playground/*", COLLECT | GUIDE | DRIVER | BENCH),   # 編號頁面另外處理，見 slow_tests_for
     ("app/webrelay/shell/*", set()),
-    ("app/webrelay/wiring.py", set()),
+    ("app/webrelay/wiring.py", {"tests/test_collect_session.py"}),
     ("app/webrelay/bench.py", BENCH),
     ("app/webrelay/__main__.py", BENCH),
     ("app/webrelay/__init__.py", set()),

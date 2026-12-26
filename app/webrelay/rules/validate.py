@@ -28,7 +28,7 @@ START_KEYS = frozenset({"url"})
 ITEMS_KEYS = frozenset({"from", "row", "frame", "fields", "more", "source", "url", "key", "hosts", "group", "examples"})
 GROUP_KEYS = frozenset({"css", "name", "before"})
 EXAMPLES_KEYS = frozenset({"wanted", "unwanted", "chosen"})
-FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean"})
+FIELD_KEYS = frozenset({"css", "attr", "type", "format", "clean", "label", "tag", "line", "section", "title", "frame", "shape"})
 FIELD_TYPES = frozenset({"text", "number", "integer", "date"})
 MORE_KEYS = frozenset({"next", "max_pages", "scroll", "max_items"})
 SOURCE_KEYS = frozenset({"kind", "path", "sheet"})
@@ -36,8 +36,8 @@ PICK_KEYS = frozenset({"mode", "match", "where", "order", "limit", "only_new"})
 COND_KEYS = frozenset({"field", "op", "value"})
 ORDER_KEYS = frozenset({"by", "desc"})
 ONLY_NEW_KEYS = frozenset({"retry_failed", "check_children"})
-OPEN_KEYS = frozenset({"field", "css", "then"})
-DOWNLOAD_KEYS = frozenset({"css", "field", "filename", "then", "all", "empty", "folder", "optional"})
+OPEN_KEYS = frozenset({"field", "css", "then", "find"})
+DOWNLOAD_KEYS = frozenset({"css", "field", "filename", "then", "all", "empty", "folder", "optional", "find"})
 OUTPUT_KEYS = frozenset({"table", "tables"})
 TABLE_OUT_KEYS = frozenset({"file", "columns", "template"})
 RUN_KEYS = frozenset({"trial", "trial_inner", "confirm_above", "stop_after_failures", "delay_ms", "between_items"})
@@ -176,6 +176,13 @@ class _Validator:
             attr = spec["attr"]
             if not isinstance(attr, str) or (attr not in ALLOWED_ATTRS and not attr.startswith("data-")):
                 self.add(f"{path}.attr", f"不支援的屬性「{attr}」", "可用：href、src、title、value、alt 或 data-*")
+        for key in ("label", "tag", "line", "section", "title", "shape"):
+            if spec.get(key) is not None and not isinstance(spec[key], str):
+                self.add(f"{path}.{key}", f"{key} 必須是文字")
+        if spec.get("frame") is not None and not (isinstance(spec["frame"], list) and all(isinstance(x, str) for x in spec["frame"])):
+            self.add(f"{path}.frame", "frame 必須是文字清單")
+        if isinstance(spec.get("tag"), str) and not re.fullmatch(r"[a-z][a-z0-9-]*", spec["tag"]):
+            self.add(f"{path}.tag", "tag 必須是標籤名稱，例如 td")
         f_type = spec.get("type", "text")
         if not isinstance(f_type, str) or f_type not in FIELD_TYPES:
             self.add(f"{path}.type", f"不認得的欄位型別「{f_type}」", "可用：text、number、integer、date")
@@ -547,6 +554,30 @@ class _Validator:
         return all_fields, from_kind
 
 
+    def check_find(self, spec: dict, path: str) -> None:
+        """find 由工具產生。壞掉的不能用：缺了特徵會變成什麼都符合。"""
+        find = spec.get("find")
+        if find is None:
+            return
+        want = find.get("want") if isinstance(find, dict) else None
+        lists = ("words", "signs", "classes")
+        rules = find.get("choose", []) if isinstance(find, dict) else None
+        near = find.get("near", {}) if isinstance(find, dict) else None
+        ok = (isinstance(near, dict) and all(k in ("column", "line", "before", "after", "section", "title", "slot", "file") and isinstance(v, str) for k, v in near.items())
+              and isinstance(want, dict) and isinstance(want.get("tag"), str) and re.fullmatch(r"[a-z][a-z0-9-]*", want["tag"])
+              and isinstance(want.get("text"), str) and isinstance(want.get("file"), bool)
+              and all(isinstance(want.get(k), list) and all(isinstance(x, str) for x in want[k]) for k in lists)
+              and all(type(find.get(k, False)) is bool for k in ("self", "direct"))
+              and isinstance(find.get("strip", []), list) and all(isinstance(x, str) for x in find.get("strip", []))
+              and isinstance(rules, list) and all(isinstance(r, dict) and (
+                  r.get("by") in ("name", "heading", "exact") and isinstance(r.get("text"), str) and r["text"]
+                  or r.get("by") == "any"
+                  or r.get("by") == "nth" and type(r.get("index")) is int and r["index"] >= 0) for r in rules))
+        if not ok:
+            self.add(f"{path}.find", "這一段是工具產生的，內容不完整", "刪掉這個流程步驟，重新指一次")
+        elif not isinstance(spec.get("css"), str):
+            self.add(f"{path}.css", "有 find 時也要有 css")
+
     def actions(self, each, all_fields, from_kind, path):
         tables = self.tables
         has_work = False
@@ -614,6 +645,7 @@ class _Validator:
                         self.add(f"{ep}.open", "open 必須是物件")
                         continue
                     self.check_unknown_keys(spec, OPEN_KEYS, f"{ep}.open")
+                    self.check_find(spec, f"{ep}.{kind}")
                     has_css = isinstance(spec.get("css"), str)
                     has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
                     if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):
@@ -652,6 +684,7 @@ class _Validator:
                         self.add(ep, "all 必須是布林值，全部下載需要 css")
                     if spec.get("empty", "fail") not in ("ok", "fail"):
                         self.add(ep, "empty 只能是 ok 或 fail")
+                    self.check_find(spec, f"{ep}.{kind}")
                     has_css = isinstance(spec.get("css"), str)
                     has_field = isinstance(spec.get("field"), str) and bool(spec["field"].strip())
                     if "css" in spec and spec["css"] is not None and not isinstance(spec["css"], str):

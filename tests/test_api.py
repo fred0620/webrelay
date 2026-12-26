@@ -132,6 +132,7 @@ def test_session_start_answer_control(wired):
     assert client.post("/api/session/answer", json={"message": "m1", "option": "web"}).status_code == 200
     assert wired.engine.current().answers[0].option == "web"
     assert client.post("/api/session/answer", json={"option": "web"}).status_code == 400
+    assert client.post("/api/session/answer", json={"message": "m1", "values": ["x"]}).status_code == 400
     assert client.post("/api/session/control", json={"action": "view", "view": "overlay"}).status_code == 200
     assert wired.engine.current().views == ["overlay"] and wired.shell.views[-1] == "overlay"
     assert client.post("/api/session/control", json={"action": "view", "view": "big"}).status_code == 400

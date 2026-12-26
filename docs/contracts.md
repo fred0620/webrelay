@@ -189,6 +189,8 @@
 
 `adjust` 和示範一筆的 `steps` 答完就設 `replaced`：結果已經在 `list`、`actions` 裡，要改從那裡再打開。`actions` 的 `open` 帶著原來的內容打開，答完更新同一個動作，順序不變。`remove` 刪掉動作時，它的 `value` 卡片或裡面各層的卡片也設 `replaced`，移出佇列。
 
+刪掉的動作裡包含原來那一則時（例如停在裡面那層，回來把整層刪掉）：原來那一則跟著收掉，不用回去，佇列問完後從最後答的那張照平常往下走。
+
 `waiting` 是 null（引擎正在做事）時不能打開：回錯誤「等這一步做完，再改前面的。」，什麼都不變。
 
 所以除了原來那一則和正在問的那一張，其他卡片都是 `answered: true`，都能按「修改」。
@@ -198,7 +200,7 @@
 | `where`，還是同一種來源 | 最外層的 `list`、`pick` | `actions` 與裡面各層：是每一筆自己網頁上的事，試做時會檢查，做不到再用對話問 |
 | `where`，後面要問的卡片不一樣了（網頁 ↔ 清單，或清單的「網址」↔「在網頁上輸入」） | 最外層的 `before`、`steps`、`list`、`pick` 設 `replaced`，照上面的按鈕表重新建立，再問佇列、回到原來那一則。原來那一則是這幾張之一，或是它們問的，也一樣不用回去 | 同上 |
 | `before`、`steps`（先操作） | 最外層的 `list`、`pick` | 同上 |
-| `list` | 同一層的 `pick` | 同上 |
+| `list` | 同一層的 `pick`。清單的欄位不一樣了，要交出的欄位也要換，答過就一起確認 | 同上 |
 | `pick`、`adjust`、`trial` | 沒有 | 全部 |
 | `actions`、`value` | `output`（多了或少了欄位、檔案時） | 其他 |
 | `output` | 沒有 | 全部 |
@@ -232,6 +234,8 @@
 | `output` | `filename`（沒有下載時是 null）、`filename_preview`、`vars: ["{公司}"]`、`sheets: [{id, name, on, columns: [{id, name, on, from?}]}]`、`template` |
 | `trial` | `rows: [{text, depth, status: ok／partial／failed／skipped／running, detail?}]`、`notes: [文字]`、`estimate` |
 
+引擎還做不到的選項不要列出來，前端就不會顯示：`where` 的 `sources?: ["page"]`、`pick` 的 `modes?: ["all", "where"]`（沒給就是全部都有）；`output` 的 `template` 是 null 時沒有樣板欄；`actions` 裡 `always: true` 的動作不能設成「有些筆沒有」。`before` 這張也可以整張跳過，`n`、`total` 只算會出現的。`pick.items` 最多列 200 筆，數量看 `counts`。
+
 卡片內容裡的按鈕（不在 `options`）：
 
 | `card` | `option` | `values` |
@@ -255,7 +259,7 @@
 | POST | `/api/flows/<id>/parse` | `{text}`（從 Excel 貼上的 TSV） | `{columns, rows, errors: [{row, column, message}]}` |
 | GET | `/api/dictionary` | — | `{elements: {名稱: Element}, pending: [PendingUpdate], usage: {名稱: [flow id]}}` |
 | POST | `/api/dictionary/pending/<id>` | `{approve: bool}` | `{ok}` |
-| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素）、`{kind: "collect", flow?}`（0.5.0 網頁抓資料；PR 6 才接上，目前只有假伺服器支援）或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
+| POST | `/api/session` | `{kind: "build", flow?, step?}`（step：直接重新指定那一步的元素）、`{kind: "collect", flow?}`（0.5.0 網頁抓資料；`flow` 還沒支援）或 `{kind: "run", flow, rows: [{變數: 值}], mode: "auto"\|"step"}` | `{id}`；已有進行中的 session 回 409 |
 | GET | `/api/session` | — | `snapshot()` 或 `null` |
 | POST | `/api/session/answer` | `Answer` | `{ok}` |
 | POST | `/api/session/control` | `{action: "stop"}`、`{action: "view", view}` 或 `{action: "width", width}`（側邊欄展開 720／收合 400） | `{ok}` |
@@ -291,11 +295,11 @@
 
 - 流程模型：`BatchFlow`（`webrelay`、`id`、`description`、`system`、`start`、`items`、`pick`、`each`、`output`、`run`）。顯示名稱取自資料夾名稱，`flow.yaml` 不含 `name`。
 - `items`：`ItemsSpec`（`from` → Python 屬性 `from_kind`: `page`｜`list`、`row`、`frame`、`fields: dict[str, FieldSpec]`、`more: MoreSpec | None`、`source: ListSource | None`、`url`、`key: list[str]`）。
-- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。
+- `FieldSpec`：`css`（允許 `""` 代表列本身）、`attr`（`href`／`src`／`title`／`value`／`alt`／`data-*`）、`type`（`text`／`number`／`integer`／`date`）、`format`（明確日期格式）、`clean`（清理步驟清單）。只用在 `read`：`label`（旁邊寫的名稱，對不上時改找同名的）、`tag`、`line`（同一欄有好幾列時，第一格寫著什麼的那一列）、`section`（同名的有好幾個時，在哪個標題底下）、`title`（那個標題上面的標題；`＃` 是每一筆不同的數字、`＊` 是每一筆不同的一個詞、`{欄位}` 是那一筆在清單上的字）、`frame`、`shape`（沒有名稱時，周圍固定的字的順序與位置結構）。對不上就算找不到。
 - `MoreSpec`：`next`＋`max_pages`，或 `scroll: true`＋`max_items`。
 - `ListSource`：`kind`（`paste`｜`excel`）、`path`（相對流程資料夾）、`sheet`。
 - `pick`：`PickSpec`（`mode`: `all`｜`rules`｜`ask`、`match`: `all`｜`any`、`where: list[Condition]`、`order: OrderSpec | None`、`limit: int | None`、`only_new: OnlyNewSpec | None`）。
-- `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。
+- `each`：有序動作清單，支援 `OpenAction`（`open`）、`ReadAction`（`read`）、`DownloadAction`（`download`）；`then` 為 `same`｜`tab`｜`none`｜`download`。`open`、`download` 的 `find` 是示範的按鈕長什麼樣（`{want, choose, near?, strip?, self?, direct?}`；`near` 是欄名、列名、前後緊鄰的字、小標題、第幾格，由 `driver.find_like` 產生）；有它就只照它找，不看 `css` 的位置，找不到就是找不到。
 - `output`：`OutputSpec`（`table: TableOutputSpec | None`）；`TableOutputSpec` 含 `file`、`columns`（清單或對照字典）、`template`（相對流程資料夾的 `.xlsx`）。
 - `run`：`RunSpec`（`trial`、`stop_after_failures`、`delay_ms`）。
 - 驗證與結果：`Problem(path, line, message, suggestion)`、`ItemStatus`（`pending`｜`running`｜`ok`｜`failed`｜`skipped`｜`undecided`）、`Item`、`ItemResult`。

@@ -2,7 +2,17 @@
 
 給接手的開發者或 AI（例如 Antigravity）看。**每完成一段工作就更新這份文件並 commit。**
 
-## 0.5.0 5d 對話裡的卡片（`feat/collect-conversation`，**停在這裡等負責人確認截圖**）
+## 0.5.0 6a 真的引擎：一個網頁上的清單（`feat/collect-ui`）
+
+- PR 6 分成 6a、6b、6c，內容見規格 §7。6a 走得完：開網頁或選分頁 → 點一筆 → 確認清單 → 條件 → 點進去／下載／抓值 → 試做 → 全部執行或存起來。首頁還沒有入口。
+- `engine/cards.py` 是對話規則，真的引擎 `engine/collect.py` 與假引擎 `scripts/dev_collect.py` 共用；改規則只改這裡，`tests/test_card_contract_doc.py` 會隨機亂按檢查。
+- 引擎不 import 驅動、流程資料夾、Excel 輸出；由 `wiring.py` 交給 `Engine(collector=, folders=, history=, table_writer=, result_writer=)`。
+- 自己試：啟動工具後，在側邊欄的主控台執行下面 5d 那段 `fetch(…{"kind":"collect"}…)`。測試場網址是 `http://127.0.0.1:<埠>/demo/02-list.html`。
+- 測試：`tests/test_collect_session.py`（引擎＋真的瀏覽器）、`tests/ui/test_collect_real.py`（再加上真的側邊欄與服務）。截圖 `tests/ui/screens/real-*.png`。
+- 按哪個按鈕、抓哪個值都不靠位置：流程檔的 `find`、`label`、`tag`、`line`、`section`、`title`、`frame`、`shape`，見規格「As built in 6a」。做錯的案例都在 `tests/test_collect_session.py` 的 `site`，發現新的就加在那裡。
+- 還沒做：清單有好幾頁（看到「下一頁」會先說明）、規則編輯、樣板、草稿、執行中的完整畫面。停止時已經設定的內容不會保留。
+
+## 0.5.0 5d 對話裡的卡片（`feat/collect-conversation`，[PR #43](https://github.com/fred0620/webrelay/pull/43) 已合併）
 
 - 只有畫面與假資料，首頁沒有入口（規格：PR 6 才出現）。自己試：`uv run --project app python scripts/dev_mock.py`，開 <http://127.0.0.1:8766> 後在主控台執行 `fetch("/api/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: '{"kind":"collect"}'})`。
 - 合約在 `docs/contracts.md` 第 5.1 節：卡片是一則訊息，內容在對話裡、按鈕固定在底部；編輯用 `draft: true` 送回引擎重算，改前面的用 `reopen: true`。前端（`web/js/components/cards.js`）不判斷下一張。

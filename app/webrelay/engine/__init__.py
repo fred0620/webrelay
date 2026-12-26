@@ -11,6 +11,7 @@ Engine 實作 contracts.ports.Engine：開始建立精靈（start_build）或執
 - checks.py    檢查規則的比對（純函式）
 - build.py     建立精靈
 - run.py       執行與修復
+- collect.py   0.5.0 建立「網頁抓資料」；cards.py 是它的對話規則
 - text.py      對話文字與選項 id
 - util.py      小工具（{變數} 展開、步驟走訪、id 產生）
 
@@ -30,6 +31,7 @@ from ..contracts.model import Flow
 from ..contracts.ports import Emit, ExcelOutput, FlowStore
 from .actions import ActionsMixin
 from .build import BuildMixin
+from .collect import CollectSession
 from .pointing import PointingMixin
 from .run import RunMixin
 from .session import SessionBase
@@ -102,7 +104,8 @@ class Engine:
     """實作 contracts.ports.Engine。"""
 
     def __init__(self, store: FlowStore, drivers: DriverFactory, outputs: ExcelOutput,
-                 runs_dir: Path, output_dir: Path, user: str = "", read_rows=None, host=None):
+                 runs_dir: Path, output_dir: Path, user: str = "", read_rows=None, host=None,
+                 collector=None, folders=None, history=None, table_writer=None, result_writer=None):
         self.store = store
         self.drivers = drivers
         self.outputs = outputs
@@ -110,6 +113,9 @@ class Engine:
         self.output_dir = Path(output_dir)
         self.user = user
         self.read_rows = read_rows   # Source → [{欄名: 值}]（Excel 來源；整合層提供）
+        # 0.5.0 網頁抓資料，都由整合層提供：驅動 → 收集驅動、流程資料夾、做過的紀錄、兩個 Excel
+        self.collector, self.folders, self.history = collector, folders, history
+        self.table_writer, self.result_writer = table_writer, result_writer
         self._lock = threading.Lock()
         self._session: Session | None = None
         self.idle_emit = lambda *_: None
@@ -238,6 +244,12 @@ class Engine:
         elif flow_id:
             self.store.get_flow(flow_id)          # 找不到丟 KeyError
         return self._start(lambda: Session(self, emit, "build", flow_id=flow_id, step_id=step_id))
+
+    def start_collect(self, emit: Emit) -> CollectSession:
+        """0.5.0 建立「網頁抓資料」。"""
+        if self.collector is None or self.folders is None:
+            raise UserError("這個版本還不能建立網頁抓資料")
+        return self._start(lambda: CollectSession(self, emit))
 
     def start_run(self, emit: Emit, flow_id: str, rows: list[dict[str, str]],
                   mode: Literal["auto", "step"] = "auto") -> Session:
