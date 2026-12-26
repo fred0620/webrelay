@@ -40,7 +40,7 @@ from ..contracts.errors import UserError
 from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..logs import log
-from ..rules.clean import apply_clean
+from ..rules.clean import apply_clean, normalize_text
 from .level_log import LevelLog, history_key
 from ..rules.conditions import eval_condition, key_hash, build_key_text, evaluate_item, evaluate_pick, PickResult
 from ..rules.variables import expand_filename, expand_url, expand_template
@@ -102,7 +102,7 @@ def _load_jsonl(path: Path) -> dict[int, ItemResult]:
                 if not line:
                     continue
                 try:
-                    rec = ItemResult.from_dict(json.loads(line))
+                    rec = _fresh_key(ItemResult.from_dict(json.loads(line)))
                     if not rec.levels:
                         out[rec.index] = rec
                 except (ValueError, TypeError):
@@ -212,6 +212,13 @@ def _query_targets(step, following):
     return targets if any(t.fields or t.rows or t.links or t.conditions for t in targets.values()) else None
 
 
+def _fresh_key(record):
+    """舊版的紀錄不分大小寫。辨認欄的原值都在，照現在的方式重算，才對得上網頁上的同一筆。"""
+    if record.key and record.key_values and [normalize_text(v) for v in record.key_values] == [normalize_text(v) for v in record.key.split("\x1f")]:
+        record.key = build_key_text(record.key_values)
+    return record
+
+
 def _identity(item):
     # 未設定辨認欄的舊清單才使用原計畫中的位置。
     return item.key or ("position", item.index)
@@ -264,7 +271,7 @@ def _restore_plan(path, flow):
                 raise UserError("上次執行的計畫不完整")
             started = datetime.fromisoformat(row["started_at"])
             inputs = row.get("inputs", {})
-            item = Item.from_dict(row)
+            item = _fresh_key(Item.from_dict(row))
             entry = evaluate_item(item, flow)
             entry.item = item
             entry.status, entry.reason = row["status"], row["reason"]
