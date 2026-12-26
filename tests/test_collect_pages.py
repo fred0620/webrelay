@@ -72,6 +72,10 @@ def site():
         rows = json.dumps([row(i) for i in range(TOTAL)])
         return page(f"{table('')}<script>const R={rows},B=document.querySelector('#t tbody');function show(a,b){{B.innerHTML=R.slice(a,b).join('')}};show(0,10)</script>{scripts[kind]}")
 
+    @app.get("/framed")
+    def framed():
+        return page("<h1>外框</h1><iframe id=list src='/j/tall' width=800 height=500></iframe>")
+
     @app.get("/d/<i>")
     def detail(i):
         app.hits.append(i)
@@ -172,6 +176,25 @@ def test_stop_while_reading_pages(user, site):
     with pytest.raises(Stopped):
         user.do("yes")
     assert time.monotonic() - began < 2
+
+
+def test_a_list_and_its_pages_inside_an_iframe(user, site):
+    def click(css):
+        s, mid = user.session, user.session.state.waiting
+        s.driver.page.frame_locator("#list").locator(css).first.click()
+        for _ in range(20):
+            s.guard(s.look)
+            if s.state.waiting != mid:
+                return
+    user.open(f"{site.url}/framed")
+    click("#t tbody td a")
+    user.do("yes").edit(mode="where", where=[{"id": "w", "field": "名稱", "op": "is", "value": NAMES[0]}]).do("next").do("add", kind="open")
+    click("#t tbody td a")
+    user.do("add", kind="read")
+    click("dd")
+    if user.now["kind"] == "choices":                      # 只有一筆，沒有別筆可以比
+        user.do("all")
+    assert [p[2] for p in user.data["preview"]] == ["1000"]
 
 
 def test_the_user_points_at_an_unusual_next_button(user, site):

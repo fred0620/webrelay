@@ -1213,6 +1213,8 @@ class WebCollectDriver:
                 return "tab"
             self._web.wait_ready(timeout)
             self._detail_page = list_page
+            if self._last_frame_sel and list_page.url == before_url:
+                self._result_frame = self._last_frame_sel  # 清單在 iframe 裡，打開的內容也在同一個 iframe
             return "none" if action.then == "none" else "same"
         return "none"
 
