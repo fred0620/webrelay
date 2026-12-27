@@ -969,6 +969,7 @@ def test_async_query_unchanged(collector, demo_url, tmp_path):
     assert "內容沒有變" in result.results[0].notes
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("frame,initial", [(False, True), (False, False), (True, True)])
 def test_async_query_no_data(collector, demo_url, tmp_path, frame, initial):
     wait = _WAIT_RESULT.replace('css:', 'frame: "#panel", css:') if frame else _WAIT_RESULT

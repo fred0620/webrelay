@@ -428,6 +428,11 @@ class PageStep:
     message: str | None = None
     title: str | None = None
     optional: bool = False
+    state: str | None = None        # 勾選框按完要是 on 還是 off；已經是了就不按
+    like: str | None = None         # 選擇器失效時（選單項目的 id 每次不同），同一種、寫著同樣的字而且只有一個才算
+
+    chooses: bool = False           # 從建議清單點一個：認 text（可以有 {欄位}），之後欄位的內容照它換成的
+    submits: str | None = None      # key：按 Enter 會送出的那個按鈕寫什麼。像會改資料的要有 query
 
     def to_dict(self):
         return {self.kind: {k: v for k, v in vars(self).items()

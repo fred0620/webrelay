@@ -234,6 +234,14 @@
 | `output` | `filename`（沒有下載時是 null）、`filename_preview`、`vars: ["{公司}"]`、`sheets: [{id, name, on, columns: [{id, name, on, from?}]}]`、`template` |
 | `trial` | `rows: [{text, depth, status: ok／partial／failed／skipped／running, detail?}]`、`notes: [文字]`、`estimate` |
 
+「先操作幾步」與「在網頁上輸入代碼」（0.5.0 6b2）：
+
+- `where` 選「在網頁上輸入」時，也要選從哪個分頁開始（`tab`、`url`，和網頁一樣）。
+- `steps` 的 `text`、`value` 由引擎決定；畫面只能改 `where`、`source`、`column`、`optional`，以及刪除。用到清單欄位的那一步和它後面的，一定是 `each`。
+- 錄完（`arrived`）才問看起來會改資料的按鈕；使用者說會，就不記這一步。
+- `next` 會從起點把每一步重做一次，做不到就留在這張說明是第幾步。`replay` 也是，做得到時寫在 `note`。
+- `n`、`total`：網頁 7 步；清單直接有網址 4 步；清單要在網頁上輸入 5 步。
+
 引擎還做不到的選項不要列出來，前端就不會顯示：`where` 的 `sources?: ["page"]`、`hows?: ["url"]`、`pick` 的 `modes?: ["all", "where"]`（沒給就是全部都有）；`output` 的 `template` 是 null 時沒有樣板欄；`actions` 裡 `always: true` 的動作不能設成「有些筆沒有」。`before` 這張也可以整張跳過，`n`、`total` 只算會出現的。`pick.items` 最多列 200 筆，數量看 `counts`。
 
 卡片內容裡的按鈕（不在 `options`）：
@@ -243,7 +251,7 @@
 | `actions` | `add` | `{kind}`：`add` 或 `more` 的 id。`demo` 是示範一筆 |
 | `actions` | `open`／`remove`／`point` | `{id}`：打開（裡面那一層或抓的值）／刪除／重新指一次 |
 | `actions` | `suggest` | `{id}` |
-| `steps` | `point` | `{id}` |
+| `steps` | `point` | `{id}`：重做到前一步，請使用者重新指這一步的位置 |
 | `pick` | `clear_history` | 沒有；使用者已經再按一次確認 |
 
 ## 6. HTTP API（第 7 部分實作，前端只用這些）

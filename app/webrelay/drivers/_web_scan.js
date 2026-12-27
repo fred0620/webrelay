@@ -548,6 +548,13 @@
     if (arg.token) el.setAttribute("data-webrelay-pick", arg.token);   // 錄製時標記，之後用 pick 找回
     return { item: describe(el), metrics: metrics() };
   }
+  if (mode === "says") {                     // 這個元素寫什麼、叫什麼名稱：和錄製時用同一種算法
+    const el = document.querySelector(`[data-webrelay-says="${CSS.escape(arg.token || "")}"]`);
+    if (!el) return null;
+    el.removeAttribute("data-webrelay-says");
+    const item = describe(el);
+    return { text: item.text, label: item.label, value: el.value ?? "", all: el.innerText || "" };
+  }
   if (mode === "pick") {
     const el = document.querySelector(`[data-webrelay-pick="${CSS.escape(arg.token || "")}"]`);
     if (!el) return null;

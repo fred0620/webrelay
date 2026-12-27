@@ -13,12 +13,12 @@ def test_click_before_python_sets_watch_state():
 const handlers = {}, reports = [];
 global.window = global.document = global;
 global.location = {href:"https://example.test/"};
-global.addEventListener = (event, fn) => { handlers[event] = fn; };
+global.addEventListener = (event, fn) => { const old = handlers[event]; handlers[event] = (e) => { old?.(e); fn(e); }; };
 global.__webrelayScan = () => ({item:{}, metrics:{}});
 global.__webrelayReport = event => reports.push(event);
 new Function(require("fs").readFileSync(process.argv[1], "utf8"))();
 handlers.click({target:{type:"button"}});
 window.__webrelayWatching = false;
 handlers.click({target:{type:"button"}});
-require("assert").deepStrictEqual(reports.map(x => x.kind), ["click"]);
+require("assert").deepStrictEqual(reports.map(x => x.kind).filter(k => k !== "hello"), ["click"]);
 """, str(script)], check=True)

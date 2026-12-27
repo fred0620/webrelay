@@ -147,12 +147,13 @@ function WhereCard({ id, data, set }) {
   const kinds = [
     { id: "page", label: "在一個網頁上", hint: "網頁上有清單、表格或一排檔案" },
     { id: "list", label: "有一份代碼或網址清單", hint: "照清單一筆一筆查，例如基金代碼" }].filter((o) => !data.sources || data.sources.includes(o.id));
+  const start = h("div", { className: "c-body" },
+    h(SelectField, { id: `${id}-tab`, label: "從哪個分頁開始", value: data.tab, onChange: (tab) => set({ tab }),
+      options: [...(data.tabs || []).map((t) => ({ value: t.id, label: `${t.title}（${t.host}）` })), { value: "url", label: "貼上網址…" }] }),
+    data.tab === "url" ? h(TextField, { id: `${id}-url`, label: "網址", value: data.url, onChange: (url) => set({ url }) }) : null);
   return h("div", { className: "c-body" },
     kinds.length > 1 ? h(Pick, { label: "要抓的東西在哪裡", value: data.from, onChange: (from) => set({ from }), options: kinds }) : null,
-    data.from === "page" ? h("div", { className: "c-body" },
-      h(SelectField, { id: `${id}-tab`, label: "從哪個分頁開始", value: data.tab, onChange: (tab) => set({ tab }),
-        options: [...(data.tabs || []).map((t) => ({ value: t.id, label: `${t.title}（${t.host}）` })), { value: "url", label: "貼上網址…" }] }),
-      data.tab === "url" ? h(TextField, { id: `${id}-url`, label: "網址", value: data.url, onChange: (url) => set({ url }) }) : null) : null,
+    data.from === "page" ? start : null,
     data.from === "list" ? h("div", { className: "c-body" },
       h(TextArea, { id: `${id}-text`, label: "從 Excel 複製後貼在這裡", rows: 4, value: data.text, onChange: (text) => set({ text }),
         hint: data.count ? `讀到 ${data.count} 筆：${data.first.join("、")}${data.count > data.first.length ? "…" : ""}` : "第一列可以是欄位名稱" }),
@@ -171,7 +172,7 @@ function WhereCard({ id, data, set }) {
           data.template ? h("div", { className: "c-soft" },
             h("p", { className: "c-code" }, data.template),
             data.previews.map((u) => h("p", { key: u, className: "c-note" }, u))) : null)
-          : h("p", { className: "c-note" }, "下一步請你操作一次給我看，我會記住代碼填在哪裡。")) : null) : null);
+          : h("div", { className: "c-body" }, start, h("p", { className: "c-note" }, "下一步請你操作一次給我看，我會記住代碼填在哪裡。"))) : null) : null);
 }
 
 // ---------- 2 操作一次 ----------
@@ -205,6 +206,7 @@ function StepsCard({ id, data, set, act }) {
       steps.length ? h("ol", { className: "c-list", "aria-label": "記下的步驟" }, steps.map(row)) : h("p", { className: "c-note" }, "還沒有操作。"));
   }
   return h("div", { className: "c-body" },
+    data.note ? h("p", { className: "c-soft" }, data.note) : null,
     split ? h("div", { className: "c-body" },
       h(Label, null, "先做一次"),
       h("ol", { className: "c-list", "aria-label": "先做一次" }, steps.filter((s) => s.where !== "each").map(row)),
