@@ -20,5 +20,5 @@ new Function(require("fs").readFileSync(process.argv[1], "utf8"))();
 handlers.click({target:{type:"button"}});
 window.__webrelayWatching = false;
 handlers.click({target:{type:"button"}});
-require("assert").deepStrictEqual(reports.map(x => x.kind), ["click"]);
+require("assert").deepStrictEqual(reports.map(x => x.kind).filter(k => k !== "hello"), ["click"]);
 """, str(script)], check=True)

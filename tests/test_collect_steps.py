@@ -114,6 +114,48 @@ def site():
         app.hits.append(request.args["code"] + request.args.get("m", ""))
         return page(card(request.args["code"]))
 
+    # 按了查詢之後才看得出做錯的網頁：每一種各有一個陷阱
+    @app.get("/trap/<kind>")
+    def trap(kind):
+        go = "<button id=go>查詢</button><div id=out></div><script>const list=(y)=>fetch('/list?k=&y='+y).then(r=>r.text()).then(t=>out.innerHTML=t);const live=()=>window.name!=='rec';"
+        bodies = {
+            # 選單多了一項：同一個位置變成別的年度
+            "menu": f"<div id=box style='cursor:pointer' onclick='m.hidden=false'>選年度</div><ul id=m hidden></ul>{go}let y='';m.innerHTML=(live()?['116']:[]).concat(['115','114']).map(v=>`<li style='cursor:pointer'>${{v}}</li>`).join('');"
+                    "m.onclick=e=>{y=e.target.textContent;m.hidden=true};go.onclick=()=>list(y)</script>",
+            "radio": f"<label>類別 <input id=k></label><label><input type=radio name=r id=r1 checked>114</label><label><input type=radio name=r id=r2>115</label>{go}k.onchange=()=>live()&&setTimeout(()=>r1.checked=true,300);go.onclick=()=>list(r2.checked?115:114)</script>",
+            "twelve": f"<label>月份 <input id=mm></label><label>備註 <input id=memo></label>{go}let n=0;memo.oninput=()=>live()&&n++<1&&setTimeout(()=>mm.value='12',30);go.onclick=()=>list(mm.value)</script>",
+            "offset": f"<label>月份 <select id=mm><option value=1>2</option><option value=0>1</option></select></label><label>備註 <input id=memo></label>{go}let n=0;memo.oninput=()=>live()&&n++<1&&setTimeout(()=>mm.value='1',30);go.onclick=()=>list(mm.selectedOptions[0].text)</script>",
+            "arrows": f"<label>公司 <input id=q autocomplete=off></label>{go}q.onkeydown=e=>{{if(e.key=='Enter')q.value='115 甲公司'}};go.onclick=()=>list(115)</script>",
+            "hidden": f"<style>.x input{{position:absolute;opacity:0;width:0;height:0}}.y input{{display:none}}</style><label class=x><input type=checkbox id=a><span>含舊資料</span></label><label class=y><input type=radio id=b><span>個體</span></label>{go}go.onclick=()=>list(a.checked&&b.checked?115:114)</script>",
+            "save": "<form method=post action=/write><label>備註 <input name=q></label><button>送出申請</button></form>",
+            "icon": "<button id=x onclick='fetch(`/write`,{method:`POST`})'><img alt=刪除 src=data:, width=20 height=20></button>",
+            "eye": f"<form id=f onsubmit='return false'><input id=acc placeholder=帳號><input type=password id=pw><span id=eye style='cursor:pointer' onclick='pw.type=`text`'>顯示</span><button>登入</button></form><label>年度 <input id=year></label>{go}go.onclick=()=>list(year.value)</script>",
+            "loose": "<div><label>公司別 <input id=co></label></div><div><label>帳號 <input id=acc></label></div><div><label>密碼 <input type=password id=pw></label></div><button id=lg>登入</button>",
+        }
+        return page(bodies[kind])
+
+    @app.post("/write")
+    def written():
+        app.writes.append(1)
+        return page(table(115))
+
+    # 選了建議，欄位換成公司名稱；網頁自己的預設公司 1.5 秒才載入
+    @app.get("/names")
+    def names():
+        return page("""<label>公司 <input id=q autocomplete=off></label><div id=s></div><button id=go>查詢</button><div id=out></div><script>let id='';const N=%s;
+            q.oninput=()=>{id='';const v=q.value;s.innerHTML=N[v]?`<div style="cursor:pointer">${v} ${N[v]}</div>`:'';if(s.firstChild)s.firstChild.onclick=()=>{id=v;q.value=N[v];s.innerHTML=''}};
+            go.onclick=()=>out.innerHTML=`<dl><dt>公司名稱</dt><dd>${N[id]||'預設公司'}</dd></dl>`</script>""" % json.dumps(COMPANY, ensure_ascii=False))
+
+    @app.get("/own")
+    def own():
+        return page("""<label>公司代碼 <input id=code></label><button id=go>查詢</button><p id=msg></p><div id=out></div><script>
+            const get=(u)=>fetch(u).then(r=>r.text()).then(t=>{if(t.includes('查無'))msg.textContent='沒有這家';else out.innerHTML=t});get('/default');go.onclick=()=>get('/card?code='+code.value)</script>""")
+
+    @app.get("/default")
+    def default():
+        time.sleep(1.5)
+        return card("0050")
+
     # 每次開都有不同 id 的選單（select2 這類）、用標籤勾選、日曆、送出鈕、登入框
     @app.get("/widgets")
     def widgets():
@@ -295,7 +337,7 @@ def test_widgets_labels_calendars_and_login(user, site):
     """選單的 id 每次不同、用標籤勾選、從日曆選、看起來會送出的按鈕；帳號不能記進流程。"""
     site.hits.clear()
     start(user, f"{site.url}/widgets").work(
-        write("#acc", "someone"), write("#pw", "secret"), press("#login button"), press("#blank"),
+        write("#acc", "someone"), write("#pw", "secret"), press("#blank"),
         press("#box"), press("li:last-child"), press("label:has(#old)"), press("#day"), press("#cal button"), lambda p: p.wait_for_timeout(900), press("#btnSubmit"),
         lambda p: p.wait_for_timeout(1000)).do("arrived")
     assert user.texts() == ["按「請選年度」", "按「115」", "勾選「含舊資料」", "「日期」輸入 2026/12/28", "按「送出查詢」"], why(user)
@@ -411,3 +453,73 @@ def test_starting_from_a_tab_that_is_already_open(user, site):
     assert user.card == "point", why(user)
     user.click("#t tbody td").do("yes")
     assert "115" in user.data["items"][0]["text"], why(user)
+
+
+@pytest.mark.parametrize(("kind", "acts", "wanted"), [
+    ("menu", (press("#box"), lambda p: p.get_by_text("115").click()), "115"),
+    ("radio", (write("#k", "a"), press("#r2")), "115"),
+    ("twelve", (write("#mm", "1"), write("#memo", "x")), "1"),
+    ("offset", (pick("#mm", "1"), write("#memo", "x")), "1"),
+    ("hidden", (press(".x span"), press(".y span")), "115"),
+])
+def test_the_replay_asks_for_the_same_thing(user, site, kind, acts, wanted):
+    """重做時網頁和示範時不一樣：選單多一項、選好的被換回去。查的要是同一個，不能默默查別的。"""
+    site.hits.clear()
+    start(user, f"{site.url}/trap/{kind}")
+    user.page.evaluate("window.name='rec'")
+    user.page.reload()
+    user.work(*acts, press("#go"), lambda p: p.wait_for_timeout(1000)).do("arrived")
+    assert site.hits == [wanted], (site.hits, why(user))
+    user.page.evaluate("window.name=''")
+    user.do("next")
+    assert user.card == "point" and site.hits == [wanted] * 2, (site.hits, why(user))
+
+
+@pytest.mark.parametrize(("kind", "acts"), [
+    ("save", (write("[name=q]", "abc"), lambda p: p.keyboard.press("Enter"))), ("icon", (press("#x"),))])
+def test_enter_and_icons_that_may_change_data_are_asked(user, site, kind, acts):
+    """在表單按 Enter 等於按「送出申請」；圖示按鈕看說明文字。說會改資料，就不記也不重做。"""
+    site.writes.clear()
+    user.session.ask_now = lambda text, choices: user.asked.append(text) or "yes"
+    start(user, f"{site.url}/trap/{kind}").work(*acts, lambda p: p.wait_for_timeout(300)).do("arrived")
+    assert len(user.asked) == 1 and ("送出申請" in user.asked[0] or "刪除" in user.asked[0]), user.asked
+    assert "會改到資料" in user.data["note"] and not any("Enter" in t or "刪除" in t for t in user.texts()), why(user)
+    if user.data["steps"]:
+        user.do("next")
+    assert len(site.writes) == 1, "只有使用者自己按的那一次"
+
+
+def test_a_suggestion_chosen_with_the_keyboard_blocks(user, site):
+    start(user, f"{site.url}/trap/arrows").work(write("#q", "115"), lambda p: p.keyboard.press("ArrowDown"), lambda p: p.keyboard.press("Enter"), press("#go")).do("arrived")
+    assert "用鍵盤從建議清單選" in error(user), why(user)
+
+
+@pytest.mark.parametrize("kind", ["eye", "loose"])
+def test_nothing_of_a_login_is_kept(user, site, kind):
+    """顯示密碼之後是一般欄位；沒有表單也沒有外框。帳號、密碼都不能出現在畫面、事件或流程裡。"""
+    first = (press("#eye"),) if kind == "eye" else (write("#co", "C1"),)
+    start(user, f"{site.url}/trap/{kind}").work(*first, write("#acc", "someone"), write("#pw", "s3cret"), press("#f button, #lg"), lambda p: p.wait_for_timeout(800)).do("arrived")
+    told = json.dumps([user.session.snapshot(), user.events], ensure_ascii=False, default=str)
+    assert "s3cret" not in told and "someone" not in told
+    assert "登入不會記進流程" in error(user) and user.data["steps"] == [], why(user)
+
+
+@pytest.mark.parametrize(("path", "acts"), [("/names", (write("#q", "2330"), press("#s div"))), ("/own", (write("#code", "2330"),))], ids=["suggestion", "own-loading"])
+def test_every_code_gets_its_own_company(user, site, path, acts):
+    """每一筆的建議不一樣；網頁自己的預設公司比查詢結果晚到。"""
+    user.edit(**{"from": "list", "text": "2330\n0050\n00123", "how": "type", "tab": "url", "url": site.url + path}).do("next")
+    user.work(*acts, press("#go"), lambda p: p.wait_for_timeout(2500)).do("arrived", "next")
+    user.do("add", kind="read").click("dd").do("next").do("next", "next")
+    assert [(r.key, r.values.get("公司名稱")) for r in user.session.cards.summary.results] == [(c, COMPANY[c]) for c in ("2330", "0050", "00123")], why(user)
+
+
+def test_unchanged_results_are_reported_at_the_end(user, site):
+    """網站沒有這一筆，畫面還留著預設公司：做完要列出是哪幾筆。"""
+    user.edit(**{"from": "list", "text": "2330\n9999", "how": "type", "tab": "url", "url": f"{site.url}/own"}).do("next")
+    user.work(write("#code", "2330"), press("#go"), lambda p: p.wait_for_timeout(2500)).do("arrived", "next")
+    user.do("add", kind="read").click("dd")
+    if user.now["kind"] == "choices":
+        user.do("all")
+    user.do("next", "next", "next").do("run")
+    assert any("9999" in w and "內容沒有變" in w for w in user.session.cards.summary.warnings), user.session.cards.summary.warnings
+    assert any("9999" in m["text"] for m in user.session.shown.values() if m["kind"] == "done")

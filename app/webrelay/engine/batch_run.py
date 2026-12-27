@@ -155,6 +155,7 @@ def _interruptible_sleep(seconds: float, stop_event: threading.Event | None,
 
 
 # 可能讓網頁送出查詢的操作。Enter、改選單或填欄位也會觸發，不是只有點按鈕。
+OPTIONAL_WAIT = 5     # 有時候沒有的一步：等這麼久才算沒有
 TRIGGERS = ("click", "key", "select", "fill")
 
 
@@ -483,7 +484,7 @@ class BatchRunner:
         def expand(text):
             return expand_template(text, values, seq=seq, now=self._started, flow_name=self._flow_name)
 
-        if step.optional and step.css and not self.driver.exists(step.css, item=row, frame=step.frame, timeout=2):
+        if step.optional and step.css and not self.driver.exists(step.css, item=row, frame=step.frame, timeout=OPTIONAL_WAIT):
             (note or self._warnings.append)(f"找不到「{step.css}」，已略過")
             return "none"
         if step.kind == "pause":
@@ -492,6 +493,8 @@ class BatchRunner:
             return "none"
         if step.value is not None:
             step = replace(step, value=expand(step.value))
+        if step.chooses and step.text:
+            step = replace(step, text=expand(step.text))
         options = {"targets": targets, "note": note} if targets else {}
         try:
             return self.driver.page_step(step, item=row, **options)
@@ -1570,6 +1573,11 @@ class BatchRunner:
                                              flow_dir=flow_dir, now=run_now)
             summary.output_files.append(path)
             summary.warnings.extend(warns)
+        if flow.items.from_kind == "list" and not flow.items.url:
+            same = [r for r in summary.results if "內容沒有變" in r.notes]
+            if same:                                       # 網站可能沒有這一筆，畫面還留著別筆的
+                names = "、".join(" ".join(r.key_values) for r in same[:5]) + ("…" if len(same) > 5 else "")
+                summary.warnings.append(f"有 {len(same)} 筆查詢後內容沒有變（{names}），可能是別筆的資料，請核對")
         if self._result_writer is not None:
             res_path = self._result_writer(summary.results, flow.items.key, output_dir)
             summary.output_files.append(res_path)

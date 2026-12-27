@@ -368,7 +368,9 @@ class WebDriver:
                 self._popup_openers[page] = group
         self._page = page   # 網站開了新分頁時，之後的操作跟著新分頁
 
-    def _on_report(self, source: dict, payload: Any) -> None:
+    def _on_report(self, source: dict, payload: Any) -> bool | None:
+        if isinstance(payload, dict) and payload.get("kind") == "hello":
+            return self._watching and self._steps
         if not self._watching or not isinstance(payload, dict) or len(self._events) >= MAX_EVENTS:
             return
         self._events.append((source.get("frame"), payload))
@@ -1043,8 +1045,7 @@ class WebDriver:
             if page not in registry:
                 def report(source, payload):
                     callback = registry.get(page)
-                    if callback:
-                        callback(source, payload)
+                    return callback(source, payload) if callback else None
                 page.expose_binding(REPORT_BINDING, report)
                 page.add_init_script(script=RECORD_SCRIPT)
                 page.on("close", lambda _: registry.pop(page, None))

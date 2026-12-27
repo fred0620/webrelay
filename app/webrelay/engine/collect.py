@@ -36,7 +36,7 @@ from ..rules.steps import checked_host, needs_query_confirmation
 from ..rules.validate import validate
 from ..rules.variables import expand_filename, expand_template, expand_url, extract_vars
 from ..rules.yaml_loader import dump_yaml
-from .batch_run import BatchRunner, _query_targets, commit_trial_history
+from .batch_run import OPTIONAL_WAIT, BatchRunner, _query_targets, commit_trial_history
 from .cards import PRIMARY, CardFlow, opt
 from .session import SessionBase
 from .util import Stopped
@@ -77,7 +77,8 @@ STEPS = {"page": ({"where": 1, "before": 2, "steps": 2, "list": 3, "pick": 4, "a
          "url": ({"where": 1, "actions": 2, "value": 2, "output": 3, "trial": 4}, 4),
          "type": ({"where": 1, "steps": 2, "actions": 3, "value": 3, "output": 4, "trial": 5}, 5)}
 CANNOT = {"readonly": "「{0}」只能用點的選，還記不住", "editor": "「{0}」是可以排版的編輯區，還記不住", "shadow": "「{0}」這種元件還記不住", "file": "「{0}」要上傳檔案，這個版本只收集資料",
-          "multiple": "「{0}」一次選好幾個，還記不住", "range": "「{0}」是拉桿，還記不住", "color": "「{0}」是選顏色的，還記不住", "lost": "有一步按完網頁就換掉了，沒有記到"}
+          "multiple": "「{0}」一次選好幾個，還記不住", "range": "「{0}」是拉桿，還記不住", "color": "「{0}」是選顏色的，還記不住", "keys": "「{0}」是用鍵盤從建議清單選的，重做時選不到同一個", "login": "剛才是登入，登入不會記進流程",
+          "lost": "有一步按完網頁就換掉了，沒有記到"}
 
 
 class Builder(CardFlow):
@@ -549,11 +550,18 @@ class Builder(CardFlow):
         """錄到一步。"""
         card = self.cards[mid]
         data, el = card["data"], action.element
+        if extra.get("chose"):                             # 上一下點的是建議清單，欄位換成了它的字
+            last = next((s for s in reversed(self.steps.values()) if s.kind == "click"), None)
+            if last:
+                last.chooses = True
+            return
         self.follow()
         name = " ".join(((el and (el.label or el.cues.label)) or "").split())[:40]
         why = extra.get("cannot") or (None if el and el.cues.css else "lost")
         if why:
             card["cannot"] = CANNOT[why].format(name or "這一格")
+            if why == "login":                             # 前一頁可能才剛填帳號，都不要留
+                self.steps, self.asked, data["steps"] = {}, {}, []
             data["note"] = f"{card['cannot']}。"
             self.refresh(mid)
             return
@@ -567,16 +575,18 @@ class Builder(CardFlow):
                 del self.steps[last]
                 data["steps"].pop()
         kind = {"click": "click", "key": "key"}.get(action.kind) or ("select" if extra.get("select") or el.cues.type == "select" else "fill")
-        if kind == "fill" and not extra and el.cues.type not in ("input", "textarea"):
+        if kind == "fill" and not extra and (el.cues.type not in ("input", "textarea") or el.cues.role in ("checkbox", "radio")):
             return
         step = PageStep(kind, css=el.cues.css, frame=el.context.frame, label=el.cues.label or None)
         value = None
         if kind == "click":
             step.text, step.title, step.like, step.state = el.cues.text or None, extra.get("title") or None, extra.get("like") or None, extra.get("state")
-            name = " ".join((el.cues.text or name or step.title or "").split())[:40] or "圖示"
+            step.chooses = bool(extra.get("chooses"))
+            name = " ".join((el.cues.text or name or step.title or next(iter(extra.get("clues") or []), "")).split())[:40] or "圖示"
             text = {"on": f"勾選「{name}」", "off": f"取消勾選「{name}」"}.get(step.state, f"按「{name}」")
         elif kind == "key":
             step.value, text = "Enter", f"在「{name or '這一格'}」按 Enter"
+            step.submits = " ".join(extra.get("submits") or [])[:200] or None
         else:
             value = step.value = action.value or ""
             text = self.value_text(kind, name, value)
@@ -611,14 +621,19 @@ class Builder(CardFlow):
         data = card["data"]
         for entry in list(data["steps"]):
             step, info = self.steps[entry["id"]], self.step_info[entry["id"]]
-            if step.kind != "click" or not needs_query_confirmation(*info["clues"], step.text, step.label, step.title, selector=step.css):
+            if step.kind == "key":
+                ask = needs_query_confirmation(step.submits) and f"在「{info['name'] or '這一格'}」按 Enter，等於按「{step.submits[:30]}」。會改到網站上的資料嗎？"
+            else:                                          # 沒有任何字的圖示按鈕，看不出做什麼，也要問
+                ask = step.kind == "click" and not step.state and (needs_query_confirmation(*info["clues"], step.text, step.label, step.title, selector=step.css) or not any(
+                    t.strip() for t in [*info["clues"], step.text or ""])) and f"按「{info['name']}」會改到網站上的資料嗎？"
+            if not ask:
                 continue
-            if self.session.ask_now(f"按「{info['name']}」會改到網站上的資料嗎？", [opt("no", "不會，只是查詢"), opt("yes", "會")]) == "no":
+            if self.session.ask_now(ask, [opt("no", "不會，只是查詢"), opt("yes", "會")]) == "no":
                 step.query = True
             else:
                 del self.steps[entry["id"]]
                 data["steps"] = [s for s in data["steps"] if s["id"] != entry["id"]]
-                data["note"] = f"按「{info['name']}」會改到資料，沒有記。這個版本只收集資料。"
+                data["note"] = f"{info['text']}會改到資料，沒有記。這個版本只收集資料。"
         columns = [i for i, s in enumerate(data["steps"]) if s.get("source") == "column"]
         for i, s in enumerate(data["steps"]):
             s["where"] = "each" if columns and i >= columns[0] else "once"
@@ -650,7 +665,7 @@ class Builder(CardFlow):
                 self.asked[s["id"]] = pasted.unique([label], self.taken() | fields)[0]
         payload["summary"] = "、".join(s["text"] for s in steps[:3]) + (f"…共 {len(steps)} 步" if len(steps) > 3 else "") or "還沒有"
         if card.get("cannot"):
-            payload["blocked"] = f"{card['cannot']}。請按「重新操作」，換一種做法。"
+            payload["blocked"] = f"{card['cannot']}。請按「重新操作」，{'從登入後的畫面再做一次' if card['cannot'] == CANNOT['login'] else '換一種做法'}。"
         elif not steps:
             payload["blocked"] = "沒有記到任何操作，請按「重新操作」。" if data["columns"] else "沒有記到任何操作。請按「重新操作」；不用先操作的話，把「先做的操作」改成「不用」。"
         elif data["columns"] and not any(s.get("source") == "column" for s in steps):
@@ -668,12 +683,17 @@ class Builder(CardFlow):
         return {name: self.step_info[sid]["value"] for sid, name in self.asked.items()}
 
     def page_steps(self, where: str | None = None) -> list[PageStep]:
-        out = []
-        for s in self.plan(where):
+        out, typed = [], None
+        for s in self.plan():
             step = replace(self.steps[s["id"]], optional=bool(s.get("optional")))
             if s.get("source") in ("ask", "column"):
                 step.value = f"{{{self.asked[s['id']] if s['source'] == 'ask' else s['column']}}}"
-            out.append(step)
+            if step.kind == "fill":
+                typed = (s.get("value"), step.value)
+            if step.chooses and typed and typed[0] and typed[0] != typed[1] and typed[0] in (step.text or ""):
+                step.text = typed[1]                       # 每一筆的建議不一樣：認裡面的代碼，不認整句
+            if where in (None, s["where"]):
+                out.append(step)
         return out
 
     def do_steps(self, where: str | None, values: dict, after: list, upto: str | None = None) -> None:
@@ -686,12 +706,14 @@ class Builder(CardFlow):
             targets = _query_targets(step, [*steps[n + 1:], *after]) if after and upto is None else None
             if step.value is not None:
                 step = replace(step, value=expand_template(step.value, values))
+            if step.chooses and step.text:
+                step = replace(step, text=expand_template(step.text, values))
             try:
-                if step.optional and not self.web.exists(step.css, frame=step.frame, timeout=2):
+                if step.optional and not self.web.exists(step.css, frame=step.frame, timeout=OPTIONAL_WAIT):
                     continue
                 result = self.web.page_step(step, targets=targets)
-            except QueryTimeout:                           # 查了沒有東西：交給接下來讀的人說明
-                break
+            except QueryTimeout:                           # 查了沒有東西：和執行時一樣繼續，交給接下來讀的人說明
+                continue
             except DriverError as exc:
                 self.session.check_stop()
                 raise UserError(f"第 {self.plan().index(s) + 1} 步「{s['text']}」做不到：{str(exc).rstrip('。')}。") from exc
@@ -761,7 +783,9 @@ class Builder(CardFlow):
         step.css, step.frame, step.label = el.cues.css, el.context.frame, el.cues.label or None
         info["name"] = " ".join((el.cues.text if step.kind == "click" and el.cues.text else el.label or el.cues.label or "").split())[:40]
         if step.kind == "click":
-            step.text, step.title, step.then, step.query = el.cues.text or None, None, None, False
+            step.text, step.title, step.then, step.query, step.like, step.chooses = el.cues.text or None, None, None, False, None, False
+            if el.cues.role not in ("checkbox", "radio") and kind != "label":
+                step.state = None
             info.update(text=f"按「{info['name'] or '圖示'}」", clues=[])
             if needs_query_confirmation(step.text, step.label, selector=step.css):
                 if self.session.ask_now(f"按「{info['name']}」會改到網站上的資料嗎？", [opt("no", "不會，只是查詢"), opt("yes", "會")]) != "no":

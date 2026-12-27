@@ -74,19 +74,54 @@ const TEXTUAL = "input:not([type=button]):not([type=submit]):not([type=reset]):n
   + ":not([type=file]):not([type=hidden]):not([type=password]):not([type=range]):not([type=color]), textarea";
 const TOGGLE = "input[type=checkbox], input[type=radio]";
 const steps = () => !!window.__webrelaySteps && window.__webrelayWatching !== false;
-const shown = (el) => el.isConnected && !!el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
+const shown = (el) => {
+  const box = el.isConnected && el.getBoundingClientRect();
+  return !!box && box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
+};
 const fields = new Map();            // 使用者碰過的欄位 → {value: 上次回報的內容, typed: 自己打過字}
 let clicked = [];                    // 上次改欄位之後點過的元素，由舊到新
 let entered = 0;                     // 剛按了 Enter：瀏覽器會自己替送出鈕補一次點擊，那一次不算
 let through = null;                  // 剛點了標籤：它會再替勾選框補一次點擊，那一次不算
 
-// 密碼欄位所在的那一小塊（帳號、密碼、登入鈕）。整頁常駐登入框的網站，其他地方照常記。
-const inLogin = (el) => [...document.querySelectorAll("input[type=password]")].filter(shown).some((password) => {
-  let box = password.parentElement;
-  while (box && box !== document.body && !(box.querySelector(TEXTUAL) && box.querySelector("button, input[type=submit], input[type=button], input[type=image], a, [role=button]"))) box = box.parentElement;
-  return !!box && (box === document.body ? box.querySelectorAll(TEXTUAL).length < 2 : box.contains(el));
-});
+// 密碼欄位：現在是，或曾經是（按了「顯示密碼」會變成一般欄位，有些網站還會換一個新的）。
+const secrets = new WeakSet();
+const secretNames = new Set();
+const learnSecrets = () => {
+  for (const el of document.querySelectorAll('input[type=password], input[autocomplete="current-password"], input[autocomplete="new-password"]')) {
+    if (secrets.has(el)) continue;
+    secrets.add(el);
+    for (const name of [el.id, el.name]) if (name) secretNames.add(name);
+  }
+};
+const SECRET = /passw|pwd|passcode|密碼|密码|口令|通行碼/i;
+const isSecret = (el) => el.matches?.("input") && !["checkbox", "radio", "button", "submit"].includes(el.type) && (el.type === "password" || secrets.has(el) || secretNames.has(el.id) || secretNames.has(el.name)
+  || [el.id, el.name, el.placeholder, el.getAttribute("aria-label"), ...Array.from(el.labels || [], (l) => l.innerText)].some((t) => SECRET.test(t || "")));
+for (const type of ["pointerdown", "keydown", "focusin", "beforeinput"]) window.addEventListener(type, learnSecrets, true);
+const PRESS = "button, input[type=submit], input[type=button], input[type=image], a, [role=button]";
+// 登入那一塊：帳號、密碼、登入鈕。整頁常駐登入框的網站，其他地方照常記。
+const inLogin = (el) => {
+  learnSecrets();
+  if (isSecret(el)) return true;
+  const inputs = [...document.querySelectorAll("input")].filter(shown);
+  return inputs.filter(isSecret).some((password) => {
+    let box = password.parentElement;
+    const text = () => [...box.querySelectorAll(TEXTUAL)].filter((x) => !isSecret(x));
+    while (box && box !== document.body && !(text().length && box.querySelector(PRESS))) box = box.parentElement;
+    if (!box) return false;
+    if (text().length <= 1) return box.contains(el);
+    // 沒有自己一塊：密碼前面那一格是帳號，後面第一個按鈕是登入
+    const before = (a, b) => !!(a.compareDocumentPosition(b) & 4);
+    const account = text().filter((x) => before(x, password)).pop();
+    const button = [...box.querySelectorAll(PRESS)].filter(shown).find((x) => before(password, x));
+    return !!(account && (account === el || account.labels?.[0]?.contains(el)) || button && button.contains(el));
+  });
+};
+let toldLogin = false;
+const login = (el) => { if (!toldLogin) { toldLogin = true; send({ kind: "click", step: { cannot: "login" } }); } };
 
+// 按鈕上看得到或讀得到的字，圖示的說明也算
+const wordsOf = (op) => [op.innerText, op.value, op.getAttribute("aria-label"), op.title, op.getAttribute("alt"), ...Array.from(op.labels || [], (label) => label.innerText),
+  ...Array.from(op.querySelectorAll("[alt], [title], [aria-label], svg title"), (x) => x.getAttribute("alt") || x.getAttribute("title") || x.getAttribute("aria-label") || x.textContent)];
 const report = (kind, el, extra) => {
   const info = mark(el);
   if (!info) return;
@@ -94,19 +129,34 @@ const report = (kind, el, extra) => {
   const role = op.getAttribute("role");
   send({ kind, ...info, step: {
     title: (op.title || "").slice(0, 80), like: op.tagName.toLowerCase() + (role ? `[role="${role}"]` : ""),
-    clues: [op.innerText, op.value, op.getAttribute("aria-label"), op.title, ...Array.from(op.labels || [], (label) => label.innerText)].filter(Boolean).map((t) => String(t).slice(0, 200)),
+    clues: wordsOf(op).filter(Boolean).map((t) => String(t).slice(0, 200)),
     ...extra } });
 };
 const cannot = (el, why) => report("click", el, { cannot: why });
 const label = (el) => (el.selectedOptions && el.selectedOptions[0] ? (el.selectedOptions[0].label || el.selectedOptions[0].text).trim() : "");
 
 // 欄位的內容和上次回報的不一樣就回報。不是自己打的，是從跳出來的選單（日曆）選的：記內容，不記剛才在選單裡的點擊。
-const flush = () => {
-  if (!steps()) return;
+// 打了字再從建議清單點一個：欄位會換成別的字。那一下點擊要記住「它會換掉欄位的內容」：before 是上一下，now 是正要記的這一下。
+const same = (a, b) => a.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase() === b.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+const flush = (pressing = false) => {
+  if (!steps()) return false;
+  let chose = false;
   for (const [el, state] of [...fields]) {
     if (!el.isConnected) { fields.delete(el); continue; }
     if (el.value === state.value) continue;
-    if (state.typed && state.sent) { state.value = el.value; continue; }      // 打了字再從建議清單選：打的字和選的那一下都已經記了
+    if (state.typed && !state.sent && state.text !== undefined && state.text !== el.value && (clicked.length || pressing)) {      // 還沒離開欄位就點了建議
+      state.sent = true;
+      report("input", el, { value: state.text, drop: 0 });
+      state.value = state.text;
+    }
+    if (state.typed && state.sent) {
+      if (!same(state.value, el.value)) {
+        if (state.keys && !clicked.length) cannot(el, "keys");
+        else if (clicked.length || pressing) chose = clicked.length ? "before" : "now";
+      }
+      state.value = el.value;
+      continue;
+    }
     state.value = el.value;
     let drop = 0;
     if (!state.typed) {
@@ -119,8 +169,14 @@ const flush = () => {
     state.sent = state.typed;
     report("input", el, { value: el.value, drop });
   }
+  return chose;
 };
 window.__webrelayFlush = flush;
+// 剛換到這一頁：不等工具下一次輪詢，先問現在是不是在錄步驟，換頁後馬上做的第一下才不會記錯
+try {
+  if (window.__webrelaySteps === undefined && typeof window.__webrelayReport === "function")
+    Promise.resolve(window.__webrelayReport({ kind: "hello" })).then((on) => { if (on === true && window.__webrelaySteps === undefined) window.__webrelaySteps = true; }).catch(() => {});
+} catch (e) { /* 問不到就等輪詢 */ }
 
 const touch = (el, touched = true) => {
   if (!fields.has(el)) fields.set(el, { value: el.value, typed: false, sent: false, touched });
@@ -136,7 +192,8 @@ window.addEventListener("input", (event) => {
   if (el.isContentEditable) { if (!el.dataset.webrelayTold) { el.dataset.webrelayTold = "1"; cannot(el, "editor"); } return; }
   if (!el.matches(TEXTUAL)) return;
   touch(el);
-  Object.assign(fields.get(el), { typed: true, sent: false });
+  Object.assign(fields.get(el), { typed: true, sent: false, text: el.value, keys: false });
+  clicked = [];
 }, true);
 
 window.addEventListener("change", (event) => {
@@ -160,8 +217,11 @@ window.addEventListener("click", (event) => {
   if (el === through) { through = null; return; }
   if (event.detail === 0 && performance.now() - entered < 200) return;
   through = null;
-  if (el.type === "password" || inLogin(el)) return;
-  flush();
+  if (inLogin(el)) { if (el.closest(PRESS) && !el.matches("input:not([type=submit]):not([type=button])")) login(el); return; }
+  const pressed = el;
+  const chose = flush(true);
+  if (chose === "before") send({ kind: "click", step: { chose: true } });
+  const chooses = chose === "now";
   const tag = el.closest("label");
   let toggle = el.matches(TOGGLE) ? el : null;
   let state = toggle && (toggle.checked ? "on" : "off");
@@ -177,17 +237,28 @@ window.addEventListener("click", (event) => {
   if (el.isContentEditable) return;
   const works = toggle || el.closest("a, button, input, summary, [role], [onclick], [tabindex]") || getComputedStyle(el).cursor === "pointer";
   [...document.querySelectorAll(TEXTUAL)].slice(0, 200).forEach((field) => { if (shown(field) && !inLogin(field)) touch(field, false); });
-  clicked.push(el);
-  report("click", el, { idle: !works, ...(state ? { state } : {}) });
-  setTimeout(flush, 700);
+  clicked.push(pressed);
+  report("click", el, { idle: !works && !chooses, ...(state ? { state, radio: toggle.type === "radio" } : {}), ...(chooses ? { chooses } : {}) });
+  setTimeout(() => { if (flush()) send({ kind: "click", step: { chose: true } }); }, 700);
 }, true);
 
 window.addEventListener("keydown", (event) => {
+  if (steps() && event.isTrusted && ["ArrowDown", "ArrowUp"].includes(event.key) && event.target.matches?.(TEXTUAL) && ["text", "search", ""].includes(event.target.type) && fields.has(event.target))
+    fields.get(event.target).keys = true;
   if (!steps() || !event.isTrusted || event.isComposing || !["Enter", "Escape"].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
   const el = event.composedPath()[0];
-  if (el !== event.target || !el.matches?.(TEXTUAL) || el.matches("textarea") || inLogin(el)) return;
+  if (el !== event.target || !el.matches?.(TEXTUAL) || el.matches("textarea")) return;
+  if (inLogin(el)) { if (event.key === "Enter") login(el); return; }
   flush();
   if (event.key !== "Enter") return;
+  const state = fields.get(el);
+  if (state?.keys) { cannot(el, "keys"); return; }             // 用上下鍵從建議清單選的，重做時選不到同一個
   entered = performance.now();
-  report("key", el, { value: "Enter" });
+  // Enter 等於按表單的送出鈕；沒有表單就看旁邊的按鈕。要用它的字問會不會改資料
+  let box = el.form || el.parentElement;
+  while (box && box !== document.body && !box.querySelector(PRESS)) box = box.parentElement;
+  const submit = el.form && [...el.form.elements].find((x) => ["submit", "image"].includes(x.type));
+  const buttons = submit ? [submit] : box ? [...box.querySelectorAll("button, input[type=submit], input[type=button], [role=button]")].slice(0, 5) : [];
+  report("key", el, { value: "Enter", submits: buttons.flatMap(wordsOf).filter(Boolean).map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 8) });
+  if (state) { state.keys = true; setTimeout(() => { flush(); state.keys = false; }, 700); }
 }, true);
