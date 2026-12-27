@@ -89,7 +89,6 @@ def real(tmp_path, monkeypatch, browser):
 def test_build_try_and_save(real, screens):
     page = real.page
     real.card("要抓的東西在哪裡？")
-    expect(page.get_by_text("有一份代碼或網址清單")).to_have_count(0)          # 還做不到的不顯示
     page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/02-list.html")
     real.press("下一步")
     real.click("#doc-body a.doc-link", "請在網頁上點其中一筆")
@@ -155,6 +154,39 @@ def test_reload_shows_the_same_conversation(real):
     real.card("找到 5 筆，對嗎？")
     real.press("對")
     real.card("要哪幾筆？")
+
+
+def test_every_page_of_a_list(real, screens):
+    page = real.page
+    real.card("要抓的東西在哪裡？")
+    page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/03-paged.html")
+    real.press("下一步")
+    real.click("#paged-body td:nth-child(2)", "請在網頁上點其中一筆")
+    real.card("對嗎？")
+    expect(page.get_by_label("這份清單有幾頁")).to_have_value("next")
+    screens(page, "real-2-pages-400")
+    real.press("對")
+    real.card("要哪幾筆？")
+    expect(page.locator(".chat-log")).to_contain_text("讀好了，共")
+    screens(page, "real-3-pages-read-400")
+
+
+def test_pasted_list(real, screens):
+    page = real.page
+    real.card("要抓的東西在哪裡？")
+    page.get_by_role("radio", name="有一份代碼或網址清單").click()
+    page.get_by_label("從 Excel 複製後貼在這裡").fill("代碼\n02-list\n03-paged")
+    expect(page.locator(".c-card")).to_contain_text("讀到 2 筆", timeout=10_000)
+    expect(page.get_by_role("radio", name="在網頁上輸入")).to_have_count(0)      # 還做不到的不顯示
+    page.get_by_label("第 1 個例子的網址").fill(f"{real.base}/demo/02-list.html")
+    page.get_by_label("第 2 個例子的網址").fill(f"{real.base}/demo/03-paged.html")
+    expect(page.locator(".c-card")).to_contain_text("/demo/{代碼}.html", timeout=10_000)
+    screens(page, "real-1-pasted-400")
+    page.get_by_label("從 Excel 複製後貼在這裡").fill(f"{real.base}/demo/02-list.html\n{real.base}/demo/03-paged.html")
+    expect(page.locator(".c-card")).to_contain_text("會打開這 1 個網站", timeout=10_000)
+    screens(page, "real-1-hosts-400")
+    real.press("下一步")
+    real.card("每一筆要做什麼？")
 
 
 def test_stop_ends_it(real):

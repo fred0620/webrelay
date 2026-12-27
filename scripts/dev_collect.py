@@ -71,7 +71,7 @@ class Collect(CardFlow):
         self.say("把要做的事做一次給我看，我會照著做完全部。")
         self.ask("where", 0, "要抓的東西在哪裡？", [opt("next", "下一步", PRIMARY)], {
             "from": "page", "tabs": TABS, "tab": "t1", "url": "", "text": "", "count": 0, "first": [], "how": "url",
-            "examples": ["", ""], "template": "", "previews": []})
+            "examples": ["", ""], "template": "", "previews": [], "hosts": [], "note": ""})
 
     def pick_soon(self, mid: str) -> None:
         """請使用者在網頁上點；假裝過一下就點好了。"""
@@ -241,7 +241,9 @@ class Collect(CardFlow):
         choices = [{"id": i, "label": label, "hint": hint, "count": len(at), "sample": [n for n, _ in self.members(depth, i)[:3]]}
                    for i, label, hint, at in SETS[depth]]
         self.ask("list", depth, "", [opt("yes", "對", PRIMARY), opt("more", "再點一個也要的"), opt("adjust", "進階調整")],
-                 {"label": LEVELS[depth], "choices": choices, "chosen": chosen or "all"}, title=f"{LEVELS[depth]}清單", edit=False)
+                 {"label": LEVELS[depth], "choices": choices, "chosen": chosen or "all",
+                  "pages": {"value": "next", "options": [{"value": "one", "label": "只有這一頁"}, {"value": "next", "label": "後面每一頁都要（按「下一頁」）"}, {"value": "scroll", "label": "往下捲還有，全部都要"}]}},
+                 title=f"{LEVELS[depth]}清單", edit=False)
 
     @staticmethod
     def members(depth: int, chosen: str) -> list[tuple[str, str]]:
@@ -371,12 +373,14 @@ class Collect(CardFlow):
         codes = [line.split("\t")[0].strip() for line in data["text"].splitlines() if line.strip()]
         data["whole"] = bool(codes) and all(re.match(r"https?://", c) for c in codes)
         codes = codes[1:] if codes and not re.search(r"\d", codes[0]) else codes
-        data.update(count=len(codes), first=codes[:3], template="", previews=[])
+        data.update(count=len(codes), first=codes[:3], template="", previews=[], hosts=[],
+                    note="有些重複，只會做第一筆。" if len(set(codes)) < len(codes) else "")
         payload["summary"] = f"清單 {len(codes)} 筆"
         payload["yaml"] = "items:\n  from: list\n  key: [代碼]"
         if not codes:
             payload["blocked"] = "請先貼上清單。"
         elif data["whole"]:
+            data["hosts"] = sorted({c.split("/")[2] for c in codes if c.count("/") > 1})
             payload["yaml"] = "items:\n  from: list\n  key: [網址]\n  url: \"{網址}\""
         elif data["how"] == "url":
             a, b = (x.strip() for x in data["examples"])

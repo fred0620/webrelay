@@ -164,6 +164,7 @@ def test_fields_of_each_card():
         for name, fields in w.fields.items():
             real.setdefault(name, set()).update(fields)
     real["steps"].add("note")                       # 換成另一筆示範時的說明，假引擎沒有演這一段
+    real["pick"].add("partial")                    # 清單很長、只先讀前幾頁時才有
     assert real == doc
 
 

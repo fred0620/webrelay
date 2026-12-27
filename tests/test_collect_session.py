@@ -45,6 +45,7 @@ class User:
         s.ask_now = lambda text, choices: self.asked.append(text) or choices[0]["id"]
         s.driver = s.make_driver("web")
         s.collector = self.engine.collector(s.driver)
+        s.collector.set_stop_event(s._stop)
         s.cards.start()
 
     @property

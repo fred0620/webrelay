@@ -31,7 +31,7 @@ STAMP = ROOT / ".pytest_cache" / "check-passed.json"   # 已在 .gitignore
 
 COLLECT = {"tests/test_web_collect.py", "tests/test_collect_levels.py", "tests/test_batch_run.py",
            "tests/test_item_sets.py", "tests/test_snapshots.py",
-           "tests/test_collect_session.py", "tests/ui/test_collect_real.py"}   # 0.5 起的批次流程
+           "tests/test_collect_session.py", "tests/test_collect_pages.py", "tests/ui/test_collect_real.py"}   # 0.5 起的批次流程
 GUIDE = {"tests/test_item_steps.py", "tests/test_item_choices.py", "tests/test_item_buttons.py",
          "tests/test_e2e_backend.py", "tests/ui/test_e2e_ui.py"}   # 一步一步的流程
 DRIVER = {"tests/test_web_driver_browser.py"}
@@ -56,8 +56,8 @@ RULES: list[tuple[str, set[str]]] = [
     ("app/webrelay/engine/batch_run.py", COLLECT),
     ("app/webrelay/engine/level_log.py", COLLECT),
     ("app/webrelay/engine/repeats.py", COLLECT),
-    ("app/webrelay/engine/cards.py", {"tests/test_collect_session.py", "tests/ui/test_collect_real.py", "tests/ui/test_collect_cards.py"}),
-    ("app/webrelay/engine/collect.py", {"tests/test_collect_session.py", "tests/ui/test_collect_real.py"}),
+    ("app/webrelay/engine/cards.py", {"tests/test_collect_session.py", "tests/test_collect_pages.py", "tests/ui/test_collect_real.py", "tests/ui/test_collect_cards.py"}),
+    ("app/webrelay/engine/collect.py", {"tests/test_collect_session.py", "tests/test_collect_pages.py", "tests/ui/test_collect_real.py"}),
     ("app/webrelay/engine/actions.py", GUIDE | DRIVER | BENCH),
     ("app/webrelay/engine/*", GUIDE | BENCH),
     ("app/webrelay/rules/*", COLLECT | BENCH),

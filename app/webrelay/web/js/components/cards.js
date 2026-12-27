@@ -156,10 +156,14 @@ function WhereCard({ id, data, set }) {
     data.from === "list" ? h("div", { className: "c-body" },
       h(TextArea, { id: `${id}-text`, label: "從 Excel 複製後貼在這裡", rows: 4, value: data.text, onChange: (text) => set({ text }),
         hint: data.count ? `讀到 ${data.count} 筆：${data.first.join("、")}${data.count > data.first.length ? "…" : ""}` : "第一列可以是欄位名稱" }),
+      (data.note || "").split("\n").filter(Boolean).map((line) => h("p", { key: line, className: "c-note" }, line)),
       data.whole ? h("p", { className: "c-note" }, "貼的就是網址，會直接打開每一個。") : null,
+      data.whole && (data.hosts || []).length ? h("div", { className: "c-soft" },
+        h(Label, null, `會打開這 ${data.hosts.length} 個網站，請確認都是你要的`),
+        data.hosts.map((host) => h("p", { key: host, className: "c-code" }, host))) : null,
       data.count && !data.whole ? h("div", { className: "c-body" },
-        h(Label, null, "怎麼到每一筆的網頁？"),
-        h(Seg, { label: "怎麼到每一筆的網頁", value: data.how, onChange: (how) => set({ how }), options: [
+        h(Label, null, data.hows && data.hows.length < 2 ? "每筆有自己的網址。請貼其中兩筆的，我會找出哪一段不一樣。" : "怎麼到每一筆的網頁？"),
+        data.hows && data.hows.length < 2 ? null : h(Seg, { label: "怎麼到每一筆的網頁", value: data.how, onChange: (how) => set({ how }), options: [
           { value: "url", label: "每筆有自己的網址" }, { value: "type", label: "在網頁上輸入" }] }),
         data.how === "url" ? h("div", { className: "c-body" },
           examples.map((url, i) => h(TextField, { key: i, id: `${id}-ex${i}`, label: `第 ${i + 1} 個例子的網址`, value: url,
@@ -236,12 +240,14 @@ function More({ label, items }) {
 
 // ---------- 3 清單 ----------
 
-function ListCard({ data, set }) {
+function ListCard({ id, data, set }) {
   const chosen = (data.choices || []).find((c) => c.id === data.chosen);
   return h("div", { className: "c-body" },
     h("p", { className: "c-note" }, "網頁上已經框起來了。不對的話，選別種或再點一個。"),
     h(Pick, { label: "哪一種清單", options: data.choices || [], value: data.chosen, onChange: (id) => set({ chosen: id }) }),
-    chosen && chosen.sample ? h("p", { className: "c-sample" }, chosen.sample.join("、"), chosen.count > chosen.sample.length ? "…" : "") : null);
+    chosen && chosen.sample ? h("p", { className: "c-sample" }, chosen.sample.join("、"), chosen.count > chosen.sample.length ? "…" : "") : null,
+    data.pages ? h(SelectField, { id: `${id}-pages`, label: "這份清單有幾頁", value: data.pages.value, options: data.pages.options,
+      onChange: (value) => set({ pages: { ...data.pages, value } }) }) : null);
 }
 
 const STATES = { same: null, added: ["多了", "success"], removed: ["少了", "neutral"] };
@@ -272,6 +278,7 @@ function PickCard({ id, data, set, act }) {
   const shown = ask ? items : items.filter((it) => it.state === tab);
   const opsOf = (name) => (fields.find((f) => f.name === name) || { ops: [] }).ops;
   return h("div", { className: "c-body" },
+    data.partial ? h("p", { className: "c-note" }, data.partial) : null,
     h(Seg, { label: "要哪幾筆", value: data.mode, onChange: (mode) => set({ mode }), options: [
       { value: "all", label: "全部" }, { value: "where", label: "照條件" }, { value: "ask", label: "我自己勾" }].filter((o) => !data.modes || data.modes.includes(o.value)) }),
     data.mode === "where" ? h("div", { className: "c-body" },

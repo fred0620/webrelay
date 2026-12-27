@@ -620,6 +620,21 @@ def test_resume_uses_result_keys_and_ignores_new_rows_in_plan(tmp_path):
     assert (tmp_path / "new/plan.jsonl").read_bytes() == (tmp_path / "old/plan.jsonl").read_bytes()
 
 
+def test_records_from_an_older_version_still_match(tmp_path):
+    """舊版的紀錄把辨認欄存成小寫；升級後只重跑失敗的，仍只做那一筆。"""
+    rows = [dict(id=f"A{i}", url=f"https://example.com/{i}.pdf") for i in range(3)]
+    args = dict(runs_dir=tmp_path, output_dir=tmp_path / "out")
+    BatchRunner(FakeBatchDriver(rows, fail_keys={"1.pdf"})).run(_simple_dl_flow(), run_id="old", **args)
+    for name in ("items", "plan"):
+        path = tmp_path / f"old/{name}.jsonl"
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        assert [r["key"] for r in records] == ["A0", "A1", "A2"]
+        path.write_text("".join(json.dumps({**r, "key": r["key"].lower()}) + "\n" for r in records), encoding="utf-8")
+    driver = FakeBatchDriver(rows)
+    result = BatchRunner(driver).run(_simple_dl_flow(), run_id="new", rerun_failed_from=tmp_path / "old/items.jsonl", **args)
+    assert [v for k, v in driver.calls if k == "fetch_url"] == [rows[1]["url"]] and result.ok == 3
+
+
 def test_run_inputs_filter_plan_and_resume(tmp_path):
     flow = validate("""
 webrelay: 1
