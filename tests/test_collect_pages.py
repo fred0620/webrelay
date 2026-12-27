@@ -71,6 +71,12 @@ def site():
         "busy": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;t.setAttribute('aria-busy','true');show(p*10-10,p*10-5);setTimeout(()=>{show(p*10-10,p*10);t.removeAttribute('aria-busy');if(p==3)n.remove()},950)}</script>",
         "after": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;if(p==2){show(10,15);setTimeout(()=>show(10,20),950)}else setTimeout(()=>{show(20,30);n.remove()},1500)}</script>",
         "fetches": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;show(p*10-10,p*10-5);const q=p;fetch('/slow').then(()=>show(q*10-10,q*10));if(p==3)n.remove()}</script>",
+        # 第 2 頁先到一半、什麼訊號都沒有，按下一頁就立刻換掉（staged）；永遠補不齊（stuck），網頁有寫總數（stuck9）；每頁筆數本來就不同（uneven）
+        "staged": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;if(p==2){show(10,15);setTimeout(()=>p==2&&show(10,20),950)}else{show(20,30);n.remove()}}</script>",
+        "stuck": "<button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;if(p==2)show(10,15);else{show(20,30);n.remove()}}</script>",
+        "stuck9": "<p>共 <b>23</b> 筆</p><button id=n>下一頁</button><script>let p=1;n.onclick=()=>{p++;if(p==2)show(10,15);else{show(20,30);n.remove()}}</script>",
+        "uneven": "<p>第 1-10 筆，共 23 筆</p><button id=n>下一頁</button><script>let p=0;const E=[0,10,13,17,19,23];n.onclick=()=>{p++;show(E[p],E[p+1]);if(p==4)n.remove()}</script>",
+        "numbers": "<p>共 3 頁，23 筆</p><a href='#2' onclick='show(10,20)'>2</a>",
         "tail": "<button id=n>載入更多</button><script>let p=1;n.onclick=()=>{B.insertAdjacentHTML('beforeend','<tr><td>載入中…</td><td></td><td></td></tr>');setTimeout(()=>{p++;show(0,p*10);if(p==3)n.remove()},900)}</script>",
         "tall": "<div style='height:3000px'></div>",                                                  # 很長但沒有更多
     }
@@ -141,7 +147,8 @@ def lists(user, site, path):
     ("/s/link", "next"), ("/s/self", "next"), ("/s/chevron", "next"), ("/s/bootstrap", "next"),
     ("/j/ajax", "next"), ("/j/ant", "next"), ("/j/more", "next"), ("/j/two", "next"),
     ("/j/late", "next"), ("/j/skeleton", "next"), ("/j/count", "next"),
-    ("/j/halves", "next"), ("/j/busy", "next"), ("/j/after", "next"), ("/j/fetches", "next"), ("/j/tail", "next")])
+    ("/j/halves", "next"), ("/j/busy", "next"), ("/j/after", "next"), ("/j/fetches", "next"), ("/j/tail", "next"),
+    ("/j/staged", "next"), ("/j/uneven", "next")])
 def test_every_page_is_read_once(user, site, path, value):
     lists(user, site, path)
     assert user.data["pages"]["value"] == value, user.data["pages"]
@@ -175,10 +182,33 @@ def test_items_on_later_pages_without_an_address(user, site, path):
     assert [r.values["金額"] for r in results(user)] == ["1020", "1021", "1022"]
 
 
-def test_a_page_that_comes_in_two_parts_is_downloaded_whole(user, site):
-    """Antigravity 驗收 PR #45 找到的：第二頁後半和按鈕同時好，全部執行少做、卻顯示成功。"""
-    lists(user, site, "/j/halves").do("yes", "next").do("add", kind="download").click("#t tbody a[download]").do("next", "next", "run")
+@pytest.mark.parametrize("path", ["/j/halves", "/j/staged"])
+def test_a_page_that_comes_in_two_parts_is_downloaded_whole(user, site, path):
+    """Antigravity 驗收 PR #45 找到的：第二頁分兩批出現，全部執行少做、卻顯示成功。"""
+    lists(user, site, path).do("yes", "next").do("add", kind="download").click("#t tbody a[download]").do("next", "next", "run")
     assert [f for r in results(user) for f in r.files] == [f"{i}.txt" for i in range(TOTAL)]
+
+
+@pytest.mark.parametrize("path, words", [("/j/stuck", "第 2 頁的筆數比別頁少"), ("/j/stuck9", "網頁寫共 23 筆，只讀到 18 筆")])
+def test_missing_rows_are_never_a_silent_success(user, site, path, words):
+    """補不齊的頁沒有辦法讀到，但挑項目時和全部執行完都要說。"""
+    lists(user, site, path).do("yes")
+    assert words in user.data["partial"]
+    user.do("next").do("add", kind="download").click("#t tbody a[download]").do("next", "next", "run")
+    done = [m["text"] for m in user.session.shown.values() if m["kind"] == "done"][-1]
+    assert "成功 18 筆" in done and words in done
+
+
+def test_pages_of_different_sizes_do_not_slow_every_page(user, site):
+    began = time.monotonic()
+    lists(user, site, "/j/uneven").do("yes")
+    assert user.data["counts"]["in"] == TOTAL and "partial" not in user.data and time.monotonic() - began < 25
+
+
+def test_only_page_numbers_says_what_is_missing(user, site):
+    """只有頁碼、翻不了頁：至少說出還有幾筆沒讀到。"""
+    lists(user, site, "/j/numbers").do("yes")
+    assert user.card == "pick" and "共 23 筆，只讀到 10 筆" in user.data["partial"]
 
 
 def test_items_further_down_a_growing_list_open(user, site):
@@ -285,7 +315,7 @@ def test_saved_flow_keeps_the_next_page(user, site):
     lists(user, site, "/s/link").do("yes", "next").do("add", kind="open").click("#t tbody td a").do("add", kind="read").click("dd").do("next", "next", "next", "save")
     user.send(values={"name": "好幾頁"})
     saved = user.folders.scan()[0].flow.items.more.to_dict()
-    assert saved == {"next": "a[href]", "text": "下一頁"}
+    assert saved == {"next": "a[href]", "text": "下一頁", "size": 10}
 
 
 # ---------- 貼上的清單 ----------

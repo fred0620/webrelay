@@ -914,6 +914,8 @@ class BatchRunner:
                         keys = [str(raw.get(k, "")) for k in (flow.items.key or raw)]
                         items.append(Item(idx, dict(raw), build_key_text(keys), keys,
                                           page_url=batch.page_url, page=batch.page, row_ref=idx))
+                if flow.items.more:                        # 只要第一頁是使用者選的，不用每次提醒
+                    self._warnings.extend(getattr(self.driver, "list_notes", []))
             except PageLoadError as exc:
                 choice = self._on_page_timeout(str(exc), len(items)) if self._on_page_timeout else None
                 if choice == "retry":

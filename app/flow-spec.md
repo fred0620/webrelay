@@ -47,7 +47,7 @@ Write **only valid YAML** using English keys. Field names, descriptions, and var
 - `examples`: written by the app (`wanted`, `unwanted`, `chosen`). Keep it unchanged; never invent it.
 - `more`: optional pagination or scroll loading (pick one, never both):
   - `{next: "a.next", max_pages: 50}`
-  - `{next: "a[href]", text: "下一頁"}`: with `text`, the control is the visible `next` element whose text, label or title is exactly that (arrows and numbers removed), nearest to the list. Written by the app.
+  - `{next: "a[href]", text: "下一頁"}`: with `text`, the control is the visible `next` element whose text, label or title is exactly that (arrows and numbers removed), nearest to the list. `size` (optional) is the number of rows on a full page; a shorter page that still has a next page is waited for. Written by the app.
   - `{scroll: true, max_items: 5000}`
 - `key`: non-empty list of field names uniquely identifying an item.
 

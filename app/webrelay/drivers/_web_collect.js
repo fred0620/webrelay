@@ -1008,7 +1008,7 @@
     return JSON.stringify(rowSelector ? queryAllDeep(rowSelector).map((r) => [r.textContent, ...[...r.querySelectorAll("a[href]")].map((a) => a.href)].join("|")).join("\n") : "");
   }
 
-  function clickNextControl(selector, text, rowSelector, stamp) {
+  function clickNextControl(selector, text, rowSelector, stamp, hold) {
     if (stamp != null) {
       const first = rowSelector ? queryAllDeep(rowSelector)[0] : null;
       const box = first && (first.closest("table") || first.parentElement);
@@ -1024,11 +1024,29 @@
     const el = found[0];
     if (!el) return JSON.stringify({ status: "missing" });
     if (isOff(el)) return JSON.stringify({ status: "disabled" });
+    if (hold) return JSON.stringify({ status: "ready" });      // 有下一頁，但這一頁好像還沒到齊：先不按
     window.__webrelayBeforeNext = true;
     let hit = el;                                          // 和真的點一樣，從最裡面那個開始：有的網站把動作寫在裡面
     while (hit.children.length === 1 && hit.children[0] instanceof HTMLElement && flatName(hit.children[0].textContent) === flatName(hit.textContent)) hit = hit.children[0];
     hit.click();
     return JSON.stringify({ status: "clicked" });
+  }
+
+  /** 網頁自己寫的總筆數（「共 23 筆」「1-10 of 23」），從清單往外找最近的。看不出來或有好幾種說法就是 null。 */
+  const TOTALS = [/共\s*[\d,]+\s*頁[\s，,、;；/|]*(?:共\s*)?([\d,]+)\s*[筆項則件條]/g, /(?:共計?|總共|總計|合計|全部)\s*(?:有|找到|[:：])?\s*([\d,]+)\s*[筆項則件條]/g,
+    /[/／]\s*([\d,]+)\s*筆/g, /\d+\s*(?:-|–|~|to)\s*\d+\s+of\s+([\d,]+)/gi, /\b(?:total|found)\s*(?:of)?\s*:?\s*([\d,]+)\s*(?:entries|items|results|records|rows)/gi];
+  function listTotal(rowSelector) {
+    const row = rowSelector ? queryAllDeep(rowSelector)[0] : null;
+    for (let at = row && row.parentElement, up = 0; at && at !== document.documentElement && up < 12; at = at.parentElement, up++) {
+      const box = at.parentElement;
+      if (!box) break;
+      // 旁邊如果是別的表格，它的「共 N 筆」說的是它自己
+      const said = [...box.childNodes].filter((x) => x !== at && (x.nodeType === 3 || (x.nodeType === 1 && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(x.tagName) && !x.matches("table") && !x.querySelector("table"))))
+        .map((x) => (x.nodeType === 1 ? x.innerText || "" : x.data)).join(" ").replace(/\s+/g, " ").slice(0, 20000);
+      const found = new Set(TOTALS.flatMap((r) => [...said.matchAll(r)].map((m) => Number(m[1].replace(/,/g, "")))));
+      if (found.size) return JSON.stringify(found.size === 1 ? [...found][0] : null);
+    }
+    return "null";
   }
 
   /** 捲到最底，看會不會再多出來。 */
@@ -1051,6 +1069,7 @@
     querySnapshot,
     clickNextControl,
     rowsStamp,
+    listTotal,
     findNextControl,
     scrollEnd,
     queryAllDeep,

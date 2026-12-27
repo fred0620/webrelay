@@ -86,6 +86,7 @@ class Builder(CardFlow):
         self.rows: list[dict[str, str]] = []               # 貼上的清單
         self.next: dict | None = None                      # 清單的「下一頁」怎麼認
         self.pages_read = 1
+        self.list_notes: list[str] = []                    # 讀到的筆數和網頁寫的對不上
         self.partial = False                               # 建立時只讀了前幾頁
         self.places: set[str] = set()                      # 清單各頁的網址
         self.position: dict | None = None                  # 驅動記得的「每一筆在哪一頁」
@@ -535,6 +536,8 @@ class Builder(CardFlow):
             spec.more = MoreSpec(next=self.next["next"], text=self.next["text"] or None)
         elif kind == "scroll":
             spec.more = MoreSpec(scroll=True)
+        if spec.more and self.spec and self.spec.more:
+            spec.more.size = self.spec.more.size
         same = self.spec and self.position and spec.to_dict() == self.spec.to_dict()
         if same and not self.stale_page and not self.partial:                   # 沒有改：好幾頁的不用重讀
             return None
@@ -584,6 +587,10 @@ class Builder(CardFlow):
             self.pages_read = batch.page or 1
         if progress:
             self.put(dict(progress, text=f"讀好了，共 {len(self.items)} 筆。", answered=True))
+        self.list_notes = [] if self.partial else list(self.web.list_notes)
+        first = sum(i.page == 1 for i in self.items)
+        if self.spec.more and self.spec.more.next and first < len(self.items) and "更多" not in (self.spec.more.text or ""):
+            self.spec.more.size = first
         self.position = self.web.position() if self.spec.more else None
         self.places = {self.at, *(i.page_url for i in self.items if i.page_url)}
         if self.position:
@@ -715,6 +722,8 @@ class Builder(CardFlow):
         data["identify"]["note"] = f"有 {same} 筆的內容一樣，只會做第一筆" if same else f"有 {result.empty_key_count} 筆是空白的" if result.empty_key_count else "沒有重複，也沒有空白"
         if self.partial:
             data["partial"] = f"清單很長，下面是用前 {len(self.items)} 筆看的。執行時會做全部。"
+        elif self.list_notes:
+            data["partial"] = self.list_notes[0]
         else:
             data.pop("partial", None)
         payload["blocked"] = self.pick_problem(data) or (None if chosen else "沒有符合的項目。")
@@ -1372,6 +1381,8 @@ class Builder(CardFlow):
                 files.append({**self.session.engine.files.register(path), "manual": False})
             except ValueError:
                 log.warning("登記結果檔失敗")
+        # 讀不齊、重複、提早停：做完也要說，不能只有「成功幾筆」
+        text += "".join(f"。\n注意：{w.rstrip('。')}" for w in dict.fromkeys(summary.warnings))
         self.message("done", f"{text}。", payload={"outputs": [], "files": files})
         self.choose("keep", "要把這個流程存起來，下次直接執行嗎？", [opt("save", "存起來", PRIMARY), opt("no", "不用")])
 
