@@ -96,6 +96,13 @@ class CardFlow:
 
     def demo_done(self, card: dict) -> None: ...
 
+    def arrived(self, card: dict) -> None:
+        """使用者說操作完了：還沒收到的先收完，要問的問完。"""
+
+    def point_step(self, card: dict, sid: str) -> None:
+        """重新指某一步的位置。"""
+        self.point("again", "請在網頁上再點一次那個地方。", card)
+
     def replay(self, card: dict) -> None: ...
 
     def retake(self, card: dict) -> None: ...
@@ -259,7 +266,12 @@ class CardFlow:
             self.refresh(mid)
             return None
         if name == "steps":
+            if option == "point":
+                self.finish(card)
+                self.point_step(card, values.get("id"))
+                return None
             if option == "arrived":
+                self.arrived(card)
                 data["recording"] = False
                 if card.get("demo"):
                     self.finish(card)

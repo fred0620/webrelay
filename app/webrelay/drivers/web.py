@@ -287,7 +287,7 @@ class WebDriver:
         self._ref_frames: dict[str, str] = {}   # ref → 所在 iframe 的選擇器
         self._events: list[tuple[Any, dict]] = []
         self._watching = False
-        self._intercept = self._exact = False
+        self._intercept = self._exact = self._steps = False
         self._record_installed = set()
         self._item_set: dict | None = None
         self.items_left: dict[str, int] = {}      # 沒列進清單的個數：讀不到組別、分不出要按哪一個、目前看不見
@@ -319,7 +319,7 @@ class WebDriver:
         self._context = self._page = None
         self._ref_frames.clear()
         self._events.clear()
-        self._watching = self._intercept = self._exact = False
+        self._watching = self._intercept = self._exact = self._steps = False
         self._record_installed = set()
         self._item_set: dict | None = None
         self.items_left = {}
@@ -1082,18 +1082,19 @@ class WebDriver:
                     if recording and frame != self._frame_for_ref(recording[0])[0]:
                         recording = None
                     frame.evaluate(
-                        "([w, i, r, e]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i; window.__webrelayExact = e;"
-                        " window.__webrelayList = r; }",
-                        [bool(watching), bool(intercept), recording, bool(watching) and self._exact],
+                        "([w, i, r, e, s]) => { window.__webrelayWatching = w; window.__webrelayIntercept = i; window.__webrelayExact = e;"
+                        " window.__webrelayList = r; window.__webrelaySteps = s; }",
+                        [bool(watching), bool(intercept), recording, bool(watching) and self._exact, bool(watching) and self._steps],
                     )
                 except PlaywrightError:
                     pass   # 框架正在換頁
 
     @_guarded("無法開始錄製")
-    def start_watch(self, intercept: bool = False, exact: bool = False) -> None:
+    def start_watch(self, intercept: bool = False, exact: bool = False, steps: bool = False) -> None:
         """開始持續錄製：事件累積到 stop_watch（Gemini #6：不再每次清掉）。intercept=True 時攔下點擊。
-        exact=True 回報點到的那個元素本身（清單的一格、要抓的字），不往上找可以操作的。"""
-        self._exact = bool(exact)
+        exact=True 回報點到的那個元素本身（清單的一格、要抓的字），不往上找可以操作的。
+        steps=True 記成可以重做的步驟（next_step 取），點擊不攔。"""
+        self._exact, self._steps = bool(exact), bool(steps)
         self._click_opener = None
         self._events.clear()
         self._intercept = bool(intercept)
@@ -1108,7 +1109,7 @@ class WebDriver:
         self._watching = False
         self._events.clear()
         had_intercept = self._intercept
-        self._intercept = self._exact = False
+        self._intercept = self._exact = self._steps = False
         if self._record_installed and (was or had_intercept):
             try:
                 self._check_thread()
@@ -1125,22 +1126,51 @@ class WebDriver:
         own = not self._watching
         if own:
             self.start_watch(False)
-        deadline = time.monotonic() + max(0.0, timeout)
         try:
-            while not self._events:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return None
-                self._host.downloads.flush()
-                self._set_watch_state(True, self._intercept)   # 換頁後新頁面也要開著
-                self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
-            frame, payload = self._events.pop(0)
+            found = self._next_event(timeout)
         finally:
             if own:
                 self.stop_watch()
-        action = self._to_action(frame, payload)
+        if found is None:
+            return None
+        action = self._to_action(*found)
         log.info("錄到操作 kind=%s intercepted=%s", action.kind, action.intercepted)
         return action
+
+    def _next_event(self, timeout: float):
+        deadline = time.monotonic() + max(0.0, timeout)
+        while not self._events:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self._host.downloads.flush()
+            self._set_watch_state(True, self._intercept)   # 換頁後新頁面也要開著
+            self.page.wait_for_timeout(min(POLL_MS, max(10, remaining * 1000)))
+        return self._events.pop(0)
+
+    @_guarded("錄製操作時發生錯誤")
+    def next_step(self, timeout: float = 0) -> tuple[UserAction, dict] | None:
+        """start_watch(steps=True) 之後：下一個可以重做的步驟，以及網頁那邊補充的事（_web_record.js 的 step）。"""
+        found = self._next_event(timeout)
+        if found is None:
+            return None
+        frame, payload = found
+        extra = payload.get("step") if isinstance(payload.get("step"), dict) else {}
+        action = self._to_action(frame, payload)
+        if "value" in extra:
+            action.value = str(extra["value"])[:10000]
+        log.info("錄到步驟 kind=%s", action.kind)
+        return action, extra
+
+    def flush_steps(self) -> None:
+        """使用者說做完了：還沒離開的欄位也要記下來。"""
+        for page in list(self._record_installed):
+            for frame in [] if page.is_closed() else page.frames:
+                try:
+                    frame.evaluate("() => window.__webrelayFlush && window.__webrelayFlush()")
+                except PlaywrightError:
+                    pass   # 框架正在換頁
+        self.page.wait_for_timeout(50)
 
     # ---------- 元素迴圈、回上一頁、表格逐列 ----------
 

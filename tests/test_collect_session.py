@@ -73,7 +73,7 @@ class User:
         return self
 
     def click(self, css, nth=0):
-        assert self.now["kind"] == "point", self.now
+        assert self.now["kind"] == "point", (self.now["payload"].get("error"), self.now["payload"].get("blocked"), self.now)
         s, mid = self.session, self.session.state.waiting
         s.driver.page.locator(css).nth(nth).click()
         for _ in range(20):
@@ -88,7 +88,8 @@ class User:
         return self
 
     def open(self, url):
-        return self.edit(tab="url", url=url).do("next")
+        self.edit(tab="url", url=url).do("next")
+        return self.do("no") if self.card == "before" else self
 
 
 def _table(rows):
@@ -488,7 +489,7 @@ def test_start_from_a_tab_that_is_open(user, demo_url):
     cards.current("where", 0)["data"]["tabs"] = cards.list_tabs()
     tabs = {t["title"][:4]: t["id"] for t in cards.current("where", 0)["data"]["tabs"]}
     assert len(tabs) == 2, tabs
-    user.edit(tab=tabs["文件清單"]).do("next").click("#doc-body tr td", 1).do("yes")
+    user.edit(tab=tabs["文件清單"]).do("next", "no").click("#doc-body tr td", 1).do("yes")
     held = user.session.state.waiting
     user.reopen("where")
     assert {t["title"][:4]: t["id"] for t in user.data["tabs"]} == tabs      # 代號不變，沒改就不用重新確認
@@ -636,8 +637,8 @@ def test_late_and_broken_answers(user, site):
 
     session.cards.open_page = slow
     user.send(option="next", rev={"id": "k", "n": 2})
-    assert user.now["kind"] == "point" and not session.shown[where]["payload"]["error"]      # 晚到的舊編輯不算數，也不留下錯誤
-    user.click("tbody tr td").do("yes")
+    assert user.card == "before" and not session.shown[where]["payload"]["error"]      # 晚到的舊編輯不算數，也不留下錯誤
+    user.do("no").click("tbody tr td").do("yes")
     user.edit(mode="where", where=[{"id": "a", "field": "名稱", "op": "is", "value": "甲"}])
     user.send(option="next", values={"where": [{"id": "a", "field": "名稱", "op": "is", "value": ""}]})
     assert user.card == "pick" and "還沒填" in user.now["payload"]["error"]                    # 清空後馬上按下一步：不能變成全部都要

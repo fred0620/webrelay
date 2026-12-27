@@ -52,6 +52,11 @@ def real(tmp_path, monkeypatch, browser):
                 self.page.locator(clicks.get()).first.click()
             return super().watch_user(timeout)
 
+        def next_step(self, timeout=0):
+            if not clicks.empty():
+                clicks.get()(self.page)
+            return super().next_step(timeout)
+
     folders = FlowFolderStore(tmp_path / "flows", tmp_path / "state", tmp_path / "trash", tmp_path / "settings.json", tmp_path / "output")
     history = HistoryStore(tmp_path / "state")
     host = BrowserHost(root=tmp_path / "browser", headless=True)
@@ -91,6 +96,7 @@ def test_build_try_and_save(real, screens):
     real.card("要抓的東西在哪裡？")
     page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/02-list.html")
     real.press("下一步")
+    real.press("不用，已經看到了")
     real.click("#doc-body a.doc-link", "請在網頁上點其中一筆")
     real.card("找到 5 筆，對嗎？")
     screens(page, "real-2-list-400")
@@ -147,6 +153,7 @@ def test_reload_shows_the_same_conversation(real):
     real.card("要抓的東西在哪裡？")
     page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/02-list.html")
     real.press("下一步")
+    real.press("不用，已經看到了")
     real.click("#doc-body a.doc-link", "請在網頁上點其中一筆")
     real.card("找到 5 筆，對嗎？")
     page.reload()
@@ -161,6 +168,7 @@ def test_every_page_of_a_list(real, screens):
     real.card("要抓的東西在哪裡？")
     page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/03-paged.html")
     real.press("下一步")
+    real.press("不用，已經看到了")
     real.click("#paged-body td:nth-child(2)", "請在網頁上點其中一筆")
     real.card("對嗎？")
     expect(page.get_by_label("這份清單有幾頁")).to_have_value("next")
@@ -177,7 +185,6 @@ def test_pasted_list(real, screens):
     page.get_by_role("radio", name="有一份代碼或網址清單").click()
     page.get_by_label("從 Excel 複製後貼在這裡").fill("代碼\n02-list\n03-paged")
     expect(page.locator(".c-card")).to_contain_text("讀到 2 筆", timeout=10_000)
-    expect(page.get_by_role("radio", name="在網頁上輸入")).to_have_count(0)      # 還做不到的不顯示
     page.get_by_label("第 1 個例子的網址").fill(f"{real.base}/demo/02-list.html")
     page.get_by_label("第 2 個例子的網址").fill(f"{real.base}/demo/03-paged.html")
     expect(page.locator(".c-card")).to_contain_text("/demo/{代碼}.html", timeout=10_000)
@@ -186,6 +193,32 @@ def test_pasted_list(real, screens):
     expect(page.locator(".c-card")).to_contain_text("會打開這 1 個網站", timeout=10_000)
     screens(page, "real-1-hosts-400")
     real.press("下一步")
+    real.card("每一筆要做什麼？")
+
+
+def test_codes_typed_into_a_form(real, screens):
+    """清單的代碼輸入網頁，結果另開視窗。"""
+    page = real.page
+    real.card("要抓的東西在哪裡？")
+    page.get_by_role("radio", name="有一份代碼或網址清單").click()
+    page.get_by_label("從 Excel 複製後貼在這裡").fill("代碼\n0050\n2330")
+    page.get_by_role("radio", name="在網頁上輸入").click()
+    page.get_by_label("網址", exact=True).fill(f"{real.base}/demo/22-form.html")
+    expect(page.locator(".c-card")).to_contain_text("第 1／5 步", timeout=10_000)
+    screens(page, "real-1-typed-400")
+    real.press("下一步")
+    real.card("請操作一次給我看")
+    real.clicks.put(lambda web: web.locator("#prepare").click())
+    real.clicks.put(lambda web: (web.locator("#code").click(), web.keyboard.type("0050")))
+    expect(page.locator(".c-card")).to_contain_text("按「開啟查詢」", timeout=20_000)
+    real.clicks.put(lambda web: web.locator("#query").click())
+    expect(page.locator(".c-card")).to_contain_text("按「查詢」", timeout=20_000)
+    screens(page, "real-2-recording-400")
+    real.press("到了")
+    expect(page.get_by_role("list", name="每一筆都做").get_by_role("listitem")).to_have_count(2, timeout=20_000)
+    expect(page.get_by_label("「0050」下次從哪裡來")).to_have_value("col:代碼")
+    screens(page, "real-2-steps-400")
+    real.press("可以了")
     real.card("每一筆要做什麼？")
 
 

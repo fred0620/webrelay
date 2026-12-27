@@ -45,7 +45,7 @@ RUN_KEYS = frozenset({"trial", "trial_inner", "confirm_above", "stop_after_failu
 
 TARGET = {"css", "frame", "text", "label"}
 STEP_KEYS = {
-    "click": TARGET | {"query", "then", "title"}, "fill": TARGET | {"value"},
+    "click": TARGET | {"query", "then", "title", "state", "like"}, "fill": TARGET | {"value"},
     "select": TARGET | {"value"}, "key": TARGET | {"value"},
     "wait": TARGET | {"no_data"}, "pause": {"message"},
 }
@@ -235,7 +235,7 @@ class _Validator:
         if kind in ("fill", "select", "key"):
             required.add("value")
         for k in (set(spec) | required) - {"query", "optional"}:
-            if not isinstance(spec.get(k), str) or not spec[k].strip():
+            if not isinstance(spec.get(k), str) or not (spec[k].strip() or k == "value" and kind in ("fill", "select")):      # 空白的 value 是清空
                 self.add(f"{path}.{k}", "請填入非空白文字")
         if type(spec.get("optional", False)) is not bool:
             self.add(path, "optional 必須是布林值")
@@ -244,6 +244,8 @@ class _Validator:
         if kind == "click":
             if spec.get("then", "none") not in ("same", "tab", "none"):
                 self.add(path, "then 只能是 same、tab 或 none")
+            if spec.get("state", "on") not in ("on", "off"):
+                self.add(path, "state 只能是 on 或 off")
             guarded = needs_query_confirmation(spec.get("text"), spec.get("label"), spec.get("title"),
                                                selector=spec.get("css"))
             if guarded and spec.get("query") is not True:

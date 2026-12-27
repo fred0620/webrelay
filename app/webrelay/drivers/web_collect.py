@@ -36,7 +36,7 @@ from ..contracts.batch import (
     ListSnapshot, Condition, GROUP_FIELD, GroupSpec, ItemSet, Level, PickSpec,
     OpenAction, QueryScope,
 )
-from ..contracts.driver import DriverError, PageLoadError, QueryTimeout
+from ..contracts.driver import DriverError, NotFound, PageLoadError, QueryTimeout
 from ..filenames import clean_filename, unique_path, with_suffix_from
 from ..logs import log
 from ..rules.clean import parse_typed_number
@@ -44,7 +44,7 @@ from ..rules.conditions import build_key_text, evaluate_pick
 from ..rules.dates import parse_date
 from ..rules.headings import plain
 from ..rules.steps import needs_query_confirmation
-from .web import SCAN_JS
+from .web import SCAN_JS, PlaywrightError
 
 COLLECT_JS = (Path(__file__).with_name("_web_collect.js")).read_text(encoding="utf-8")
 SNAPSHOT_JS = (Path(__file__).with_name("_web_snapshot.js")).read_text(encoding="utf-8")
@@ -58,6 +58,8 @@ _CONTENT_DISP_RE = re.compile(r"filename\*=(?:UTF-8''|utf-8'')([^;]+)|filename=\
 
 STEADY = 0.5             # 列幾秒沒有再變，才算這一頁到齊
 LATE_ROWS = 3.0          # 按了下一頁，舊的都在只是多幾列：等這麼久還沒換頁，才當成接在後面的清單
+STEP_WAIT = 10.0         # 前一步可能還在載入：等這麼久，要操作的東西才算不見
+SETTLE = 5.0             # 一步做完後，等它引起的網路要求，最多這麼久（一直連線的網站不會停）
 SHORT_PAGE = 5.0         # 還有下一頁，這一頁卻比別頁少：等這麼久，讓它補齊
 LAST_PAGE = 2.0          # 「下一頁」不見或不能按，持續幾秒才算最後一頁
 SCROLL_WAIT = 4.0        # 捲到底之後，幾秒沒有再多才算沒有了
@@ -233,6 +235,9 @@ class WebCollectDriver:
         self._last_row_sel: str | None = None
         self._sizes: dict[int, int] = {}                   # 每一頁讀到幾筆
         self._known_short: dict[int, int] = {}             # 等過了，真的就這麼少的頁
+        self.rewind: Callable[[], Any] | None = None       # 清單要先操作才看得到：重新打開並再做一次。由引擎給
+        self._made_here = False                            # 清單是在同一頁操作出來的，網頁一重新載入就不見
+        self._filled: list[tuple] = []                     # 這一頁填過的欄位，按查詢之前再看一次還在不在
         self._ended = False                                # 讀到最後一頁了，不是中途停下
         self.list_notes: list[str] = []                    # 讀到的筆數對不上時，要跟使用者說的話
 
@@ -321,6 +326,28 @@ class WebCollectDriver:
         reads = spec.reads()
         fields = {k: reads[k] for k in (spec.key or reads)}
 
+        def again():
+            """重新打開清單頁、再查一次。各頁的位置留著。"""
+            nonlocal scope
+            saved = self.position()
+            self.rewind()
+            self.reposition(saved)
+            scope = self._target_frame(self._list_page, self._last_frame_sel)
+            self._wait_loaded(scope, spec)
+
+        def turn():
+            n = 2
+            while n <= page_no and (moved := self._advance(scope, spec, n)):
+                n += moved != "same"
+
+        paged = bool(spec.more and spec.more.next)
+        # 回到清單時網頁重新載入過，看到的是還沒查詢的樣子。同名的列可能是別年的，不能拿來用
+        fresh = self.rewind and self._made_here and not self._touched(self._list_page)
+        if fresh:
+            again()
+            if paged:
+                turn()
+
         def find():
             for batch in self._collect_page_batches(scope, spec, page_no):
                 for row in batch.rows:
@@ -345,16 +372,23 @@ class WebCollectDriver:
                 identity = find()
                 if identity:
                     return identity
-            with self._navigation(self._list_page):
-                scope.goto(self._first_url, wait_until="domcontentloaded")
-            self._wait_loaded(scope, spec)
-            n = 2
-            while n <= page_no and (moved := self._advance(scope, spec, n)):
-                n += moved != "same"
+            if self.rewind and self._made_here:
+                again()
+            else:
+                with self._navigation(self._list_page):
+                    scope.goto(self._first_url, wait_until="domcontentloaded")
+                self._wait_loaded(scope, spec)
+            turn()
         until = time.monotonic() + (LATE_ROWS if spec.more and spec.more.next else 0)
         while not (identity := find()):                    # 這一頁可能分好幾批才到齊
             if time.monotonic() >= until:
-                raise DriverError("清單上找不到這一筆")
+                if not self.rewind or fresh:
+                    raise DriverError("清單上找不到這一筆")
+                fresh = True                               # 查詢結果頁不能直接用網址重開：從頭查一次再找
+                again()
+                if paged:
+                    turn()
+                until = time.monotonic() + LATE_ROWS
             self._check_stop()
             self._list_page.wait_for_timeout(120)
         return identity
@@ -491,12 +525,14 @@ class WebCollectDriver:
         self.close_step_tabs()
         self.close_item("tab")
         self._settled.clear()
+        self._filled = []
         self._item_url = url
         self._result_frame = None
         self._last_row_sel = None
         if self._list_page is not None and not self._list_page.is_closed():
             # 含片段的同文件導航只改錨點，舊查詢結果仍存在。
             same_document = "#" in url and self._list_page.url.partition("#")[0] == url.partition("#")[0]
+            self._web._page = self._list_page              # 不是使用者剛才按出來的那個分頁
             self._goto(self._list_page, url, timeout)
             if same_document:
                 with self._navigation(self._list_page):
@@ -592,35 +628,151 @@ class WebCollectDriver:
         return self.exists(css, item=item)
 
     def _step_target(self, step, page, scope, selector):
+        """要操作的元素。前一步可能還在載入，所以找不到、還不能按時會等一下；等不到才算不見。"""
         from ..contracts.model import Cues, Context
 
-        loc = scope.locator(selector)
         name = step.text or step.label or step.css
-        if step.kind == "click" and loc.count() == 1 and not loc.is_visible():
-            ancestor = loc.locator("xpath=..")
-            while ancestor.count() and not ancestor.is_visible():
-                ancestor = ancestor.locator("xpath=..")
-            if ancestor.count():
-                ancestor.hover(timeout=1500)
-        if loc.count() != 1 or not loc.is_visible():
-            raise DriverError(f"「{name}」找不到唯一可見的元素")
-        if loc.evaluate("el => el.type === 'password'"):
-            raise DriverError("不能操作密碼欄位")
-        self._web._page = page
-        hit = self._web.locate(Cues(css=selector, text=step.text, label=step.label),
-                               Context(frame=step.frame), timeout=0)
-        ref = hit.element.ref
-        # 0.4 定位器可以用其他線索修復；批次操作必須是同一元素。
-        if loc.get_attribute("data-webrelay-ref") != ref:
-            raise DriverError(f"「{name}」的選擇器與文字不符")
-        return loc, ref
+        deadline, hovered = time.monotonic() + STEP_WAIT, 0.0
+        while True:
+            self._check_stop()
+            problem = f"「{name}」找不到唯一可見的元素"
+            try:
+                loc = scope.locator(selector)
+                count = loc.count()
+                if step.kind == "click" and count == 1 and not loc.is_visible() and time.monotonic() - hovered > 2:
+                    hovered = time.monotonic()
+                    ancestor = loc.locator("xpath=..")
+                    while ancestor.count() and not ancestor.is_visible():
+                        ancestor = ancestor.locator("xpath=..")
+                    if ancestor.count():
+                        ancestor.hover(timeout=1500)
+                css = selector
+                if not (count == 1 and loc.is_visible()) and step.kind == "click" and step.like and step.text and selector == step.css:
+                    token = self._same_text(scope, step)
+                    if token:
+                        css = f'[data-webrelay-like="{token}"]'
+                        loc = scope.locator(css)
+                        count = loc.count()
+                if count == 1 and loc.is_visible():
+                    if loc.evaluate("el => el.type === 'password'"):
+                        raise DriverError("不能操作密碼欄位")
+                    if step.kind in ("click", "fill", "select") and not loc.is_enabled():
+                        problem = f"「{name}」還不能用"
+                    else:
+                        problem = f"「{name}」的選擇器與文字不符"
+                        self._web._page = page
+                        hit = self._web.locate(Cues(css=css, text=step.text, label=step.label), Context(frame=step.frame), timeout=0)
+                        # 0.4 定位器可以用其他線索修復；批次操作必須是同一元素。
+                        if loc.get_attribute("data-webrelay-ref") == hit.element.ref:
+                            return loc, hit.element.ref
+            except NotFound:
+                pass
+            except PlaywrightError:                        # 正在換頁
+                if page.is_closed():
+                    raise
+            if time.monotonic() >= deadline:
+                raise DriverError(problem)
+            page.wait_for_timeout(100)
+
+    @staticmethod
+    def _same_text(scope, step) -> str | None:
+        """選擇器失效（選單項目的 id 每次不同）：同一種元素、寫著同樣的字、看得見，而且只有一個。"""
+        token = uuid.uuid4().hex[:10]
+        found = scope.evaluate("""([like, text, token]) => {
+            const words = (el) => (el.innerText || el.value || "").replace(/\\s+/g, " ").trim();
+            const all = [...document.querySelectorAll(like)].filter((el) => el.checkVisibility({ visibilityProperty: true }) && words(el) === text);
+            const leaf = all.filter((el) => !all.some((other) => other !== el && el.contains(other)));
+            if (leaf.length === 1) leaf[0].setAttribute("data-webrelay-like", token);
+            return leaf.length;
+        }""", [step.like, " ".join(step.text.split()), token])
+        return token if found == 1 else None
+
+    def wait_quiet(self, quiet: float = 1.0) -> None:
+        """還不知道要讀什麼的時候（建立時）：等網頁一段時間沒有再變。"""
+        page = self._active_page(True)
+        before, since, end = None, time.monotonic(), time.monotonic() + PAGE_TIMEOUT
+        while time.monotonic() < end:
+            self._check_stop()
+            now = []
+            for frame in page.frames:
+                try:
+                    now.append(frame.evaluate("() => [document.readyState, document.body ? document.body.innerText : '', document.querySelectorAll('[aria-busy=true]').length].join('|')"))
+                except PlaywrightError:
+                    now.append(None)
+            if now != before or any(n is None or not n.startswith("complete") or not n.endswith("|0") for n in now):
+                before, since = now, time.monotonic()
+            elif time.monotonic() - since >= quiet:
+                return
+            page.wait_for_timeout(100)
+
+    def _settling(self, page, trigger):
+        """做一步，等它引起的網路要求結束。下一步才不會填在馬上要被換掉的欄位裡。"""
+        opened = set()
+
+        def begin(request):
+            if request.resource_type in ("xhr", "fetch", "document"):
+                opened.add(request)
+
+        hooks = (("request", begin), ("requestfinished", opened.discard), ("requestfailed", opened.discard))
+        for name, hook in hooks:
+            page.context.on(name, hook)
+        try:
+            outcome = trigger()
+            still, end = time.monotonic(), time.monotonic() + SETTLE
+            while time.monotonic() < end and time.monotonic() - still < .2:
+                self._check_stop()
+                self._active_page(True).wait_for_timeout(50)
+                if opened:
+                    still = time.monotonic()
+            return outcome
+        finally:
+            for name, hook in hooks:
+                page.context.remove_listener(name, hook)
+
+    def _keep_filled(self, page) -> None:
+        """按查詢之前：先前填的還在不在。選了類別之後，網站可能晚一點才把年度換回預設。"""
+        for again in (True, False):
+            for step, scope, selector, on_page in self._filled:
+                if on_page is not page or page.is_closed():
+                    continue
+                try:
+                    now = scope.locator(selector).evaluate("e => [e.value, e.selectedOptions?.[0] ? (e.selectedOptions[0].label || e.selectedOptions[0].text).trim() : e.value]", timeout=500)
+                except PlaywrightError:                    # 已經不在這一頁了
+                    continue
+                words = [re.sub(r"\W", "", str(v)).casefold() for v in now]
+                wanted = re.sub(r"\W", "", step.value).casefold()
+                if step.value in now or (step.kind == "fill" and wanted and wanted in words[0]):
+                    continue
+                name = step.label or step.css
+                if not again:
+                    raise DriverError(f"「{name}」填好之後，又被網頁改掉了")
+                self._settling(page, lambda s=step, c=scope, q=selector: self._put(s, c.locator(q), page))
+
+    def _put(self, step, loc, page) -> None:
+        if step.kind == "fill":
+            loc.fill(step.value, timeout=3000)
+            if loc.input_value() != step.value and re.sub(r"\W", "", loc.input_value()).casefold() != re.sub(r"\W", "", step.value).casefold():
+                raise DriverError(f"「{step.label or step.css}」填不進「{step.value}」")
+            return
+        end = time.monotonic() + STEP_WAIT
+        while True:                                        # 選項可能要等上一格選好才載入
+            by = loc.evaluate("""(e, v) => { const all = Array.from(e.options); return all.some(o => (o.label || o.text).trim() === v) ? "label"
+                : all.some(o => o.value === v) ? "value" : null; }""", step.value)
+            if by:
+                break
+            if time.monotonic() >= end:
+                raise DriverError(f"「{step.label or step.css}」裡沒有「{step.value}」這個選項")
+            self._check_stop()
+            page.wait_for_timeout(100)
+        index = loc.evaluate("(e, [v, by]) => Array.from(e.options).findIndex(o => (by === 'label' ? (o.label || o.text).trim() : o.value) === v)", [step.value, by])
+        loc.select_option(index=index, timeout=3000)
 
     def page_step(self, step, *, item=None, targets=None, note=None):
         """targets 是後面要讀的區塊。有給就等這次操作的查詢結果出現，再回傳。"""
         self._settled.clear()
-        if not targets:
-            return self._page_step(step, item=item)
         page = self._active_page(True)
+        if not targets:
+            return self._page_step(step, item=item) if step.kind == "wait" else self._settling(page, lambda: self._page_step(step, item=item))
         identity = None
         if item is not None and self._last_row_sel:
             # 在清單的一列裡操作：只看同一筆，別列的變化不算。
@@ -727,6 +879,12 @@ class WebCollectDriver:
                     page.wait_for_timeout(80)
                 raise DriverError(f"等待「{step.css}」逾時")
             loc, ref = self._step_target(step, page, scope, selector)
+            page.evaluate("window.__webrelayTouched = true")
+            if step.kind in ("click", "key") and item is None:
+                self._keep_filled(page)
+            if step.kind == "click" and step.state:
+                if (loc.evaluate("e => (e.control || e).checked ? 'on' : 'off'")) == step.state:
+                    return "none"
             if step.kind == "click":
                 clues = loc.evaluate("""e => [
                     e.innerText, e.value, e.getAttribute('aria-label'), e.title,
@@ -742,6 +900,8 @@ class WebCollectDriver:
                     ref, expect=step.then if step.then in ("same", "tab") else None,
                     timeout=30 if step.then == "tab" else None, check_stop=self._check_stop,
                 )
+                if step.state and outcome.kind == "none" and loc.evaluate("e => (e.control || e).checked ? 'on' : 'off'") != step.state:
+                    raise DriverError(f"「{step.label or step.text or step.css}」按了沒有反應")
                 self._result_frame = None
                 if outcome.kind == "tab":
                     child = self._web.page
@@ -756,13 +916,10 @@ class WebCollectDriver:
                     page.wait_for_load_state("domcontentloaded", timeout=30000)
                 self._item_url = self._active_page(True).url
                 return "same" if step.then == "same" and outcome.kind == "none" else outcome.kind
-            if step.kind == "fill":
-                loc.fill(step.value, timeout=3000)
-                if loc.input_value() != step.value:
-                    raise DriverError("輸入結果與指定值不同")
-            elif step.kind == "select":
-                by_label = loc.evaluate("(e, v) => Array.from(e.options).some(o => o.label === v)", step.value)
-                loc.select_option(**({"label": step.value} if by_label else {"value": step.value}), timeout=3000)
+            if step.kind in ("fill", "select"):
+                self._put(step, loc, page)
+                if item is None:
+                    self._filled = [f for f in self._filled if f[1:3] != (scope, selector)] + [(step, scope, selector, page)]
             elif step.kind == "key":
                 loc.press(step.value, timeout=3000)
             return "none"
@@ -776,6 +933,8 @@ class WebCollectDriver:
     def close_step_tabs(self, depth=0):
         while len(self._step_tabs) > depth:
             parent, child = self._step_tabs.pop()
+            if self._list_page is child:
+                self._list_page = parent
             if not child.is_closed():
                 child.close()
             self._web._page = parent
@@ -823,6 +982,23 @@ class WebCollectDriver:
         self._list_page = self._web.page
         self._detail_page = None
 
+    def entered(self) -> None:
+        """先做的操作做完了：清單可能在它打開的分頁裡。"""
+        page = self._web.page
+        if self._step_tabs and page is self._step_tabs[-1][1]:
+            self._list_page = page
+        if self._detail_page is self._list_page:
+            self._detail_page = None
+        self._made_here = self._touched(page)
+
+    @staticmethod
+    def _touched(page) -> bool:
+        """這一頁載入之後，有沒有在上面操作過。"""
+        try:
+            return page.evaluate("window.__webrelayTouched === true")
+        except PlaywrightError:                            # 正在換頁
+            return False
+
     def on_list(self) -> None:
         """使用者接下來要點的是清單頁。"""
         if self._list_page is not None and not self._list_page.is_closed():
@@ -857,6 +1033,15 @@ class WebCollectDriver:
         """清單頁現在的網址；分頁關掉了就是 None。"""
         page = self._list_page
         return None if page is None or page.is_closed() else page.url
+
+    def whereabouts(self) -> tuple[Any, str]:
+        """使用者現在在哪個分頁、哪個網址（錄製時看上一步有沒有換頁）。"""
+        return self._web.page, self._web.page.url
+
+    def close_tabs(self, tabs: list) -> None:
+        for page in tabs:
+            if page is not self._list_page and not page.is_closed():
+                page.close()
 
     def title(self) -> str:
         return self._web.page.title()[:120]

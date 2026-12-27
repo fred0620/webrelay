@@ -552,6 +552,8 @@ class BatchRunner:
                                 self._on_flow_updated(flow)
                             continue
                     raise _Paused(reason) from exc
+        if flow.enter and hasattr(self.driver, "entered"):
+            self.driver.entered()
         return False
 
     def _snapshot(self, frame):
@@ -886,6 +888,8 @@ class BatchRunner:
 
     def _collect_items(self, flow: BatchFlow, input_rows: list[dict[str, str]] | None) -> tuple[list[Item], BatchFlow]:
         no_data = self._prepare(flow)
+        if hasattr(self.driver, "rewind"):
+            self.driver.rewind = (lambda: self._prepare(flow)) if flow.enter and flow.items.from_kind == "page" else None
         if flow.items.from_kind == "list":
             rows = input_rows or []
             items: list[Item] = []

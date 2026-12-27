@@ -380,7 +380,7 @@ def test_switching_between_a_page_and_a_list(user, site):
     assert user.card == "trial" and [r.values["淨值"] for r in results(user)] == ["50.5", "56.5"]
     user.reopen("where").edit(text="0061\n0056\n0050").do("next")
     assert user.card == "trial" and [r.values["淨值"] for r in results(user)] == ["61.5", "56.5", "50.5"], user.now
-    user.reopen("where").edit(**{"from": "page"}).do("next").click("#t tbody td a").do("yes", "next")
+    user.reopen("where").edit(**{"from": "page"}).do("next", "no").click("#t tbody td a").do("yes", "next")
     assert user.card == "actions" and "要打開之後才做得到" in user.now["payload"]["blocked"]
 
 
@@ -404,7 +404,7 @@ def test_a_failed_switch_keeps_what_was_there(user, site):
 def test_later_cards_wait_until_the_new_list_is_chosen(user, site):
     paste(user, site, "0050\n0056").do("next").do("add", kind="read").click("dd").do("next", "next", "next")
     assert user.card == "trial"
-    user.reopen("where").edit(**{"from": "page", "tab": "url", "url": f"{site.url}/s/link"}).do("next")
+    user.reopen("where").edit(**{"from": "page", "tab": "url", "url": f"{site.url}/s/link"}).do("next", "no")
     user.reopen("output")
     assert user.now["kind"] == "point"
     assert any("請先選好清單" in str(m["payload"].get("error")) for m in user.session.shown.values() if m["kind"] == "card")

@@ -428,6 +428,8 @@ class PageStep:
     message: str | None = None
     title: str | None = None
     optional: bool = False
+    state: str | None = None        # 勾選框按完要是 on 還是 off；已經是了就不按
+    like: str | None = None         # 選擇器失效時（選單項目的 id 每次不同），同一種、寫著同樣的字而且只有一個才算
 
     def to_dict(self):
         return {self.kind: {k: v for k, v in vars(self).items()
