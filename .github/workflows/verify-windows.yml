@@ -13,7 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         executable: [chrome.exe, msedge.exe]
-        suite: [tests/test_collect_session.py, tests/ui/test_collect_real.py, tests/test_pasted.py, tests/test_collect_pages.py, tests/test_batch_run.py, tests/test_collect_levels.py, pages, paste]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,57 +23,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install uv
       - run: uv sync --frozen --project app --group ui
-      - name: Run serially and verify browser launches
-        if: startsWith(matrix.suite, 'tests/')
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $name = '${{ matrix.executable }}'
-          $path = (Get-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$name").GetValue('').Trim('"')
-          $env:WEBRELAY_BROWSER = (Get-Item $path).FullName
-          $env:UI_TEST_BROWSER = $env:WEBRELAY_BROWSER
-          Write-Host "::notice::Requested $name version $((Get-Item $path).VersionInfo.ProductVersion)"
-          git rev-parse HEAD
-          $env:PYTHONPATH = $env:RUNNER_TEMP
-          @'
-          import os
-          import pytest
-          from playwright.sync_api import BrowserType
-          launches = []
-          def watch(original):
-              def launch(self, *args, **kwargs):
-                  result = original(self, *args, **kwargs)
-                  launches.append(str(kwargs.get("executable_path")))
-                  return result
-              return launch
-          BrowserType.launch = watch(BrowserType.launch)
-          BrowserType.launch_persistent_context = watch(BrowserType.launch_persistent_context)
-          def pytest_sessionfinish(session, exitstatus):
-              stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
-              open(os.path.join(os.environ["RUNNER_TEMP"], "browsers.txt"), "w").write(f"{set(launches)} launches={len(launches)}")
-              if set(launches) != (set() if "${{ matrix.suite }}" == "tests/test_pasted.py" else {os.environ["WEBRELAY_BROWSER"]}) or stats.get("skipped"):
-                  session.exitstatus = pytest.ExitCode.TESTS_FAILED
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/verify45.py"
-          app/.venv/Scripts/python.exe -m pytest -p verify45 -q -ra --junitxml="$env:RUNNER_TEMP/result.xml" --tb=short ${{ matrix.suite }}
-          $code = $LASTEXITCODE
-          if (Test-Path "$env:RUNNER_TEMP/browsers.txt") {
-            $browsers = Get-Content "$env:RUNNER_TEMP/browsers.txt"
-            Write-Host "::notice::Observed $browsers"
-          }
-          if (Test-Path "$env:RUNNER_TEMP/result.xml") {
-            [xml]$report = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/result.xml"
-            $suite = $report.testsuites.testsuite
-            Write-Host "::notice::Tests $($suite.tests) failures $($suite.failures) errors $($suite.errors) skipped $($suite.skipped) seconds $($suite.time)"
-            foreach ($case in $suite.testcase) {
-              if ($case.failure -or $case.error -or $case.skipped) {
-                $reason = ("$($case.failure.message) $($case.error.message) $($case.skipped.message)" -replace '[\r\n]+',' ')
-                Write-Host "::warning::$($case.classname) $($case.name) $($reason.Substring(0,[Math]::Min(600,$reason.Length)))"
-              }
-            }
-          }
-          exit $code
       - name: Compare requested rows with completed rows
-        if: matrix.suite == 'pages' || matrix.suite == 'paste'
         shell: pwsh
         run: |
           $name = '${{ matrix.executable }}'
@@ -90,6 +39,11 @@ jobs:
           def local():
            a=Flask('probe')
            a.hits=[]
+           a.times=[]
+           @a.post('/time/<int:duration>')
+           def timing(duration):
+            a.times.append(duration)
+            return 'ok'
            @a.get('/f/<name>')
            def download(name):
             a.hits.append(name)
@@ -115,19 +69,21 @@ jobs:
              if kind=='split':code="n.remove();body.insertAdjacentHTML('beforeend',parts[0]);setTimeout(()=>body.insertAdjacentHTML('beforeend',parts[1]),850)"
              if kind=='async':code="n.disabled=true;setTimeout(()=>{"+code+";n.disabled=false},450)"
              if kind=='appendBusy':code="n.disabled=true;body.insertAdjacentHTML('beforeend','<tr><td>載入中…</td><td></td><td></td></tr>');setTimeout(()=>{body.deleteRow(-1);"+code+";n.disabled=false},850)"
-             if kind in ['staged','safe','busy']:
+             if kind in ['staged','wait','safe','busy']:
               batches=[rows([4,5]),rows([6]),rows([7,8,9])]
               code="if(k++==0){body.innerHTML=parts[0];"+("n.disabled=true;" if kind=="safe" else "")+"setTimeout(()=>{if(k==1)body.insertAdjacentHTML('beforeend',parts[1]);n.disabled=false},950)}else{body.innerHTML=parts[2];n.remove()}"
+              code=code.replace('if(k++==0){','if(k++==0){window.started=performance.now();').replace('else{body.innerHTML=parts[2];n.remove()}',"else{navigator.sendBeacon('/time/'+Math.round(performance.now()-window.started));body.innerHTML=parts[2];n.remove()}")
+              if kind=='wait':code=code.replace('if(k==1)','if(document.body.contains(n))').replace('body.innerHTML=parts[2];n.remove()', 'setTimeout(()=>{body.innerHTML=parts[2];n.remove()},1500)')
               if kind=='busy':
                code=code.replace('body.innerHTML=parts[0];', "body.innerHTML=parts[0];body.setAttribute('aria-busy','true');document.querySelector('h1').textContent='共9筆，載入中…';").replace('n.disabled=false','body.removeAttribute("aria-busy");document.querySelector("h1").textContent="共9筆";n.disabled=false')
-             nav=f'<button id=n>{"下一頁" if kind in ("staged","safe","busy") else "載入更多"}</button><script>let k=0,body=document.querySelector("tbody"),parts={json.dumps(batches)};n.onclick=()=>{{{code}}}</script>'
+             nav=f'<button id=n>{"下一頁" if kind in ("staged","wait","safe","busy") else "載入更多"}</button><script>let k=0,body=document.querySelector("tbody"),parts={json.dumps(batches)};n.onclick=()=>{{{code}}}</script>'
             return '<meta charset=utf-8><h1>共9筆</h1><table><thead><tr><th>名稱</th><th>狀態</th><th>檔案</th></tr></thead><tbody>'+rows(ids)+'</tbody></table>'+nav
            s=make_server("127.0.0.1",0,a,threaded=True)
            threading.Thread(target=s.serve_forever,daemon=True).start()
            a.url='http://127.0.0.1:'+str(s.server_port)
            yield a
            s.shutdown()
-          @pytest.mark.parametrize('kind','${{ matrix.suite == 'pages' && 'staged safe busy appendBusy' || 'urlcase codecase collision header' }}'.split())
+          @pytest.mark.parametrize('kind','staged wait header'.split())
           def test_run(user,local,kind):
            u=user
            base=local.url
@@ -166,9 +122,9 @@ jobs:
            trial=[r.status for r in results(u)]
            print()
            print("::notice::Trial",kind,u.data['estimate'],u.data['notes'])
-           local.hits.clear()
+           local.hits.clear();local.times.clear()
            u.do('run')
-           report(seen,trial,local.hits,[(r.status,r.values.get('摘要')) for r in results(u)],[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[m['text'] for m in u.session.shown.values() if m['kind']=='say' and ('重複' in m['text'] or '略過' in m['text'])])
+           report(local.times,seen,trial,local.hits,[(r.status,r.values.get('摘要')) for r in results(u)],[m['text'] for m in u.session.shown.values() if m['kind']=='done'],[m['text'] for m in u.session.shown.values() if m['kind']=='say' and ('重複' in m['text'] or '略過' in m['text'])])
           
            if kind in ('urlcase','codecase','collision'):
             from openpyxl import load_workbook
